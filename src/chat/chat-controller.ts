@@ -6,8 +6,8 @@ import { runAgentTurn, type AgentTurnSink, type ChatToolExecutor } from "./agent
 import { renderAttachments, type AttachmentContent } from "./attachments";
 import { interruptedAnswerDigest } from "./retry-digest";
 import type { ChatWebviewBridge } from "./chat-view";
-import { compactChatHistory, estimateTextTokens, pickLocalSummaryModel, planChatCompaction, previousModelId, withSummaryTimeout, type ChatCompactionLimits, type ChatSummarizer, type ChatSummaryWriter } from "./compaction";
-import { cleaningPaysOff, CONTEXT_CLEANING_REPLAY_RATIO, planContextCleaning, providerTokenScale, staleOnlyCompaction, type ChatCleaningEvent } from "./context-cleaning";
+import { accountlessModelId, compactChatHistory, estimateTextTokens, pickLocalSummaryModel, planChatCompaction, previousModelId, withSummaryTimeout, type ChatCompactionLimits, type ChatSummarizer, type ChatSummaryWriter } from "./compaction";
+import { cleaningPaysOff, CONTEXT_CLEANING_MIN_SAVING_RATIO, CONTEXT_CLEANING_REPLAY_RATIO, estimateRequestTokens, measuredTokenScale, modelCleaningBudget, planContextCleaning, providerTokenScale, staleOnlyCompaction, type ChatCleaningEvent } from "./context-cleaning";
 import { chatRequestBreakdown, type ChatRequestBreakdownEvent } from "./request-breakdown";
 import { activeCompaction, systemMessage, type ChatCompactionPart } from "./lm-messages";
 import { MEMORY_INDEX_ID, type ChatMemoryContext, type ChatMemorySource } from "./memory-context";
@@ -248,6 +248,8 @@ interface RunningTurn {
 	persistedParts: number;
 	buffer: DeltaBuffer | undefined;
 	timer: ReturnType<typeof setTimeout> | undefined;
+	/** A cleaning during the turn that did not pay off is tried again only from this size, in provider tokens. */
+	cleaningRetryAt?: number;
 }
 
 interface SessionRuntime {
@@ -1885,6 +1887,20 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 			const current: ChatMessage = { id: running.message.id, role: "assistant", turn, createdAt: running.message.createdAt, parts: [...cleaned] };
 			const initialParts = [...cleaned, ...await this._compactForModel(running, model, cleaned.length > 0 ? [...history, current] : history, fixedTokens)];
 			this._recordBreakdown(running, model, history, initialParts.length > 0 ? [...history, { ...current, parts: [...initialParts] }] : history, system, source.tools, fixedTokens);
+			// What the request sent last carried: its reported prompt measures provider tokens per estimated token.
+			let sent = { parts: running.message.parts.length, usage: running.message.usage };
+			let scale: number | undefined;
+			const cleanBeforeRound = async (): Promise<readonly ChatPart[]> => {
+				const usage = running.message.usage;
+				if (usage?.promptTokens && usage !== sent.usage) {
+					const covered: ChatMessage = { ...running.message, parts: running.message.parts.slice(0, sent.parts) };
+					scale = measuredTokenScale(usage.promptTokens, estimateRequestTokens([...history, covered], fixedTokens));
+				}
+				const answer: ChatMessage = { ...running.message, parts: [...running.message.parts] };
+				const added = await this._cleanContext(running, model, [...history, answer], fixedTokens, { scale });
+				sent = { parts: running.message.parts.length, usage: running.message.usage };
+				return added;
+			};
 			await runAgentTurn({
 				backend: this._deps.backend,
 				model,
@@ -1899,6 +1915,9 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 				// Memory arrives in the history as <memory> blocks, so the HTTP provider must not add its own overlay.
 				modelOptions: { ...(thinking ? { reasoningEffort: thinking } : {}), _aabSkipSharedMemory: true, _aabStrictTools: true },
 				shouldYield: () => runtime.queued.length > 0,
+				// A long turn is cleaned when its next tool round would be over the ceiling, not only at the next request.
+				beforeRound: cleanBeforeRound,
+				message: () => running.message,
 			});
 		} catch (error) {
 			stopped = error instanceof vscode.CancellationError || running.cts.token.isCancellationRequested;
@@ -2447,33 +2466,43 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 	}
 
 	/**
-	 * A new request over the chat context budget first cleans the history: stale tool results become stubs, then
-	 * older turns are summarized until the chat is at CONTEXT_CLEANING_TARGET_RATIO of the budget. The next request
-	 * starts the provider's session again from the cleaned history, so the cache is rebuilt once per cleaning.
+	 * A request over the model's ceiling first cleans the history: stale tool results become stubs, then older turns
+	 * are summarized until the chat is at CONTEXT_CLEANING_TARGET_RATIO of the budget. The ceiling is
+	 * CONTEXT_CLEANING_TRIGGER_RATIO of the model's context window, or llamacpp.chatContextBudget when lower. A new
+	 * request is measured before it is sent, a running turn before each later tool round (`during`); then the summary
+	 * may also cover the answer's earlier rounds. The next request starts the provider's session again from the cleaned
+	 * history, so the cache is rebuilt once per cleaning.
 	 */
 	private async _cleanContext(
 		running: RunningTurn,
 		model: vscode.LanguageModelChatInformation,
 		history: readonly ChatMessage[],
 		fixedTokens: number,
+		during?: { scale?: number },
 	): Promise<ChatPart[]> {
 		const compaction = this._deps.compaction;
-		const budget = compaction?.cleaningBudget?.() ?? 0;
+		const budget = modelCleaningBudget(compaction?.cleaningBudget?.() ?? 0, model);
 		if (!compaction || budget <= 0) {
 			return [];
 		}
 		// The first request after a cleaning replays the history into a new session, within the switch limit.
 		const replayTokens = Math.floor(compaction.limits().triggerTokens * CONTEXT_CLEANING_REPLAY_RATIO);
-		const plan = planContextCleaning(history, { budgetTokens: budget, fixedTokens, replayTokens });
+		const plan = planContextCleaning(history, {
+			budgetTokens: budget, fixedTokens, replayTokens,
+			...(during ? { duringTurn: true, ...(during.scale !== undefined ? { scale: during.scale } : {}) } : {}),
+		});
 		if (!plan) {
 			return [];
 		}
 		const token = running.cts.token;
 		const startedAt = Date.now();
 		const scaled = (tokens: number): number => Math.round(tokens * plan.scale);
+		if (during && running.cleaningRetryAt !== undefined && scaled(plan.tokensBefore) < running.cleaningRetryAt) {
+			return [];
+		}
 		let part: ChatCompactionPart | undefined;
 		if (plan.tokensAfterStubs > plan.targetTokens) {
-			const limits: ChatCompactionLimits = { triggerTokens: plan.targetTokens, targetTokens: plan.targetTokens, fixedTokens };
+			const limits: ChatCompactionLimits = { triggerTokens: plan.targetTokens, targetTokens: plan.targetTokens, fixedTokens, ...(during ? { trimLatest: true } : {}) };
 			const summaryPlan = planChatCompaction(plan.stubbed, limits);
 			if (summaryPlan) {
 				this._emit(running.runtime, { type: "run", run: { running: true, detail: CLEANING_DETAIL } });
@@ -2516,8 +2545,13 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 		}
 		part ??= plan.newStale > 0 || plan.newStaleMemoryIndex > 0 || plan.freshArguments.length > 0 ? staleOnlyCompaction(history, plan) : undefined;
 		if (!part || !cleaningPaysOff(part, budget)) {
+			if (during) {
+				// Every later round would plan the same cleaning again; it is retried once the chat grows by the saving it needs.
+				running.cleaningRetryAt = scaled(plan.tokensBefore) + Math.floor(budget * CONTEXT_CLEANING_MIN_SAVING_RATIO);
+			}
 			this._log("chat.cleaning.skipped", {
 				reason: part ? "small_saving" : "nothing_to_clean",
+				...(during ? { duringTurn: true } : {}),
 				budget,
 				tokensBefore: scaled(plan.tokensBefore),
 				...(part ? { tokensAfter: part.tokensAfter } : {}),
@@ -2526,8 +2560,10 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 			});
 			return [];
 		}
+		running.cleaningRetryAt = undefined;
 		this._log("chat.cleaning.done", {
 			model: model.id,
+			...(during ? { duringTurn: true } : {}),
 			budget,
 			scale: Number(plan.scale.toFixed(3)),
 			tokensBefore: part.tokensBefore,
@@ -2569,7 +2605,8 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 
 	/**
 	 * When another model takes over a chat that is over the switch limit, older turns are summarized first,
-	 * so the new model starts from a compact history instead of a cut one.
+	 * so the new model starts from a compact history instead of a cut one. Another subscription account of the same
+	 * model has the same window: its new session gets as much as it can replay, as after a cleaning.
 	 */
 	private async _compactForModel(
 		running: RunningTurn,
@@ -2582,7 +2619,15 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 		if (!compaction || !previous || previous === model.id) {
 			return [];
 		}
-		const limits: ChatCompactionLimits = { ...compaction.limits(), fixedTokens };
+		const switchLimits = compaction.limits();
+		// A history the new session can replay whole stays as it is; one that cannot keeps what a cleaning would.
+		const sameModel = accountlessModelId(previous) === accountlessModelId(model.id);
+		const replay = Math.floor(switchLimits.triggerTokens * CONTEXT_CLEANING_REPLAY_RATIO);
+		const limits: ChatCompactionLimits = {
+			...switchLimits,
+			...(sameModel ? { targetTokens: Math.max(switchLimits.targetTokens, replay) } : {}),
+			fixedTokens,
+		};
 		const plan = planChatCompaction(history, limits);
 		if (!plan) {
 			return [];
@@ -2605,6 +2650,7 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 			this._log("chat.compaction.done", {
 				from: previous,
 				to: model.id,
+				...(sameModel ? { sameModel: true } : {}),
 				method: part.method,
 				summarizedMessages: part.summarizedMessages,
 				trimmedRounds: part.trimmedTurn?.rounds ?? 0,

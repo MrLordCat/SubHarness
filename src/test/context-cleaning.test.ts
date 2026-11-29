@@ -1,6 +1,6 @@
 import * as assert from "node:assert";
 import * as vscode from "vscode";
-import { cleaningPaysOff, estimateRequestTokens, findStaleMemoryIndexes, findStaleToolArguments, findStaleToolResults, IMAGE_RESULT_CHARS, LARGE_RESULT_CHARS, planContextCleaning, resolveChatContextBudget, staleOnlyCompaction, STALE_RESULT_MIN_CHARS } from "../chat/context-cleaning";
+import { cleaningPaysOff, measuredTokenScale, modelCleaningBudget, estimateRequestTokens, findStaleMemoryIndexes, findStaleToolArguments, findStaleToolResults, IMAGE_RESULT_CHARS, LARGE_RESULT_CHARS, planContextCleaning, resolveChatContextBudget, staleOnlyCompaction, STALE_RESULT_MIN_CHARS } from "../chat/context-cleaning";
 import { estimateChatMessageTokens, compactChatHistory } from "../chat/compaction";
 import { historyResetPending, shortenToolArguments, staleArgumentText, staleToolResultText, STALE_ARGUMENT_MIN_CHARS, stripMemoryIndex, toLanguageModelMessages, type ChatCompactionPart } from "../chat/lm-messages";
 import type { ChatMessage, ChatPart } from "../chat/shared/protocol";
@@ -49,10 +49,34 @@ suite("context cleaning", () => {
 		assert.deepStrictEqual([...findStaleToolResults([user(), ...protectedUses, old, user(), continuation, user()])], ["unknown"]);
 	});
 	test("budget settings clamp and reject invalid values", () => {
-		for (const [value, expected] of [[0, 0], [-1, 0], [1000, 64000], [300000, 300000], [5e6, 1048576], [NaN, 200000], ["garbage", 200000]] as const) {
+		for (const [value, expected] of [[0, 0], [-1, 0], [1000, 64000], [300000, 300000], [5e6, 1048576], [NaN, 1048576], ["garbage", 1048576]] as const) {
 			const config = { get: () => value } as unknown as Pick<vscode.WorkspaceConfiguration, "get">;
 			assert.strictEqual(resolveChatContextBudget(config), expected);
 		}
+	});
+	test("model cleaning budget respects the model window and configured cap", () => {
+		const model = { maxInputTokens: 336896, maxOutputTokens: 131072 };
+		assert.strictEqual(modelCleaningBudget(1048576, model), 421171);
+		assert.strictEqual(modelCleaningBudget(260000, model), 260000);
+		assert.strictEqual(modelCleaningBudget(0, model), 0);
+		assert.strictEqual(modelCleaningBudget(300000, { maxInputTokens: 0, maxOutputTokens: 0 }), 300000);
+		assert.strictEqual(modelCleaningBudget(1048576, { maxInputTokens: 100000, maxOutputTokens: NaN }), 90000);
+	});
+	test("measured token scale uses the ratio, clamps and falls back", () => {
+		assert.strictEqual(measuredTokenScale(80, 100), 0.8);
+		assert.strictEqual(measuredTokenScale(1, 100), 0.2);
+		assert.strictEqual(measuredTokenScale(200, 100), 1.5);
+		assert.strictEqual(measuredTokenScale(0, 100), 0.5);
+		assert.strictEqual(measuredTokenScale(100, 0), 0.5);
+	});
+	test("during-turn planning uses the running answer and explicit scale", () => {
+		const history = [user(), use("running", "read_file", {}, 20000)];
+		const size = estimateRequestTokens(history, 0);
+		assert.ok(planContextCleaning(history, { budgetTokens: size * 0.4, fixedTokens: 0, duringTurn: true }));
+		assert.strictEqual(planContextCleaning([...history, user()], { budgetTokens: 1, fixedTokens: 0, duringTurn: true }), undefined);
+		assert.strictEqual(planContextCleaning(history, { budgetTokens: 1, fixedTokens: 0 }), undefined);
+		assert.strictEqual(planContextCleaning(history, { budgetTokens: size * 0.4, fixedTokens: 0, duringTurn: true, scale: 0.2 }), undefined);
+		assert.ok(planContextCleaning(history, { budgetTokens: size * 0.4, fixedTokens: 0, duringTurn: true, scale: 0.8 }));
 	});
 	test("planning respects boundaries and reported scale", () => {
 		const answer = use("old", "grep_search", {}, 20000);

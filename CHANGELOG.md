@@ -1,5 +1,26 @@
 # Changelog
 
+## 2.1.5 - 2026-11-29
+
+- Changed: the SubHarness chat cleans its context when a request would fill
+  90% of the model's context window (about 423K of a 470.6K Sol window, 421K of
+  DeepSeek's 468K), instead of at the fixed `llamacpp.chatContextBudget`
+  (200K by default). The setting is now an optional cap, and its default
+  leaves the ceiling to the model. Before, a chat on a 470K model was cleaned
+  at 200–260K back to about 110–150K, so nearly every message started with a
+  cleaning.
+- Changed: a running turn is checked before each tool round after the first,
+  so a long turn is cleaned when it reaches the ceiling instead of at the next
+  message. The summary may also cover the turn's own earlier tool rounds; the
+  newest rounds that fit stay verbatim, and the next request starts the
+  provider's session again from the cleaned history. A cleaning that does not
+  pay off is tried again only once the chat has grown by a tenth of the
+  ceiling.
+- Changed: moving to another subscription account of the same model (for
+  example `codex` → `codex::second` when a limit runs out) no longer cuts the
+  chat down to about 110K. A history the new session can replay whole stays as
+  it is; a longer one keeps up to 70% of `llamacpp.providerSwitchContextTokens`.
+
 ## 2.1.4 - 2026-11-28
 
 - Fixed: SubHarness chat compaction can use the primary API key when the

@@ -39,6 +39,11 @@ export interface ChatCompactionLimits {
 	targetTokens: number;
 	/** Tokens every request carries regardless of history, such as the system prompt. */
 	fixedTokens?: number;
+	/**
+	 * The newest message is the latest request's running answer. When the latest turn alone is over the target, the
+	 * summary also covers the answer's earlier tool rounds, and the newest rounds that fit stay verbatim.
+	 */
+	trimLatest?: boolean;
 }
 
 export interface ChatCompactionPlan {
@@ -151,6 +156,19 @@ export function withSummaryTimeout(writer: ChatSummaryWriter, timeoutMs: number 
 			}
 		},
 	};
+}
+
+const ACCOUNT_MODEL_PREFIXES = ["codex::", "claude::"];
+
+/** The model without its subscription account: `codex::work::gpt-5` and `codex::gpt-5` are the same model. */
+export function accountlessModelId(modelId: string): string {
+	const prefix = ACCOUNT_MODEL_PREFIXES.find(candidate => modelId.startsWith(candidate));
+	if (!prefix) {
+		return modelId;
+	}
+	const rest = modelId.slice(prefix.length);
+	const separator = rest.lastIndexOf("::");
+	return separator < 0 ? modelId : `${prefix}${rest.slice(separator + 2)}`;
 }
 
 /** The model that answered last; a different model now means the chat changes hands. */
@@ -272,11 +290,17 @@ export function planChatCompaction(history: readonly ChatMessage[], limits: Chat
 	const costs = kept.map(estimateChatMessageTokens);
 	const sum = (from: number, to: number): number => costs.slice(from, to).reduce((total, cost) => total + cost, 0);
 	const budget = limits.targetTokens - fixed - CHAT_COMPACTION_SUMMARY_RESERVE_TOKENS;
-	// The latest request is kept whole even when it alone is over the budget.
+	// The latest request is kept whole even when it alone is over the budget, unless its answer is still running.
 	let keepFrom = latestUser;
 	let keptCost = sum(latestUser, window.length);
 	let trim: { fromPart: number; cost: number } | undefined;
-	for (let index = latestUser - 1; index >= 0; index--) {
+	if (limits.trimLatest && keptCost > budget) {
+		trim = trimAnswer(kept, latestUser, window.length, budget);
+		if (trim) {
+			keptCost = costs[latestUser] + trim.cost;
+		}
+	}
+	for (let index = trim ? -1 : latestUser - 1; index >= 0; index--) {
 		if (kept[index].role !== "user") {
 			continue;
 		}

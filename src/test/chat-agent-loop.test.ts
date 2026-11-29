@@ -277,6 +277,49 @@ suite("chat agent loop", () => {
 		const results = fake.requests[1].messages.flatMap(message => message.content).filter(part => part instanceof vscode.LanguageModelToolResultPart);
 		assert.deepStrictEqual(results.map(part => part.callId), ["a", "b", "c", "d"]);
 	});
+	test("beforeRound runs after tool results and switches to the stored trimmed message", async () => {
+		const user = chatMessage("user", [{ kind: "text", text: "Inspect" }]);
+		const stored = chatMessage("assistant", [
+			{ kind: "toolCall", callId: "old", name: "read", input: {} },
+			{ kind: "toolResult", callId: "old", text: "OLD RESULT" },
+			{ kind: "text", text: "kept" },
+		]);
+		const marker: ChatPart = { kind: "compaction", method: "extractive", summary: "SUMMARY", keepFromMessageId: user.id, summarizedMessages: 1, tokensBefore: 100, tokensAfter: 50, trimmedTurn: { messageId: stored.id, fromPart: 2, rounds: 1 } };
+		const fake = fakeBackend([
+			progress => progress.report(new vscode.LanguageModelToolCallPart("old", "read", {})),
+			progress => progress.report(new vscode.LanguageModelToolCallPart("next", "read", {})),
+			progress => progress.report(new vscode.LanguageModelTextPart("done")),
+		]);
+		const calls: number[] = [];
+		const recorded = recorder();
+		await runAgentTurn({ backend: fake.provider, model, history: [user], conversationId: "trim", turn: 1, sink: recorded.sink, token: none,
+			tools: tools(async () => ({ text: "OLD RESULT", isError: false })),
+			beforeRound: async round => { calls.push(round); assert.strictEqual(fake.requests.length, round - 1); if (round === 2) { stored.parts.push(marker); return [marker]; } return []; },
+			message: () => stored,
+		});
+		assert.deepStrictEqual(calls, [2, 3]);
+		assert.ok(!recorded.parts.includes(marker as ChatStructuredPart));
+		for (const request of fake.requests.slice(1)) {
+			const text = JSON.stringify(request.messages);
+			assert.ok(text.includes("SUMMARY"));
+			assert.ok(!text.includes("OLD RESULT"));
+		}
+	});
+
+	test("empty beforeRound retains the loop's own assistant copy", async () => {
+		const fake = fakeBackend([
+			progress => progress.report(new vscode.LanguageModelToolCallPart("call", "read", {})),
+			progress => progress.report(new vscode.LanguageModelTextPart("done")),
+		]);
+		let reads = 0;
+		await runAgentTurn({ backend: fake.provider, model, history: [], conversationId: "empty", turn: 1, sink: recorder().sink, token: none,
+			tools: tools(async () => ({ text: "loop result", isError: false })), beforeRound: async () => [],
+			message: () => { reads++; return chatMessage("assistant", [{ kind: "text", text: "stored only" }]); },
+		});
+		assert.strictEqual(reads, 0);
+		assert.ok(JSON.stringify(fake.requests[1].messages).includes("loop result"));
+	});
+
 	test("resets the native session only on the first request after cleaning", async () => {
 		const first = chatMessage("user", [{ kind: "text", text: "Inspect" }]);
 		const fake = fakeBackend([

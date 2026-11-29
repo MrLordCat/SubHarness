@@ -8,7 +8,7 @@
 		"type": "git",
 		"url": "https://github.com/MrLordCat/SubHarness.git"
 	},
-	"version": "2.1.4",
+	"version": "2.1.5",
 	"engines": {
 		"vscode": "^1.131.0",
 		"node": ">=20"
@@ -287,10 +287,10 @@
 				},
 				"llamacpp.chatContextBudget": {
 					"type": "integer",
-					"default": 200000,
+					"default": 1048576,
 					"minimum": 0,
 					"maximum": 1048576,
-					"description": "Working context of a SubHarness chat in TOKENS, as the provider counts them. When a new request would be over it, the chat first cleans its history down to about 60%: older tool results that are stale (a file read that was edited or read again later, a command or check that ran again, lookups from earlier requests, large results two requests old) become a one-line stub, then older turns are summarized. The next request starts the provider's session again from the cleaned history, so the cache is rebuilt once per cleaning. The full history stays in the chat. Values below 64000 count as 64000; zero turns cleaning off."
+					"description": "Optional cap on the working context of a SubHarness chat in TOKENS, as the provider counts them. The chat cleans its history when a request would fill 90% of the model's context window, or this value when it is lower; the default leaves the ceiling to the model. A new request is checked before it is sent, and a running turn before each later tool round, so a long turn is cleaned when it reaches the ceiling instead of at the next message. A cleaning brings the history down to about 60% of the ceiling, at most what a new provider session replays (llamacpp.providerSwitchContextTokens): older tool results that are stale (a file read that was edited or read again later, a command or check that ran again, lookups from earlier requests, large results two requests old) become a one-line stub, then older turns are summarized, during a turn also its earlier tool rounds. The next request starts the provider's session again from the cleaned history, so the cache is rebuilt once per cleaning. The full history stays in the chat. Values below 64000 count as 64000; zero turns cleaning off."
 				},
 				"llamacpp.journalImageRetention": {
 					"type": "integer",

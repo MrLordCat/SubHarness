@@ -36,6 +36,16 @@ export interface AgentTurnRequest {
 	initialParts?: readonly ChatPart[];
 	/** True when the user queued a message; the turn ends after the current tool round. */
 	shouldYield?: () => boolean;
+	/**
+	 * Runs before every tool round after the first, e.g. to clean a context that grew past its ceiling. The parts it
+	 * returns were already added to the turn's stored message and go into the next request.
+	 */
+	beforeRound?: (round: number) => Promise<readonly ChatPart[]>;
+	/**
+	 * The turn's assistant message as the chat stores it. A part beforeRound adds can cut that message by part index,
+	 * so from then on the requests render it instead of the loop's own copy, which leaves out the subagent cards.
+	 */
+	message?: () => ChatMessage;
 }
 
 export const MAX_TOOL_RESULT_CHARS = 200_000;
@@ -135,9 +145,20 @@ export async function runAgentTurn(request: AgentTurnRequest): Promise<{ rounds:
 	const assistant: ChatMessage = { id: "agent-message", role: "assistant", turn: request.turn, createdAt: Date.now(), parts };
 	const completed: ChatUsageTotals = { requests: 0, promptTokens: 0, cachedTokens: 0, completionTokens: 0, cacheReported: 0, cachedPromptTokens: 0 };
 	let roundUsage: ChatUsage | undefined;
+	let stored = false;
 	for (let round = 1; round <= maxRounds; round++) {
 		if (request.token.isCancellationRequested) {
 			throw new vscode.CancellationError();
+		}
+		if (round > 1 && request.beforeRound) {
+			const added = await request.beforeRound(round);
+			if (request.token.isCancellationRequested) {
+				throw new vscode.CancellationError();
+			}
+			if (added.length > 0) {
+				parts.push(...added);
+				stored = request.message !== undefined;
+			}
 		}
 		roundUsage = undefined;
 		const roundCache: ChatPromptCache[] = [];
@@ -205,7 +226,7 @@ export async function runAgentTurn(request: AgentTurnRequest): Promise<{ rounds:
 				}
 			},
 		};
-		const conversation = [...request.history, assistant];
+		const conversation = [...request.history, stored && request.message ? request.message() : assistant];
 		// Until a model answers after the newest compaction, its native session still holds the history from before.
 		const reset = historyResetPending(conversation) ? { [HISTORY_RESET_OPTION]: true } : {};
 		await request.backend.provideLanguageModelChatResponse(request.model, toLanguageModelMessages(conversation, { system: request.system, imageInput: request.model.capabilities?.imageInput === true }), {

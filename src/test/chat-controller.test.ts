@@ -3547,6 +3547,60 @@ suite("chat controller", () => {
 		assert.deepStrictEqual(backend.requests[1].messages.map(messageText), ["First question", longReply, "Second question"]);
 	});
 
+	test("cleans an oversized running turn before the next tool round", async () => {
+		const longResult = "LONG_RESULT_" + "x".repeat(100_000);
+		let invoked = 0;
+		const backend = new FakeBackend([
+			progress => progress.report(new vscode.LanguageModelToolCallPart("first", "read_file", {})),
+			progress => progress.report(new vscode.LanguageModelToolCallPart("second", "read_file", {})),
+			progress => progress.report(new vscode.LanguageModelTextPart("done")),
+		]);
+		const current = createHarness(root, backend, fakeTools(() => ({ text: ++invoked === 1 ? longResult : "y".repeat(30_000), isError: false })).executor, undefined, {
+			compaction: { summarize: async () => ({ summary: "MIDTURN SUMMARY", method: "deepseek" }), limits: () => ({ triggerTokens: 1_000_000, targetTokens: 1_000_000 }), cleaningBudget: () => 30_000 },
+		});
+		harness = current;
+		current.webview.receive({ type: "send", text: "Inspect" });
+		await waitFor(() => current.webview.ofType("run").some(message => !message.run.running), "turn");
+		const assistant = current.webview.ofType("messageAdded").map(event => event.message).find(message => message.role === "assistant");
+		assert.ok(assistant);
+		const cleaning = current.webview.ofType("partAdded").filter(event => event.messageId === assistant.id).map(event => event.part).find(part => part.kind === "compaction");
+		assert.ok(cleaning && cleaning.kind === "compaction");
+		assert.strictEqual(backend.requests[0].options.modelOptions?._aabHistoryReset, undefined);
+		assert.strictEqual(backend.requests[2].options.modelOptions?._aabHistoryReset, true);
+		assert.strictEqual(messageText(backend.requests[2].messages[0]), compactionSummaryText(cleaning));
+		assert.ok(!JSON.stringify(backend.requests[2].messages).includes("LONG_RESULT_"));
+	});
+
+	test("an account switch of the same model keeps as much as its new session can replay", async () => {
+		const models = [MODELS[0], { ...MODELS[0], id: "codex::work::fast", name: "Fast (Codex Work)" }];
+		const reply = "x".repeat(40_000);
+		const backend = new FakeBackend([
+			...Array.from({ length: 6 }, (): Round => progress => progress.report(new vscode.LanguageModelTextPart(reply))),
+			progress => progress.report(new vscode.LanguageModelTextPart("done")),
+		], models);
+		const plans: ChatCompactionPlan[] = [];
+		const current = createHarness(root, backend, undefined, undefined, { compaction: {
+			summarize: async plan => { plans.push(plan); return { summary: "SUMMARY", method: "deepseek" }; },
+			limits: () => ({ triggerTokens: 100_000, targetTokens: 20_000 }), cleaningBudget: () => 0,
+		} });
+		harness = current;
+		const finished = (): number => current.webview.ofType("run").filter(message => !message.run.running).length;
+		for (let turn = 1; turn <= 6; turn++) {
+			current.webview.receive({ type: "send", text: `Question ${turn}` });
+			await waitFor(() => finished() === turn, `turn ${turn}`);
+		}
+		assert.strictEqual(plans.length, 0, "the same account keeps answering without a compaction");
+		current.webview.receive({ type: "selectModel", modelId: "codex::work::fast" });
+		await waitFor(() => current.webview.ofType("models").some(message => message.selectedModelId === "codex::work::fast"), "account selection");
+		current.webview.receive({ type: "send", text: "Question 7" });
+		await waitFor(() => finished() === 7, "turn on the other account");
+
+		assert.strictEqual(plans.length, 1, "the history is over the switch limit");
+		// A different model would keep only the latest request: a target of 20,000 leaves no room after the summary reserve.
+		assert.ok(plans[0].dropped.length < 12, "the newest earlier turns stay verbatim");
+		assert.ok(plans[0].keptTokens > 20_000 && plans[0].keptTokens <= 70_000, "it keeps up to 70% of the switch limit");
+	});
+
 	test("cleans a chat over its context budget and starts the provider session again once", async () => {
 		const longReply = "x".repeat(2_000);
 		const backend = new FakeBackend([

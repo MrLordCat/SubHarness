@@ -2,6 +2,7 @@ import * as assert from "node:assert";
 import * as vscode from "vscode";
 import {
 	CHAT_COMPACTION_SUMMARY_RESERVE_TOKENS,
+	accountlessModelId,
 	compactChatHistory,
 	createChatSummarizer,
 	estimateChatMessageTokens,
@@ -189,6 +190,36 @@ suite("chat compaction", () => {
 		assert.strictEqual(plan.tokensBefore, fixedTokens + total);
 		assert.strictEqual(plan.keptTokens, fixedTokens + tail);
 		assert.strictEqual(plan.previousSummary, undefined);
+	});
+
+	test("accountless model ids remove subscription accounts only", () => {
+		assert.strictEqual(accountlessModelId("codex::second::gpt-6.2-sol"), "codex::gpt-6.2-sol");
+		assert.strictEqual(accountlessModelId("claude::work::claude-opus-5"), "claude::claude-opus-5");
+		for (const id of ["codex::gpt-6.2-sol", "deepseek::deepseek-flash", "local::qwen"]) {
+			assert.strictEqual(accountlessModelId(id), id);
+		}
+	});
+
+	test("trims only complete oldest rounds from an oversized latest turn", () => {
+		const latest = textMessage("user", "latest");
+		const answer = chatMessage("assistant", Array.from({ length: 3 }, (_, i): ChatPart[] => [
+			{ kind: "toolCall", callId: `c${i}`, name: "read", input: {} },
+			{ kind: "toolResult", callId: `c${i}`, text: "x".repeat(20000) },
+		]).flat());
+		const history = [textMessage("user", "old"), textMessage("assistant", "old answer"), latest, answer];
+		const limits = { triggerTokens: 1, targetTokens: 27000 };
+		const trimmed = planChatCompaction(history, { ...limits, trimLatest: true });
+		assert.ok(trimmed?.trimmedTurn);
+		assert.strictEqual(trimmed.keepFrom, 2);
+		assert.strictEqual(trimmed.trimmedTurn.messageId, answer.id);
+		assert.ok(roundStarts(answer.parts).includes(trimmed.trimmedTurn.fromPart));
+		assert.strictEqual(trimmed.trimmedTurn.rounds, trimmed.trimmedTurn.fromPart / 2);
+		assert.deepStrictEqual(trimmed.dropped, [...history.slice(0, 3), { ...answer, parts: answer.parts.slice(0, trimmed.trimmedTurn.fromPart) }]);
+		const whole = planChatCompaction(history, limits);
+		assert.ok(whole);
+		assert.strictEqual(whole.keepFrom, 2);
+		assert.strictEqual(whole.trimmedTurn, undefined);
+		assert.deepStrictEqual(whole.dropped, history.slice(0, 2));
 	});
 
 	test("keeps the latest turn whole when even it is over the budget", () => {

@@ -9,17 +9,22 @@ import { LIST_TOOLS_TOOL_NAME, REQUEST_TOOLS_TOOL_NAME } from "./tools/tool-acce
 /** Share of the budget a cleaning brings the chat down to, so the next one is a while away. */
 export const CONTEXT_CLEANING_TARGET_RATIO = 0.6;
 /**
+ * Share of the model's context window (input and output) a request may fill before the chat cleans its history. The
+ * rest is room for the round's answer and the tool results that arrive before the next check.
+ */
+export const CONTEXT_CLEANING_TRIGGER_RATIO = 0.9;
+/**
  * Share of llamacpp.providerSwitchContextTokens a cleaned history may take. Claude replays up to about 2 characters
  * per estimated token of it, and its JSON encoding and the tool schemas take the rest.
  */
 export const CONTEXT_CLEANING_REPLAY_RATIO = 0.7;
 /** A cleaning that saves less than this share of the budget is skipped: the new session replays the history once. */
 export const CONTEXT_CLEANING_MIN_SAVING_RATIO = 0.1;
-/** Default of llamacpp.chatContextBudget, in provider tokens. */
-export const DEFAULT_CHAT_CONTEXT_BUDGET = 200_000;
 /** Smallest budget the setting takes; zero turns cleaning off. */
 export const CONTEXT_CLEANING_MIN_BUDGET = 64_000;
 export const CONTEXT_CLEANING_MAX_BUDGET = 1_048_576;
+/** Default of llamacpp.chatContextBudget, in provider tokens: no cap below the model's own ceiling. */
+export const DEFAULT_CHAT_CONTEXT_BUDGET = CONTEXT_CLEANING_MAX_BUDGET;
 /** Shorter results cost about as much as their stub. */
 export const STALE_RESULT_MIN_CHARS = 1_200;
 /** Results this long go stale after LARGE_RESULT_MIN_AGE requests whatever the tool. */
@@ -231,7 +236,12 @@ export function providerTokenScale(history: readonly ChatMessage[], fixedTokens:
 	const newest = history.at(-1);
 	const reported = lastReportedPromptTokens(history);
 	const previous = tokensBefore - (newest ? estimateChatMessageTokens(newest) : 0);
-	const measured = reported !== undefined && previous > 0 ? reported / previous : DEFAULT_TOKEN_SCALE;
+	return reported !== undefined && previous > 0 ? measuredTokenScale(reported, previous) : DEFAULT_TOKEN_SCALE;
+}
+
+/** Provider tokens per estimated token of one reported request, kept to the plausible range. */
+export function measuredTokenScale(reportedTokens: number, estimatedTokens: number): number {
+	const measured = reportedTokens > 0 && estimatedTokens > 0 ? reportedTokens / estimatedTokens : DEFAULT_TOKEN_SCALE;
 	return Math.min(MAX_TOKEN_SCALE, Math.max(MIN_TOKEN_SCALE, measured));
 }
 
@@ -269,6 +279,13 @@ export interface ContextCleaningOptions {
 	 * llamacpp.providerSwitchContextTokens, and a longer history loses its oldest messages, the summary among them.
 	 */
 	replayTokens?: number;
+	/**
+	 * The turn's answer is still running: the newest message is its assistant message, and the request before the next
+	 * tool round is measured. Without it only a new request is measured.
+	 */
+	duringTurn?: boolean;
+	/** Provider tokens per estimated token measured during the turn; from the last reported request of earlier turns when absent. */
+	scale?: number;
 }
 
 export interface ContextCleaningPlan {
@@ -300,15 +317,22 @@ export interface ContextCleaningPlan {
 /**
  * Plans a cleaning when the next request would be over the budget. Sizes are measured in the provider's tokens:
  * the chat's estimate times the ratio of the last reported prompt to its estimate, so a session the provider
- * compacted itself does not trigger one. Returns undefined while the chat fits, and for a continuation.
+ * compacted itself does not trigger one. Returns undefined while the chat fits, and for a continuation. During a turn
+ * the newest message is the running answer.
  */
 export function planContextCleaning(history: readonly ChatMessage[], options: ContextCleaningOptions): ContextCleaningPlan | undefined {
 	const newest = history.at(-1);
-	if (options.budgetTokens <= 0 || newest?.role !== "user" || newest.continuation) {
+	if (options.budgetTokens <= 0) {
+		return undefined;
+	}
+	if (options.duringTurn ? newest?.role !== "assistant" : newest?.role !== "user" || newest.continuation) {
 		return undefined;
 	}
 	const tokensBefore = estimateRequestTokens(history, options.fixedTokens);
-	const scale = providerTokenScale(history, options.fixedTokens, tokensBefore);
+	// Before the turn's first report, the running answer is the part the last report did not cover.
+	const scale = options.scale ?? (options.duringTurn
+		? providerTokenScale(history.slice(0, -1), options.fixedTokens)
+		: providerTokenScale(history, options.fixedTokens, tokensBefore));
 	if (tokensBefore * scale <= options.budgetTokens) {
 		return undefined;
 	}
@@ -371,6 +395,20 @@ export function planContextCleaning(history: readonly ChatMessage[], options: Co
 /** A cleaning part saves enough to pay for the replay its new session costs. */
 export function cleaningPaysOff(part: ChatCompactionPart, budgetTokens: number): boolean {
 	return part.tokensBefore - part.tokensAfter >= budgetTokens * CONTEXT_CLEANING_MIN_SAVING_RATIO;
+}
+
+/**
+ * The budget a model's request is cleaned at: CONTEXT_CLEANING_TRIGGER_RATIO of its context window, or the
+ * llamacpp.chatContextBudget cap when that is lower. A model that reports no window keeps the cap; zero stays off.
+ */
+export function modelCleaningBudget(configured: number, model: Pick<vscode.LanguageModelChatInformation, "maxInputTokens" | "maxOutputTokens">): number {
+	if (!(configured > 0)) {
+		return 0;
+	}
+	const tokens = (value: number): number => Number.isFinite(value) && value > 0 ? value : 0;
+	const input = tokens(model.maxInputTokens);
+	const window = input > 0 ? input + tokens(model.maxOutputTokens) : 0;
+	return window > 0 ? Math.min(configured, Math.floor(window * CONTEXT_CLEANING_TRIGGER_RATIO)) : configured;
 }
 
 /** llamacpp.chatContextBudget: zero turns cleaning off; other values are kept to the supported range. */
