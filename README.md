@@ -224,7 +224,7 @@ See [development and release workflow](docs/DEVELOPMENT_WORKFLOW.md) and
 [provider contracts](docs/ARCHITECTURE.md#provider-contracts) for the current
 maintenance contracts.
 
-**Latest release: 2.1.0. Current build: 2.1.5.**
+**Latest release: 2.1.5. Current build: 2.1.5.**
 
 ```sh
 npm ci

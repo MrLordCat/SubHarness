@@ -1,6 +1,8 @@
 # Changelog
 
-## 2.1.5 - 2026-11-29
+## 2.1.5 (stable release) - 2026-11-29
+
+Also brings the 2.1.4 development build below.
 
 - Changed: the SubHarness chat cleans its context when a request would fill
   90% of the model's context window (about 423K of a 470.6K Sol window, 421K of
@@ -21,7 +23,7 @@
   chat down to about 110K. A history the new session can replay whole stays as
   it is; a longer one keeps up to 70% of `llamacpp.providerSwitchContextTokens`.
 
-## 2.1.4 - 2026-11-28
+## 2.1.4 (development build) - 2026-11-28
 
 - Fixed: SubHarness chat compaction can use the primary API key when the
   trusted primary server is the official DeepSeek API and no dedicated
