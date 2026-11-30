@@ -1178,6 +1178,46 @@ suite("Codex subscription provider", () => {
 		stops.dispose();
 	});
 
+	test("the interrupted turn's late turn/completed does not end the next turn on the thread", async () => {
+		const notifications = new vscode.EventEmitter<CodexServerNotification>();
+		const stops = new vscode.EventEmitter<Error>();
+		const fakeClient = {
+			onNotification: notifications.event,
+			onDidStop: stops.event,
+			request: async (method: string) => {
+				if (method === "turn/start") {
+					// A message sent while a tool ran interrupted the old turn; it finishes while the new one starts.
+					notifications.fire({
+						method: "turn/completed",
+						params: { threadId: "thread-steered", turn: { id: "turn-old", status: "interrupted", error: null } },
+					});
+					notifications.fire({
+						method: "turn/started",
+						params: { threadId: "thread-steered", turn: { id: "turn-new", status: "inProgress" } },
+					});
+					return { turn: { id: "turn-new", status: "inProgress" } };
+				}
+				return {};
+			},
+		} as unknown as CodexAppServerClient;
+		const bridge = new CodexTurnBridge(fakeClient, "thread-steered");
+		const tokenSource = new vscode.CancellationTokenSource();
+		const boundary = bridge.start({ threadId: "thread-steered", input: [] }, { report: () => undefined }, tokenSource.token);
+		await new Promise<void>(resolve => setImmediate(resolve));
+		assert.strictEqual(bridge.turnId, "turn-new");
+		notifications.fire({
+			method: "turn/completed",
+			params: { threadId: "thread-steered", turn: { id: "turn-new", status: "completed", error: null } },
+		});
+		const result = await boundary;
+		assert.strictEqual(result.kind, "completed");
+		assert.strictEqual(result.kind === "completed" ? result.completed.turn.status : undefined, "completed");
+		bridge.dispose();
+		tokenSource.dispose();
+		notifications.dispose();
+		stops.dispose();
+	});
+
 	test("queues late dynamic tool calls until the next native tool segment", async () => {
 		const notifications = new vscode.EventEmitter<CodexServerNotification>();
 		const stops = new vscode.EventEmitter<Error>();

@@ -375,10 +375,39 @@ body.vscode-light {
 	margin: 0;
 }
 
-.md-table {
-	display: block;
-	width: 100%;
+/* A table scrolls sideways on its own; its copy buttons show while the pointer is over it. */
+.md .md-table-block {
+	position: relative;
+	margin: 0 0 8px;
+}
+
+.md-table-tools {
+	position: absolute;
+	top: -10px;
+	right: 0;
+	z-index: 1;
+	display: flex;
+	gap: 4px;
+	opacity: 0;
+	transition: opacity 0.1s;
+}
+
+.md-table-tools .md-copy {
+	background: var(--vscode-editorWidget-background, var(--vscode-editor-background));
+}
+
+.md-table-block:hover .md-table-tools,
+.md-table-block:focus-within .md-table-tools {
+	opacity: 1;
+}
+
+.md-table-scroll {
+	max-width: 100%;
 	overflow-x: auto;
+}
+
+.md .md-table {
+	margin: 0;
 	border-collapse: collapse;
 }
 
@@ -386,10 +415,54 @@ body.vscode-light {
 .md-table td {
 	padding: 3px 8px;
 	border: 1px solid var(--vscode-widget-border, var(--vscode-input-border, transparent));
+	vertical-align: top;
+	/* Words break only when a single one is wider than the chat; a wide table scrolls instead. */
+	overflow-wrap: break-word;
+	min-width: 3em;
+	max-width: 28em;
 }
 
 .md-table th {
 	background: var(--vscode-textCodeBlock-background);
+	text-align: left;
+}
+
+.md-table tbody tr:nth-child(even) td {
+	background: color-mix(in srgb, var(--vscode-textCodeBlock-background) 45%, transparent);
+}
+
+[data-copy-skip] {
+	user-select: none;
+}
+
+/* Over a selection in the chat: copy it with formatting, as Markdown or as plain text. */
+.selection-copy {
+	position: absolute;
+	z-index: 5;
+	display: flex;
+	gap: 2px;
+	padding: 2px;
+	border: 1px solid var(--vscode-widget-border, var(--vscode-input-border, transparent));
+	border-radius: 4px;
+	background: var(--vscode-editorWidget-background, var(--vscode-editor-background));
+	box-shadow: 0 2px 6px var(--vscode-widget-shadow, transparent);
+}
+
+.selection-copy button {
+	padding: 1px 8px;
+	border: none;
+	border-radius: 3px;
+	background: transparent;
+	color: var(--vscode-foreground);
+	font-family: inherit;
+	font-size: 11px;
+	line-height: 18px;
+	white-space: nowrap;
+	cursor: pointer;
+}
+
+.selection-copy button:hover {
+	background: var(--vscode-toolbar-hoverBackground, var(--vscode-list-hoverBackground));
 }
 
 .md-raw {
@@ -399,7 +472,13 @@ body.vscode-light {
 }
 
 .md-task {
+	margin: 0 6px 0 0;
+	vertical-align: -2px;
 	color: var(--vscode-descriptionForeground);
+}
+
+.md li:has(> .md-task) {
+	list-style: none;
 }
 
 .md-image {

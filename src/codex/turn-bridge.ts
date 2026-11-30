@@ -198,6 +198,8 @@ export class CodexTurnBridge implements vscode.Disposable {
 	private lastReconcileStatus: string | undefined;
 	private ephemeralTerminalObservations = 0;
 	private completedTurn: CodexTurnCompletedParams | undefined;
+	/** Notifications naming a turn while turn/start is in flight; only the response says which turn is this one. */
+	private startBuffer: CodexServerNotification[] | undefined;
 	private disposed = false;
 
 	turnId: string | undefined;
@@ -290,9 +292,38 @@ export class CodexTurnBridge implements vscode.Disposable {
 		token: vscode.CancellationToken
 	): Promise<CodexTurnBoundary> {
 		this.attach(progress, token);
-		const started = await this.client.request<CodexTurnStartResponse>("turn/start", params);
-		this.turnId = started.turn.id;
+		await this.requestTurnStart(params);
 		return this.waitForBoundary();
+	}
+
+	/**
+	 * Starts a turn on the thread. A turn interrupted just before (a message sent while a tool ran) can still report
+	 * its turn/completed here; adopting that turn id would end the new turn as "interrupted". Notifications that name
+	 * a turn wait until the response says which turn is this one, then only that turn's notifications are replayed.
+	 */
+	private async requestTurnStart(params: Record<string, unknown>): Promise<void> {
+		const buffered: CodexServerNotification[] = [];
+		this.startBuffer = buffered;
+		let started: CodexTurnStartResponse;
+		try {
+			started = await this.client.request<CodexTurnStartResponse>("turn/start", params);
+		} finally {
+			this.startBuffer = undefined;
+		}
+		this.turnId = started.turn.id;
+		for (const notification of buffered) {
+			const turnId = getTurnId(notification.params);
+			if (turnId !== this.turnId) {
+				this.logSink?.log("codex.chat.foreign_turn_notification_ignored", {
+					threadId: this.threadId,
+					turnId: this.turnId,
+					foreignTurnId: turnId,
+					method: notification.method,
+				}, "debug");
+				continue;
+			}
+			this.handleNotification(notification);
+		}
 	}
 
 	/** Starts one follow-up turn on the same thread after a transient terminal failure. */
@@ -323,8 +354,7 @@ export class CodexTurnBridge implements vscode.Disposable {
 		this.turnId = undefined;
 		this.attach(progress, token);
 		try {
-			const started = await this.client.request<CodexTurnStartResponse>("turn/start", params);
-			this.turnId = started.turn.id;
+			await this.requestTurnStart(params);
 			return await this.waitForBoundary();
 		} catch (error) {
 			this.detach();
@@ -576,6 +606,10 @@ export class CodexTurnBridge implements vscode.Disposable {
 			return;
 		}
 		const notificationTurnId = getTurnId(notification.params);
+		if (this.startBuffer && notificationTurnId) {
+			this.startBuffer.push(notification);
+			return;
+		}
 		if (this.turnId && notificationTurnId && notificationTurnId !== this.turnId) {
 			return;
 		}

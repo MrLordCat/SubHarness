@@ -38,8 +38,12 @@ suite("Codex live Chat progress", () => {
 		} });
 	}
 
+	/** The app-server answers turn/start before it streams the turn; until then the bridge holds the events back. */
+	const started = (): Promise<void> => new Promise(resolve => setImmediate(resolve));
+
 	test("streams raw reasoning and readable summaries immediately without mixing them into the answer", async () => {
 		const boundary = bridge.start({ threadId: "thread-1", input: [] }, { report: part => parts.push(part) }, source.token);
+		await started();
 		notifications.fire({ method: "item/reasoning/textDelta", params: {
 			threadId: "thread-1", turnId: "turn-1", itemId: "reason-1", delta: "Raw reasoning. ",
 		} });
@@ -57,6 +61,7 @@ suite("Codex live Chat progress", () => {
 
 	test("shows a single activity status when reasoning starts without readable content", async () => {
 		const boundary = bridge.start({ threadId: "thread-1", input: [] }, { report: part => parts.push(part) }, source.token);
+		await started();
 		const event = { method: "item/started", params: {
 			threadId: "thread-1", turnId: "turn-1", item: { id: "reason-1", type: "reasoning", summary: [], content: [] },
 		} };
@@ -70,6 +75,7 @@ suite("Codex live Chat progress", () => {
 
 	test("updates measured context during a live turn and accepts smaller usage after compaction", async () => {
 		const boundary = bridge.start({ threadId: "thread-1", input: [] }, { report: part => parts.push(part) }, source.token);
+		await started();
 		const update = (inputTokens: number, threadId = "thread-1", turnId = "turn-1") => notifications.fire({
 			method: "thread/tokenUsage/updated", params: { threadId, turnId, tokenUsage: {
 				total: { totalTokens: 900_000, inputTokens: 880_000, cachedInputTokens: 850_000, outputTokens: 20_000, reasoningOutputTokens: 10_000 },

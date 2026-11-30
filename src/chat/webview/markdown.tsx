@@ -1,39 +1,10 @@
 import { Fragment, type ComponentChildren } from "preact";
-import { useEffect, useRef, useState } from "preact/hooks";
-import { lexer, type Token, type Tokens } from "marked";
+import type { Token, Tokens } from "marked";
 import { postMessage } from "./api";
+import { copyLabel, useCopyFeedback } from "./clipboard";
 import { codeFileTarget, linkFileTarget } from "../shared/file-reference";
-
-const CACHE_LIMIT = 128;
-const tokenCache = new Map<string, Token[]>();
-
-/** Lexer output is cached, not VNodes: Preact VNodes are not reusable across positions. */
-function lexMarkdown(text: string): Token[] {
-	const cached = tokenCache.get(text);
-	if (cached) {
-		tokenCache.delete(text);
-		tokenCache.set(text, cached);
-		return cached;
-	}
-	let tokens: Token[];
-	try {
-		tokens = lexer(text);
-	} catch {
-		tokens = [{ type: "paragraph", raw: text, text, tokens: [{ type: "text", raw: text, text }] }];
-	}
-	tokenCache.set(text, tokens);
-	if (tokenCache.size > CACHE_LIMIT) {
-		const oldest = tokenCache.keys().next().value;
-		if (oldest !== undefined) {
-			tokenCache.delete(oldest);
-		}
-	}
-	return tokens;
-}
-
-function safeHref(href: string | undefined): string | undefined {
-	return href && /^https?:\/\//i.test(href) ? href : undefined;
-}
+import { safeHref, tableToHtml, tableToTsv } from "../shared/markdown-copy";
+import { lexMarkdown } from "./markdown-lex";
 
 export function Markdown({ text }: { text: string }) {
 	return <div class="md">{renderBlocks(lexMarkdown(text))}</div>;
@@ -76,33 +47,14 @@ function renderBlockToken(token: Token, key: number): ComponentChildren {
 				</Tag>
 			);
 		}
-		case "table": {
-			const table = token as Tokens.Table;
-			return (
-				<table key={key} class="md-table">
-					<thead>
-						<tr>
-							{table.header.map((cell, index) => (
-								<th key={index} style={{ textAlign: cell.align ?? undefined }}>{renderInline(cell.tokens)}</th>
-							))}
-						</tr>
-					</thead>
-					<tbody>
-						{table.rows.map((row, rowIndex) => (
-							<tr key={rowIndex}>
-								{row.map((cell, cellIndex) => (
-									<td key={cellIndex} style={{ textAlign: cell.align ?? undefined }}>{renderInline(cell.tokens)}</td>
-								))}
-							</tr>
-						))}
-					</tbody>
-				</table>
-			);
-		}
+		case "table":
+			return <MarkdownTable key={key} table={token as Tokens.Table} />;
 		case "hr":
 			return <hr key={key} />;
 		case "html":
 			return <div key={key} class="md-raw">{(token as Tokens.HTML).raw}</div>;
+		case "checkbox":
+			return <TaskBox key={key} checked={(token as Tokens.Checkbox).checked} />;
 		default: {
 			const generic = token as Tokens.Generic;
 			if (Array.isArray(generic.tokens)) {
@@ -113,16 +65,62 @@ function renderBlockToken(token: Token, key: number): ComponentChildren {
 	}
 }
 
-function renderListItem(item: Tokens.ListItem): ComponentChildren {
-	const content = item.tokens ? renderBlocks(item.tokens) : item.text;
-	if (!item.task) {
-		return content;
-	}
+function TaskBox({ checked }: { checked: boolean }) {
+	return <input type="checkbox" class="md-task" checked={checked} disabled aria-label={checked ? "Done" : "Not done"} />;
+}
+
+/** A wide table scrolls on its own; its buttons copy it for a spreadsheet or document, or as Markdown. */
+function MarkdownTable({ table }: { table: Tokens.Table }) {
+	const feedback = useCopyFeedback();
 	return (
-		<>
-			<span class="md-task">{item.checked ? "[x]" : "[ ]"}</span> {content}
-		</>
+		<div class="md-table-block">
+			<div class="md-table-tools" data-copy-skip>
+				<button
+					type="button"
+					class="md-copy"
+					title="Copy the table: spreadsheets get cells, documents and mail get a table"
+					onClick={() => feedback.copy({ plain: tableToTsv(table), html: tableToHtml(table) }, "table")}
+				>
+					{copyLabel(feedback, "table", "Copy")}
+				</button>
+				<button
+					type="button"
+					class="md-copy"
+					title="Copy the table as Markdown"
+					onClick={() => feedback.copy({ plain: table.raw.trim() }, "markdown")}
+				>
+					{copyLabel(feedback, "markdown", "Markdown")}
+				</button>
+			</div>
+			<div class="md-table-scroll">
+				<table class="md-table">
+					<thead>
+						<tr>
+							{table.header.map((cell, index) => (
+								<th key={index} style={{ textAlign: cell.align ?? undefined }}>{renderInline(cell.tokens)}</th>
+							))}
+						</tr>
+					</thead>
+					{table.rows.length > 0 ? (
+						<tbody>
+							{table.rows.map((row, rowIndex) => (
+								<tr key={rowIndex}>
+									{row.map((cell, cellIndex) => (
+										<td key={cellIndex} style={{ textAlign: cell.align ?? undefined }}>{renderInline(cell.tokens)}</td>
+									))}
+								</tr>
+							))}
+						</tbody>
+					) : null}
+				</table>
+			</div>
+		</div>
 	);
+}
+
+/** The lexer puts a task item's checkbox among the item's tokens. */
+function renderListItem(item: Tokens.ListItem): ComponentChildren {
+	return item.tokens ? renderBlocks(item.tokens) : item.text;
 }
 
 function renderInline(tokens: Token[] | undefined): ComponentChildren[] {
@@ -186,10 +184,8 @@ function renderInlineToken(token: Token, key: number): ComponentChildren {
 			return <span key={key} class="md-image">{(token as Tokens.Image).text}</span>;
 		case "html":
 			return <span key={key} class="md-raw">{(token as Tokens.HTML).raw}</span>;
-		case "checkbox": {
-			const checkbox = token as Tokens.Checkbox;
-			return <span key={key} class="md-task">{checkbox.checked ? "[x]" : "[ ]"}</span>;
-		}
+		case "checkbox":
+			return <TaskBox key={key} checked={(token as Tokens.Checkbox).checked} />;
 		default: {
 			const generic = token as Tokens.Generic;
 			if (Array.isArray(generic.tokens)) {
@@ -201,44 +197,21 @@ function renderInlineToken(token: Token, key: number): ComponentChildren {
 }
 
 function CodeBlock({ code, lang }: { code: string; lang: string | undefined }) {
-	const [copyState, setCopyState] = useState<"idle" | "copied" | "failed">("idle");
-	const timer = useRef<number | undefined>(undefined);
-
-	useEffect(() => () => {
-		if (timer.current !== undefined) {
-			clearTimeout(timer.current);
-		}
-	}, []);
-
-	const showCopyState = (state: "copied" | "failed") => {
-		setCopyState(state);
-		if (timer.current !== undefined) {
-			clearTimeout(timer.current);
-		}
-		timer.current = window.setTimeout(() => setCopyState("idle"), 1500);
-	};
-
-	const copy = () => {
-		const clipboard = navigator.clipboard;
-		if (!clipboard) {
-			showCopyState("failed");
-			return;
-		}
-		void clipboard.writeText(code).then(
-			() => showCopyState("copied"),
-			() => showCopyState("failed"),
-		);
-	};
-
+	const feedback = useCopyFeedback();
 	return (
 		<div class="md-code">
-			<div class="md-code-head">
+			<div class="md-code-head" data-copy-skip>
 				<span class="md-code-lang">{lang || "code"}</span>
-				<button type="button" class="md-copy" title={copyState === "failed" ? "Clipboard is not available" : undefined} onClick={copy}>
-					{copyState === "copied" ? "Copied" : copyState === "failed" ? "Copy failed" : "Copy"}
+				<button
+					type="button"
+					class="md-copy"
+					title={feedback.state === "failed" ? "Clipboard is not available" : undefined}
+					onClick={() => feedback.copy({ plain: code }, "code")}
+				>
+					{copyLabel(feedback, "code", "Copy")}
 				</button>
 			</div>
-			<pre><code>{code}</code></pre>
+			<pre data-lang={lang || undefined}><code>{code}</code></pre>
 		</div>
 	);
 }

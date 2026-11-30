@@ -22,6 +22,9 @@ out/**
 docs/**
 subprojects/**
 scripts/**
+# README images load from GitHub (vsce rewrites their links); only the extension icon ships.
+assets/*.png
+!assets/logo.png
 .gitignore
 .yarnrc
 webpack.config.js

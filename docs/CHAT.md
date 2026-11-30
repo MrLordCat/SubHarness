@@ -263,9 +263,22 @@ only reads the snapshots and starts none.
 
 - When you scroll up, **↓** at the bottom right takes you back to the latest
   message; a dot on it means a new message or more of the answer arrived.
-- **Copy** under an answer copies its text as Markdown; **⧉** next to a sent
-  message copies that message. Hovering an answer shows when it was written,
-  and the tooltip of a sent message shows when it was sent.
+- Under an answer, **Copy** copies it formatted together with its Markdown:
+  Slack, mail and documents keep bold, lists, links, code and tables, and
+  editors get the Markdown. **Markdown** copies only the Markdown, **Text**
+  the answer without markup. The buttons copy the answer, not the notes the
+  agent wrote between tool calls before it. **⧉** next to a sent message
+  copies that message. Hovering an answer shows when it was written, and the
+  tooltip of a sent message shows when it was sent.
+- Text selected in the chat copies with Ctrl+C (or Ctrl+Insert) as formatted
+  HTML and plain text. The chat runs the copy itself, so it does not depend on
+  VS Code passing the shortcut to the webview. A toolbar over the selection
+  copies it with formatting, as Markdown or as plain text; code block labels
+  and buttons stay out of the copy.
+- A table in an answer shows **Copy** and **Markdown** when the pointer is over
+  it. **Copy** puts tab-separated cells (a spreadsheet pastes them into cells)
+  and an HTML table (for documents and mail) on the clipboard. A wide table
+  scrolls sideways.
 - A sent message longer than twelve lines or 800 characters is folded;
   **Show more** unfolds it.
 - File links in answers open the file. This includes Markdown links

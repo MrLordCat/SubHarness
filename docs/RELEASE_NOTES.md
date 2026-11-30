@@ -1,51 +1,52 @@
-# SubHarness 2.1.5
+# SubHarness 2.1.6
 
-A patch release on the 2.1 line that also brings the 2.1.4 development build.
-The SubHarness chat now uses the context window its model has: it cleans its
-history near the model's ceiling instead of at 200–260K tokens, and a long
-turn is cleaned between its tool rounds. Chat compaction with the DeepSeek API
-as the primary server no longer falls back for a missing key.
+A patch release on the 2.1 line. Answers, tables and selected text copy from
+the chat with formatting for Slack, mail and documents, as Markdown or as plain
+text. A message sent to a running Codex turn no longer ends the next turn with
+"Stopped.", and SubHarness has a new logo.
 
-Earlier notes: [2.1.3](https://github.com/MrLordCat/SubHarness/blob/8192f185e1517f41e2e0f6e6e88c9324629bf48c/docs/RELEASE_NOTES.md),
+Earlier notes: [2.1.5](https://github.com/MrLordCat/SubHarness/blob/bd3daf0/docs/RELEASE_NOTES.md),
+[2.1.3](https://github.com/MrLordCat/SubHarness/blob/8192f185e1517f41e2e0f6e6e88c9324629bf48c/docs/RELEASE_NOTES.md),
 [2.1.0 and before](https://github.com/MrLordCat/SubHarness/blob/1d11dd2682eb41be560d7ae9c7f271c90b55def3/docs/RELEASE_NOTES.md).
 Every change is listed in the [changelog](https://github.com/MrLordCat/SubHarness/blob/main/CHANGELOG.md).
 
 ## Upgrade notes
 
-- 2.0.5 and later offer 2.1.5 at their next update check; Quick Access →
+- 2.0.5 and later offer 2.1.6 at their next update check; Quick Access →
   **SubHarness** → **Install Update** installs it right away. Versions before
   2.0.5 need one manual install from
   https://github.com/MrLordCat/SubHarness/releases/latest
-  (`llama-vscode-chat-v2.1.5-win32-x64.vsix` or
-  `llama-vscode-chat-v2.1.5-linux-x64.vsix`), then **Developer: Reload
+  (`llama-vscode-chat-v2.1.6-win32-x64.vsix` or
+  `llama-vscode-chat-v2.1.6-linux-x64.vsix`), then **Developer: Reload
   Window**.
-- `llamacpp.chatContextBudget` is now an optional cap. Its default (1048576)
-  leaves the ceiling to the model; a value set before still caps the chat.
-  Remove it from `settings.json` to let the chat use the model's window.
 
-## Context cleaning at the model's ceiling
+## Copying from the chat
 
-- The chat cleans its context when a request would fill 90% of the model's
-  context window: about 423K tokens of a 470.6K Codex Sol window, 421K of
-  DeepSeek's 468K. Before, it cleaned at the fixed `llamacpp.chatContextBudget`
-  (200K by default) back to about 110–150K, so a chat on a 470K model started
-  nearly every message with a cleaning.
-- A running turn is checked before each tool round after the first, so a long
-  turn is cleaned when it reaches the ceiling instead of at the next message.
-  The summary may also cover the turn's own earlier tool rounds; the newest
-  rounds that fit stay verbatim, and the next request starts the provider's
-  session again from the cleaned history. A cleaning that does not pay off is
-  tried again only once the chat has grown by a tenth of the ceiling.
-- A cleaning brings the history down to about 60% of the ceiling, at most 70%
-  of `llamacpp.providerSwitchContextTokens`, which a new provider session
-  replays. Raise that setting to keep more after a cleaning.
-- Moving to another subscription account of the same model (for example
-  `codex` → `codex::second` when a limit runs out) no longer cuts the chat
-  down to about 110K. A history the new session can replay whole stays as it
-  is; a longer one keeps up to 70% of `llamacpp.providerSwitchContextTokens`.
+- Each answer has three buttons. **Copy** puts formatted text on the
+  clipboard together with the Markdown: Slack, mail and documents keep bold,
+  lists, links, code and tables, and editors get the Markdown. **Markdown**
+  copies the Markdown only, **Text** copies the answer without markup.
+- Text selected in the chat copies with Ctrl+C, formatted where the target
+  takes formatting and as plain text elsewhere. A small toolbar over the
+  selection copies it with formatting, as Markdown or as plain text.
+- A table in an answer has its own **Copy** and **Markdown** buttons. **Copy**
+  pastes into a spreadsheet as cells and into a document or mail as a table.
+  A wide table scrolls sideways instead of squeezing its words, and task list
+  items show as checkboxes.
 
 ## Fixes
 
-- Chat compaction uses the primary API key when the primary server is the
-  official DeepSeek API and no separate DeepSeek key is set, instead of
-  falling back with "No DeepSeek API key is set."
+- Ctrl+C did not copy text selected in a chat answer. The chat now runs the
+  copy itself instead of waiting for VS Code to pass it on.
+- A message sent to a running Codex turn could end the next turn with
+  "Stopped." as soon as it started: the interrupted turn reported its end
+  while the new one was starting, and the new turn took that end as its own.
+  The new turn now follows only its own events.
+- "Stopped." appears only after Stop. A turn the provider cancels by itself
+  ends with an error and a Retry button, and a summary writer that cancels no
+  longer ends the context cleaning it was part of.
+
+## New logo
+
+- The extension icon, the README header and the activity bar icon (a terminal
+  over three subagent nodes) replace the bridge of AI Agent Bridge.

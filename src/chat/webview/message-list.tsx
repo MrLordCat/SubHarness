@@ -4,6 +4,7 @@ import type { ChatMessage } from "../shared/protocol";
 import { VirtualLayout } from "../shared/virtual-layout";
 import { otherSubscriptionModels } from "./format";
 import { MessageItem } from "./message";
+import { SelectionCopy } from "./selection-toolbar";
 import type { ChatStore } from "./store";
 
 const ESTIMATED_HEIGHT = 80;
@@ -322,6 +323,7 @@ export function MessageList({ store, running, context }: MessageListProps) {
 			>
 				<div class="message-canvas" style={{ height: `${layout.totalHeight}px` }}>{items}</div>
 			</div>
+			<SelectionCopy scrollerRef={scrollerRef} />
 			{away ? (
 				<button
 					type="button"

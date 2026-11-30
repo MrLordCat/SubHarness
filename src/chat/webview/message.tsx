@@ -1,5 +1,5 @@
 import { Component, type ComponentChildren } from "preact";
-import { useEffect, useRef, useState } from "preact/hooks";
+import { useEffect, useState } from "preact/hooks";
 import { attachmentLabel, attachmentTitle, imageMimeType } from "../shared/attachment-label";
 import type { ChatLimitInfo, ChatMessage, ChatPart, ChatSessionMeta, ChatSubagentRun, ChatSubagentStep } from "../shared/protocol";
 import { SUBAGENT_TOOL_NAME } from "../tools/subagent-tool";
@@ -8,6 +8,8 @@ import { EditComposer } from "./edit-composer";
 import { OPEN_MODEL_PICKER_EVENT } from "./events";
 import { answerStart, describeToolCall, formatBytes, formatReset, formatTokens, summarizeInput, toolCommand, type OtherSubscriptionModel } from "./format";
 import { Markdown } from "./markdown";
+import { copyLabel, useCopyFeedback } from "./clipboard";
+import { markdownToHtml, markdownToPlain } from "./markdown-lex";
 import type { ChatStore } from "./store";
 
 type ToolResultPart = Extract<ChatPart, { kind: "toolResult" }>;
@@ -64,20 +66,11 @@ export const MessageItem = MessageItemMemo;
 
 function MessageView({ message, running, editing, compactionBoundary, isLast, autoContinue, subscriptionAlternatives, changedFilesSinceTurn, context, store, onEdit, liveSubagentRun }: Omit<MessageItemProps, "version">) {
 	const [expanded, setExpanded] = useState(false);
-	const [copyState, setCopyState] = useState<"idle" | "copied" | "failed">("idle");
-	const copyTimer = useRef<number | undefined>(undefined);
-	useEffect(() => () => { if (copyTimer.current !== undefined) { clearTimeout(copyTimer.current); } }, []);
+	const feedback = useCopyFeedback();
 	const text = message.parts.flatMap(part => part.kind === "text" ? [part.text] : []).join("\n\n");
 	const time = message.createdAt == null ? undefined : new Date(message.createdAt).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
-	const copy = () => {
-		const show = (state: "copied" | "failed") => {
-			setCopyState(state);
-			if (copyTimer.current !== undefined) { clearTimeout(copyTimer.current); }
-			copyTimer.current = window.setTimeout(() => setCopyState("idle"), 1500);
-		};
-		if (!navigator.clipboard) { show("failed"); return; }
-		void navigator.clipboard.writeText(text).then(() => show("copied"), () => show("failed"));
-	};
+	const copy = () => feedback.copy({ plain: text }, "user");
+	const copyState = feedback.key === "user" ? feedback.state : "idle";
 	const divider = compactionBoundary
 		? <div class="compaction-divider">Earlier messages are summarized for the model</div>
 		: null;
@@ -211,6 +204,8 @@ function MessageView({ message, running, editing, compactionBoundary, isLast, au
 	const answerTexts = answerFrom === undefined
 		? []
 		: message.parts.flatMap((part, index) => index >= answerFrom && part.kind === "text" ? [{ index, text: part.text }] : []);
+	// Copy takes the answer, not the notes written between tool calls before it.
+	const answerMarkdown = answerTexts.length > 0 ? answerTexts.map(entry => entry.text).join("\n\n") : text;
 
 	return (
 		<>
@@ -302,8 +297,18 @@ function MessageView({ message, running, editing, compactionBoundary, isLast, au
 				})}
 				{!(running && isLast) && message.parts.some(part => part.kind === "text") ? (
 					<div class="message-actions">
-						<button type="button" title="Copy the answer as Markdown" onClick={copy}>
-							{copyState === "copied" ? "Copied" : copyState === "failed" ? "Copy failed" : "Copy"}
+						<button
+							type="button"
+							title="Copy with formatting: Slack, mail and documents keep it, editors get Markdown"
+							onClick={() => feedback.copy({ plain: answerMarkdown, html: markdownToHtml(answerMarkdown) }, "rich")}
+						>
+							{copyLabel(feedback, "rich", "Copy")}
+						</button>
+						<button type="button" title="Copy the answer as Markdown" onClick={() => feedback.copy({ plain: answerMarkdown }, "markdown")}>
+							{copyLabel(feedback, "markdown", "Markdown")}
+						</button>
+						<button type="button" title="Copy the answer as plain text without formatting" onClick={() => feedback.copy({ plain: markdownToPlain(answerMarkdown) }, "plain")}>
+							{copyLabel(feedback, "plain", "Text")}
 						</button>
 						{time ? <span class="message-time" title={time}>{time}</span> : null}
 					</div>

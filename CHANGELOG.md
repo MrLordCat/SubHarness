@@ -1,5 +1,31 @@
 # Changelog
 
+## 2.1.6 (stable release) - 2026-11-30
+
+- Added: copying from the chat. Each answer has **Copy** (formatted: Slack,
+  mail and documents keep bold, lists, links, code and tables; editors get the
+  Markdown), **Markdown** and **Text** (no markup). Text selected in the chat
+  copies with Ctrl+C as formatted HTML and plain text, and a toolbar over the
+  selection copies it with formatting, as Markdown or as plain text.
+- Added: a table in an answer has **Copy** (tab-separated cells for a
+  spreadsheet, an HTML table for documents and mail) and **Markdown** buttons.
+  A wide table scrolls sideways instead of squeezing its words, and task list
+  items show as checkboxes.
+- Fixed: Ctrl+C did not copy text selected in a chat answer. The chat now runs
+  the copy itself instead of waiting for VS Code to pass it on.
+- Fixed: a message sent to a running Codex turn could end the next turn with
+  "Stopped." as soon as it started: the interrupted turn reported its end
+  while the new one was starting, and the new turn took that end as its own.
+  The new turn now follows only its own events.
+- Fixed: "Stopped." appears only after Stop. A turn the provider cancels by
+  itself ends with an error and a Retry button, and a summary writer that
+  cancels no longer ends the cleaning or compaction it was part of.
+- Changed: new SubHarness logo. The extension icon, the README header and the
+  activity bar icon (a terminal over three subagent nodes) replace the bridge
+  of AI Agent Bridge; the Marketplace banner is light to match.
+- Changed: the VSIX no longer carries the README screenshots; the README
+  loads them from GitHub, as it already did.
+
 ## 2.1.5 (stable release) - 2026-11-29
 
 Also brings the 2.1.4 development build below.

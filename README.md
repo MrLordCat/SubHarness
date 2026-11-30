@@ -1,4 +1,4 @@
-<p align="center"><img src="assets/logo.png" alt="SubHarness logo" width="128"></p>
+<p align="center"><img src="assets/subharness-logo.png" alt="SubHarness: AI agent tooling" width="520"></p>
 
 # SubHarness for VS Code
 
@@ -224,16 +224,16 @@ See [development and release workflow](docs/DEVELOPMENT_WORKFLOW.md) and
 [provider contracts](docs/ARCHITECTURE.md#provider-contracts) for the current
 maintenance contracts.
 
-**Latest release: 2.1.5. Current build: 2.1.5.**
+**Latest release: 2.1.6. Current build: 2.1.6.**
 
 ```sh
 npm ci
 npm run compile
 npm run check:metadata
 npm run lint
-npm test              # 1636 extension-host tests passed on VS Code 1.143.1 in the 2.1.5 build
+npm test              # 1642 extension-host tests passed on VS Code 1.143.1 in the 2.1.6 build
 npm run package       # builds the local VSIX
-code --install-extension ./llama-vscode-chat-2.1.5.vsix --force
+code --install-extension ./llama-vscode-chat-2.1.6.vsix --force
 ```
 
 The extension ID is `mrlordcat.llama-vscode-chat`; settings and commands retain

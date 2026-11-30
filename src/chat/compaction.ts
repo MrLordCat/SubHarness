@@ -500,7 +500,8 @@ export function createChatSummarizer(deps: ChatSummarizerDeps): ChatSummarizer {
 				const summary = validateCompactionSummary(text, CHAT_COMPACTION_SUMMARY_MAX_CHARS, writer.name);
 				return { summary, method: "model", summaryModel: writer.name, fallbackReason: failures.join(" ") };
 			} catch (error) {
-				if (error instanceof vscode.CancellationError || token.isCancellationRequested) {
+				// Only Stop ends the compaction; a writer whose provider cancelled on its own is one more failure.
+				if (token.isCancellationRequested) {
 					throw new vscode.CancellationError();
 				}
 				failures.push(`${writer.name}: ${failureText(error)}`);

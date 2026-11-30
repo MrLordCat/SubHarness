@@ -1327,7 +1327,7 @@ function assistantMarkdown(index: number, random: () => number): string {
 	const samples = [
 		`### Answer ${index}\n\nThe layout keeps a height per message and rebuilds prefix sums lazily.\n\n- Virtualized list\n- One ResizeObserver\n  - Heights feed \`setHeight\`\n- Sticky bottom only within 40 px\n\n\`\`\`ts\nconst layout = new VirtualLayout(80);\nlayout.setCount(5000);\n\`\`\``,
 		"Here is a short summary with **strong text**, *emphasis*, `inline code`, `src/chat/webview/store.ts`, [markdown.tsx](src/chat/webview/markdown.tsx#L40) and a [safe link](https://example.com).\n\n> A blockquote line.\n\n---\n\nThat is all.",
-		"| Metric | Budget |\n| --- | ---: |\n| Typing latency | 16 ms |\n| Rendered messages | ~20 |\n| Estimates | 80 px |",
+		"| Metric | Budget | Notes |\n| --- | ---: | --- |\n| Typing latency | 16 ms | measured with **long** messages |\n| Rendered messages | ~20 | `OVERSCAN` keeps a margin |\n| Estimates | 80 px | |\n\n- [x] Tables copy as cells\n- [ ] Selection toolbar",
 		"1. First step\n2. Second step\n   - nested bullet\n   - another bullet\n3. Third step",
 	];
 	const sample = samples[Math.floor(index / 2) % samples.length];

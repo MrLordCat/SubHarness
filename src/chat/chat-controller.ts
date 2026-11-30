@@ -681,6 +681,10 @@ function turnErrorText(error: unknown): string {
 		const tool = error.toolName ? ` to ${error.toolName}` : "";
 		return `The provider rejected the model's call${tool} before it ran (${error.message}), so the turn stopped. Send the message again or rephrase it.`;
 	}
+	if (error instanceof vscode.CancellationError) {
+		// Only Stop cancels the turn's token; a cancellation from anywhere else is the provider ending the turn.
+		return "The provider ended the turn before it finished, although Stop was not pressed. Press Retry to continue.";
+	}
 	return errorMessage(error);
 }
 
@@ -1920,7 +1924,8 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 				message: () => running.message,
 			});
 		} catch (error) {
-			stopped = error instanceof vscode.CancellationError || running.cts.token.isCancellationRequested;
+			// Every Stop path cancels the turn's token, so "Stopped." stands only for that.
+			stopped = running.cts.token.isCancellationRequested;
 			if (!stopped) {
 				this._addPart(running, { kind: "notice", level: "error", text: turnErrorText(error), retryable: true });
 			}
@@ -2532,7 +2537,7 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 						};
 					}
 				} catch (error) {
-					if (error instanceof vscode.CancellationError || token.isCancellationRequested) {
+					if (token.isCancellationRequested) {
 						throw error instanceof vscode.CancellationError ? error : new vscode.CancellationError();
 					}
 					this._log("chat.cleaning.summary_failed", { message: errorMessage(error) });
@@ -2663,7 +2668,7 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 			this._addPart(running, part);
 			return [part];
 		} catch (error) {
-			if (error instanceof vscode.CancellationError || token.isCancellationRequested) {
+			if (token.isCancellationRequested) {
 				throw error instanceof vscode.CancellationError ? error : new vscode.CancellationError();
 			}
 			this._log("chat.compaction.failed", { message: errorMessage(error) });

@@ -1111,6 +1111,29 @@ suite("chat controller", () => {
 		assert.strictEqual(messageText(lastRequest.messages[3]), "follow up");
 	});
 
+	test("a provider cancelling the queued turn by itself is a retryable error, not Stopped", async () => {
+		const gate = deferred();
+		const backend = new FakeBackend([
+			async progress => {
+				progress.report(new vscode.LanguageModelToolCallPart("call-1", "llamacpp_probe", {}));
+				await gate.promise;
+			},
+			async () => { throw new vscode.CancellationError(); },
+		]);
+		const current = createHarness(root, backend, fakeTools(() => ({ text: "tool body", isError: false })).executor);
+		harness = current;
+		current.webview.receive({ type: "send", text: "first" });
+		await waitFor(() => current.webview.ofType("partAdded").some(message => message.part.kind === "toolCall"), "tool call");
+		current.webview.receive({ type: "send", text: "follow up" });
+		await waitFor(() => current.webview.ofType("queued").some(message => message.queued.length === 1), "queued message");
+		gate.resolve();
+		await waitFor(() => current.webview.ofType("run").filter(message => !message.run.running).length === 2, "both turns");
+		const notices = current.webview.ofType("partAdded").map(message => message.part).filter(part => part.kind === "notice");
+		assert.ok(!notices.some(part => part.kind === "notice" && part.text === "Stopped."), "no Stopped notice");
+		const error = notices.find(part => part.kind === "notice" && part.level === "error");
+		assert.ok(error && error.kind === "notice" && error.retryable, "a retryable error notice");
+	});
+
 	test("a queued message whose delivery fails comes back to the input", async () => {
 		const gate = deferred();
 		const models = [...MODELS];
