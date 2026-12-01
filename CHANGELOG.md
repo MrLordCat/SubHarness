@@ -1,5 +1,49 @@
 # Changelog
 
+## 2.1.7 (stable release) - 2026-12-01
+
+- Added: OpenCode Go provider. The **OpenCode Go** preset in Providers
+  Manager uses an OpenCode Go subscription with a personal API key. Only the
+  models in the new `llamacpp.openCodeModels` setting are offered (DeepSeek
+  V4.1 Flash 1017 by default), in the model picker and as subagents; their
+  names, context and output limits, image input and reasoning levels come from
+  OpenCode's catalog, and the picked Thinking Effort is sent as
+  `reasoning_effort`. Free, decision and embedding models are not offered.
+- Added: every OpenCode request sends SubHarness's own User-Agent and a
+  stable `x-opencode-session` per chat, and per subagent run, as OpenCode
+  asks of other agents; it routes and caches the conversation by it. An
+  OpenCode subagent runs at `high` reasoning unless a level is set.
+- Added: Quick Access shows OpenCode Go's 5-hour, weekly and monthly usage
+  with their resets. A request refused because a window is used up is not
+  retried; the chat shows "OpenCode Go weekly limit reached. It resets at …"
+  and waits for the reset, later requests and subagent calls are refused at
+  once, and the meters are read again every two minutes. A key without
+  Usage › Read shows "Key cannot read usage" instead of the meters.
+- Added: the turn log records a gateway's charge and, on OpenCode Go, the
+  share of the monthly allowance each turn used; OpenCode's cache reads feed
+  the cache hit rate. Usage without `total_tokens` is no longer dropped.
+- Added: the chat's limits chip and popup show OpenCode Go's 5h, Week and
+  Month windows under the profile's name, like the Codex and Claude
+  subscriptions; opening the popup reads the meters again.
+- Fixed: API subagent runs (OpenCode, DeepSeek, local) had no conversation
+  key, so prefix stabilization and cache diagnostics treated every step as
+  the first: steps were logged as `cold_start` and the shared-memory block
+  was picked again on each tool round. A run now keys its own steps in
+  memory; nothing of it is written to disk, and only the eight most recent
+  runs keep their state. An OpenCode miss behind an unchanged prefix is
+  reported as a partial upstream cache with an OpenCode-specific
+  explanation instead of a CloudFront route.
+- Changed: an OpenCode profile follows the shared working context of Codex,
+  Claude and Coco, as Cursor does, instead of its own slider.
+- Changed: when the model picker opens on starred models, **No starred
+  models** names the providers it hides completely, such as one just
+  connected; **Show all models** or a search lists them.
+- Changed: OpenCode refusals keep OpenCode's explanation in the error, for
+  example a model blocked by the workspace's privacy regions.
+- Changed: requests to OpenCode no longer upload the whole prompt to a
+  llama.cpp `/apply-template` that OpenCode does not have; the prompt size is
+  estimated locally.
+
 ## 2.1.6 (stable release) - 2026-11-30
 
 - Added: copying from the chat. Each answer has **Copy** (formatted: Slack,

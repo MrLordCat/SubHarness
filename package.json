@@ -8,7 +8,7 @@
 		"type": "git",
 		"url": "https://github.com/MrLordCat/SubHarness.git"
 	},
-	"version": "2.1.6",
+	"version": "2.1.7",
 	"engines": {
 		"vscode": "^1.131.0",
 		"node": ">=20"
@@ -154,6 +154,16 @@
 					"minimum": 32768,
 					"maximum": 1048576,
 					"description": "Maximum context window advertised for DeepSeek models. This is independent of the local llama.cpp/Qwen server context."
+				},
+				"llamacpp.openCodeModels": {
+					"type": "array",
+					"items": {
+						"type": "string"
+					},
+					"default": [
+						"deepseek-v4.1-flash"
+					],
+					"markdownDescription": "Model ids an OpenCode API profile (Providers Manager → **OpenCode Go**) offers in the chat model picker and as subagents, for example `deepseek-v4.1-flash`, `glm-5.3` or `mimo-v2.6-flash`. The ids come from the [Go model list](https://opencode.ai/console/go#models). An empty list offers every paid chat model; free models work only inside OpenCode and are never offered."
 				},
 				"llamacpp.enableCoco": {
 					"type": "boolean",

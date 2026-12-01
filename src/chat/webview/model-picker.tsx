@@ -81,6 +81,10 @@ export function ModelPicker({ models, selectedModelId, quota, onRefreshQuota, on
 	const only = !showAll && !query ? favoritesOnly : undefined;
 	const groups = useMemo<VisibleGroup[]>(() => visibleGroups(models, query, only), [models, query, only]);
 	const total = useMemo(() => models.reduce((count, group) => count + group.models.length, 0), [models]);
+	// Providers the favorites view hides completely, for example one connected after the stars were set.
+	const unstarredProviders = useMemo(() => favoritesOnly
+		? models.filter(group => !group.models.some(model => favoritesOnly.has(model.id))).map(group => group.provider)
+		: [], [models, favoritesOnly]);
 
 	const flat = useMemo(() => groups.flatMap(group => group.models.map(entry => entry.model)), [groups]);
 
@@ -297,6 +301,12 @@ export function ModelPicker({ models, selectedModelId, quota, onRefreshQuota, on
 						>
 							{showAll ? "Show favorites only" : `Show all models (${total})`}
 						</button>
+					) : null}
+					{favoritesOnly && !query && !showAll && unstarredProviders.length > 0 ? (
+						<div class="picker-hint picker-unstarred" title={unstarredProviders.join(", ")}>
+							No starred models: {unstarredProviders.slice(0, 4).join(" · ")}
+							{unstarredProviders.length > 4 ? ` +${unstarredProviders.length - 4}` : ""}
+						</div>
 					) : null}
 					{!favoritesOnly && onSetFavorite && !query ? (
 						<div class="picker-hint">Star models with ☆ and the picker opens on them.</div>

@@ -34,8 +34,14 @@ export interface ChatModelSource {
 
 export interface LlamaCppModelInfo {
 	id: string;
+	/** Readable name from a catalog that has one (OpenCode), shown instead of the id. */
+	displayName?: string;
 	aliases?: string[];
 	contextLength?: number;
+	/** Output limit the catalog reports; caps the advertised output budget. */
+	maxOutputTokens?: number;
+	/** `reasoning_effort` levels the catalog lists for the model (OpenCode). */
+	reasoningEfforts?: string[];
 	capabilities?: string[];
 	modalities?: {
 		vision?: boolean;

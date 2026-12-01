@@ -3,7 +3,7 @@ import { QuickAccessItem, command, toggleIcon, runtimeMetricItems } from "./quic
 export { QuickAccessItem } from "./quick-access-items";
 
 import type { QuickAccessApiProvider } from "../api-providers/api-provider-service";
-import { isCursorApiProfile } from "../api-providers/api-provider-service";
+import { followsSharedContext } from "../api-providers/api-provider-service";
 import type { ProviderState } from "../providers/provider-directory";
 import { providerUsageSummary, type ProviderSnapshot } from "../providers/provider-snapshot";
 import type { CocoProviderStatus } from "../coco/coco-provider";
@@ -449,8 +449,8 @@ export function buildApiProfileItem(
 ): QuickAccessItem {
 	const id = `api.${profile.id}`;
 	const balance = profile.protocol === "cursor" ? undefined : profile.balance;
-	// Cursor is a native agent: it follows the shared working context, not the profile slider.
-	const shared = sharedContext !== undefined && isCursorApiProfile(profile) ? sharedContext : undefined;
+	// Cursor and OpenCode follow the shared working context, not the profile slider.
+	const shared = sharedContext !== undefined && followsSharedContext(profile) ? sharedContext : undefined;
 	const sharedWorking = shared === undefined ? undefined : Math.min(shared, profile.maximumContextLength ?? shared);
 	return new QuickAccessItem(id, profile.name, {
 		description: state === "unsupported" ? "Unsupported API" : state === "offline" ? "Offline" : profile.hasApiKey ? "API provider" : "No API key",

@@ -41,7 +41,9 @@ column. Quick Access stays in the **SubHarness** activity bar container.
 - **☆** next to a model in the picker stars it. Once a model is starred, the
   picker opens on the starred models, grouped by provider, plus the selected
   model; **Show all models** lists every model, and a search always looks
-  through all of them. Stars are kept for every workspace, and a model that is
+  through all of them. Below it, **No starred models** names the providers the
+  starred view hides completely, such as one connected after the stars were
+  set. Stars are kept for every workspace, and a model that is
   missing for a while (signed out, offline) keeps its star. From the keyboard,
   **Ctrl+D** (**Cmd+D** on macOS) in the search box stars the highlighted model,
   and Tab moves through the stars without closing the list.
@@ -53,10 +55,10 @@ column. Quick Access stays in the **SubHarness** activity bar container.
   the kinds of actions that run without an approval card; **Revoke** makes one
   ask again. **SubHarness: Manage Always Allowed Actions** (also in the chat
   view's **…** menu) lists and revokes them too.
-- The limits chip shows the 5-hour window of the selected Codex or Claude
-  subscription, the weekly window instead once it is used up, or the DeepSeek
-  balance. Hover it for every window; click it for all providers and reset
-  times.
+- The limits chip shows the 5-hour window of the selected Codex, Claude or
+  OpenCode Go subscription, the weekly (or OpenCode's monthly) window instead
+  once it is used up, or the DeepSeek balance. Hover it for every window;
+  click it for all providers and reset times.
 - The counter on the right is the last request's prompt size against the
   model's full context window; its tooltip names the part reserved for the
   answer (32,768 tokens for Codex). Click it for two sliders. **Shared context** is the

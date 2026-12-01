@@ -2696,7 +2696,7 @@ suite("Llama.cpp Chat Provider Extension", () => {
             assert.ok(contents.every(content => !content.includes("Shared durable memory")));
         });
 
-        test("keeps the memory block of a scopeless run the same across tool rounds", async () => {
+        test("keeps the memory block of a subagent run the same across tool rounds", async () => {
             const queries: string[] = [];
             const memoryProvider = {
                 buildPromptContext: async (query: string) => {
@@ -2767,7 +2767,7 @@ suite("Llama.cpp Chat Provider Extension", () => {
                 maxOutputTokens: 4096,
                 capabilities: {},
             } as unknown as vscode.LanguageModelChatInformation;
-            // A subagent run: the composite drops the parent's conversation id, so there is no scope.
+            // A subagent run: the composite drops the parent's conversation id; the run's own id keys its rounds.
             const options = {
                 modelOptions: { _subagentInvocationId: "sub-1" },
                 tools: [{
@@ -2795,7 +2795,7 @@ suite("Llama.cpp Chat Provider Extension", () => {
 
             assert.strictEqual(sent.length, 2);
             assert.ok(queries.every(query => !query.includes("tool output")), "tool results must stay out of the memory query");
-            assert.strictEqual(queries[1], queries[0]);
+            assert.deepStrictEqual(queries, ["inspect the file"], "the tool round reuses the block picked for the task");
             const memoryBlock = (body: Record<string, unknown>): string | undefined =>
                 (body.messages as Array<{ content?: unknown }>)
                     .map(message => String(message.content ?? ""))

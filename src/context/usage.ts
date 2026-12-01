@@ -5,6 +5,10 @@ export interface ChatTokenUsage {
 	prompt_tokens_details?: {
 		cached_tokens?: number;
 	};
+	/** US dollars a gateway charged for the request (OpenCode `usage.cost`). */
+	cost_usd?: number;
+	/** Dollars of the monthly allowance the request used (OpenCode Go `usage.opencode.allowance`). */
+	allowance_usd?: number;
 }
 
 export interface PromptCacheUsage {
@@ -30,7 +34,9 @@ export function normalizeChatTokenUsage(value: unknown): ChatTokenUsage | undefi
 	const candidate = value as Record<string, unknown>;
 	const promptTokens = toNonNegativeInteger(candidate.prompt_tokens);
 	const completionTokens = toNonNegativeInteger(candidate.completion_tokens);
-	const totalTokens = toNonNegativeInteger(candidate.total_tokens);
+	// Some gateways (OpenCode) report only the prompt and completion counts.
+	const totalTokens = toNonNegativeInteger(candidate.total_tokens)
+		?? (promptTokens !== undefined && completionTokens !== undefined ? promptTokens + completionTokens : undefined);
 
 	if (promptTokens === undefined || completionTokens === undefined || totalTokens === undefined) {
 		return undefined;
@@ -41,10 +47,19 @@ export function normalizeChatTokenUsage(value: unknown): ChatTokenUsage | undefi
 		? toNonNegativeInteger((detailsCandidate as Record<string, unknown>).cached_tokens)
 		: undefined;
 	const deepSeekCachedTokens = toNonNegativeInteger(candidate.prompt_cache_hit_tokens);
-	const cachedTokensCandidate = openAiCachedTokens ?? deepSeekCachedTokens;
+	const openCode = candidate.opencode && typeof candidate.opencode === "object"
+		? candidate.opencode as Record<string, unknown>
+		: undefined;
+	const openCodeTokens = openCode?.tokens && typeof openCode.tokens === "object"
+		? openCode.tokens as Record<string, unknown>
+		: undefined;
+	const openCodeCachedTokens = toNonNegativeInteger(openCodeTokens?.cache_read);
+	const cachedTokensCandidate = openAiCachedTokens ?? deepSeekCachedTokens ?? openCodeCachedTokens;
 	const cachedTokens = cachedTokensCandidate === undefined
 		? undefined
 		: Math.min(promptTokens, cachedTokensCandidate);
+	const cost = toNonNegativeAmount(candidate.cost);
+	const allowance = toNonNegativeAmount(openCode?.allowance);
 
 	return {
 		prompt_tokens: promptTokens,
@@ -53,7 +68,13 @@ export function normalizeChatTokenUsage(value: unknown): ChatTokenUsage | undefi
 		...(cachedTokens === undefined
 			? {}
 			: { prompt_tokens_details: { cached_tokens: cachedTokens } }),
+		...(cost === undefined ? {} : { cost_usd: cost }),
+		...(allowance === undefined ? {} : { allowance_usd: allowance }),
 	};
+}
+
+function toNonNegativeAmount(value: unknown): number | undefined {
+	return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined;
 }
 
 export function calculatePromptCacheUsage(usage: ChatTokenUsage): PromptCacheUsage | undefined {
@@ -81,6 +102,12 @@ export function mergeChatTokenUsage(left: ChatTokenUsage, right: ChatTokenUsage)
 		total_tokens: left.total_tokens + right.total_tokens,
 		...(leftCached !== undefined && rightCached !== undefined
 			? { prompt_tokens_details: { cached_tokens: leftCached + rightCached } }
+			: {}),
+		...(left.cost_usd !== undefined || right.cost_usd !== undefined
+			? { cost_usd: (left.cost_usd ?? 0) + (right.cost_usd ?? 0) }
+			: {}),
+		...(left.allowance_usd !== undefined || right.allowance_usd !== undefined
+			? { allowance_usd: (left.allowance_usd ?? 0) + (right.allowance_usd ?? 0) }
 			: {}),
 	};
 }

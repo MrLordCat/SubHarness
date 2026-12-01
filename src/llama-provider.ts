@@ -3,7 +3,7 @@ import * as vscode from "vscode";
 import { ApiSourceRouter } from "./providers/api-source-router";
 import { CursorSourceAdapter } from "./providers/api-source-router";
 import { detectBalanceError, detectBalanceFailure, ProviderBalanceError } from "./providers/balance-errors";
-import { reportBalanceNotice } from "./providers/limit-signal";
+import { reportBalanceNotice, reportLimitNotice } from "./providers/limit-signal";
 import { isHistoryReset } from "./providers/provider-switch";
 import { CursorSdkTransport, type CursorSdkDependencies } from "./cursor/sdk-transport";
 import { CursorProfileTransport } from "./cursor/profile-transport";
@@ -108,6 +108,19 @@ import {
     resolveRequestThinkingMode,
 } from "./reasoning";
 import { buildChatCompletionRequest } from "./request/chat-request";
+import {
+    blockingOpenCodeWindow,
+    fetchOpenCodeUsage,
+    isOpenCodeBase,
+    isOpenCodeGoBase,
+    isOpenCodeModelOffered,
+    normalizeOpenCodeModelList,
+    openCodeHeaders,
+    openCodeLimitMatch,
+    parseOpenCodeCatalog,
+    pickOpenCodeReasoningEffort,
+} from "./api-providers/opencode";
+import { LimitGate, SubscriptionLimitError, type LimitMatch } from "./providers/limit-errors";
 import { SerialRequestQueue, type ChatRequestSlotLease } from "./transport/request-queue";
 import {
     detectRepeatedToolCallLoop,
@@ -610,6 +623,12 @@ export class LlamaCppChatModelProvider extends BaseChatModelProvider {
      * 15 s, 30 s, 1 min, 2 min, 5 min, then 5 min. Chat requests are never
      * deferred; a successful local request or probe clears the pause.
      */
+    /** OpenCode session for requests outside a chat conversation (summaries, probes): stable for this window. */
+    private readonly openCodeFallbackSession = randomUUID();
+    /** Blocks OpenCode Go requests while a usage window is used up, until it resets. */
+    private readonly openCodeLimitGate = new LimitGate();
+    private openCodeUsageCheck: { at: number; key: string; limit: LimitMatch | undefined } | undefined;
+    private openCodeResetTimer: ReturnType<typeof setTimeout> | undefined;
     private readonly localProbeBackoff = new ProbeBackoff({
         onChange: state => this.log("local.probe.backoff", {
             failures: state.failureCount,
@@ -630,6 +649,15 @@ export class LlamaCppChatModelProvider extends BaseChatModelProvider {
     private readonly userToolResultScopes = new Set<string>();
     /** Conversation scopes already served since this provider instance started. */
     private readonly scopesSeenSinceStartup = new Set<string>();
+    /**
+     * Subagent run scopes, oldest first. A run is short-lived and is never
+     * resumed after a restart, so its state stays in memory and only the most
+     * recent runs keep it: otherwise every run would take a slot that a chat's
+     * persisted cache state needs.
+     */
+    private readonly ephemeralScopes = new Set<string>();
+    private static readonly MAX_EPHEMERAL_SCOPES = 8;
+    private static readonly EPHEMERAL_SCOPE_TAG = "\0subagent\0";
     private readonly chatRequestQueue: SerialRequestQueue;
     private reasoningMapLoaded = false;
     private readonly httpTransport = new OpenAIHttpTransport();
@@ -716,6 +744,80 @@ export class LlamaCppChatModelProvider extends BaseChatModelProvider {
             this.log(`chat.queue.${type}`, data);
         });
         this.scheduleSessionStateMaintenance();
+    }
+
+    /** Whether OpenCode Go refuses requests right now, with its reset; feeds the subagent list. */
+    openCodeLimit(): LimitMatch | undefined {
+        return this.openCodeLimitGate.blocked("opencode") ? this.openCodeLimitGate.get("opencode") : undefined;
+    }
+
+    /** The used-up Go window, read from the usage meters; one refusal reads them once (10 s cache). */
+    private async openCodeBlockingLimit(apiKey: string | undefined): Promise<LimitMatch | undefined> {
+        if (!apiKey) {
+            return undefined;
+        }
+        const key = this.shortHash(apiKey);
+        const cached = this.openCodeUsageCheck;
+        if (cached && cached.key === key && Date.now() - cached.at < 10_000) {
+            return cached.limit;
+        }
+        const usage = await fetchOpenCodeUsage(apiKey, this.userAgent);
+        if (!usage.ok) {
+            this.log("opencode.usage.failed", { status: usage.status, message: usage.message });
+            return undefined;
+        }
+        const blocking = blockingOpenCodeWindow(usage.windows);
+        const limit = blocking ? openCodeLimitMatch(blocking) : undefined;
+        this.log("opencode.usage.checked", {
+            windows: usage.windows.map(window => ({ id: window.id, usedPercent: window.usedPercent, limited: window.limited, resetAt: window.resetAt })),
+            blocking: blocking?.id,
+        });
+        this.openCodeUsageCheck = { at: Date.now(), key, limit };
+        return limit;
+    }
+
+    private noteOpenCodeLimit(limit: LimitMatch): void {
+        this.openCodeLimitGate.note("opencode", limit);
+        // Subagent profiles show the model as used up until the reset, then they are published again.
+        if (this.openCodeResetTimer) {
+            clearTimeout(this.openCodeResetTimer);
+            this.openCodeResetTimer = undefined;
+        }
+        const resetAt = limit.resetAt?.getTime();
+        if (resetAt !== undefined) {
+            this.openCodeResetTimer = setTimeout(() => {
+                this.openCodeResetTimer = undefined;
+                this.notifyModelLimitsChanged();
+            }, Math.min(Math.max(0, resetAt - Date.now()) + 5_000, 2_000_000_000));
+            this.openCodeResetTimer.unref?.();
+        }
+        this.notifyModelLimitsChanged();
+    }
+
+    /** Refuses a request at once while a Go window is known to be used up; the meters are read again every two minutes. */
+    private async assertOpenCodeNotLimited(apiKey: string | undefined): Promise<void> {
+        if (!this.openCodeLimitGate.blocked("opencode")) {
+            return;
+        }
+        if (this.openCodeLimitGate.shouldRecheck("opencode")) {
+            const limit = await this.openCodeBlockingLimit(apiKey);
+            if (!limit) {
+                this.openCodeLimitGate.clear("opencode");
+                this.notifyModelLimitsChanged();
+                return;
+            }
+            this.openCodeLimitGate.note("opencode", limit);
+        }
+        throw new SubscriptionLimitError("opencode", this.openCodeLimitGate.get("opencode"));
+    }
+
+    /** OpenCode explains a refusal (a region its privacy settings block, a missing subscription) in the error body. */
+    private openCodeErrorDetail(openCode: boolean, errorText: string): string {
+        if (!openCode) {
+            return "";
+        }
+        const message = /"message"\s*:\s*"((?:[^"\\]|\\.){1,400})"/.exec(errorText)?.[1];
+        return message ? ` (OpenCode: ${message.replace(/\\"/g, "\"")})` : "";
     }
 
     refreshLanguageModelChatInformation(): void {
@@ -1192,6 +1294,14 @@ export class LlamaCppChatModelProvider extends BaseChatModelProvider {
         options: ProvideLanguageModelChatResponseOptions
     ): string | undefined {
         const modelOptions = options.modelOptions as Record<string, unknown> | undefined;
+        // A subagent run never shares its parent's conversation; its own id keys
+        // the run's requests together so their prefix can be compared and kept stable.
+        const subagentId = typeof modelOptions?._subagentInvocationId === "string"
+            ? modelOptions._subagentInvocationId.trim()
+            : "";
+        if (subagentId) {
+            return `${modelId}${LlamaCppChatModelProvider.EPHEMERAL_SCOPE_TAG}${subagentId}`;
+        }
         const conversationId = typeof modelOptions?._conversationId === "string"
             ? modelOptions._conversationId.trim()
             : "";
@@ -1208,6 +1318,41 @@ export class LlamaCppChatModelProvider extends BaseChatModelProvider {
             return undefined;
         }
         return [modelId, traceId, spanId].join("\0");
+    }
+
+    /** True for a subagent run's scope, whose state is never written to disk. */
+    private isEphemeralScope(scope: string | undefined): boolean {
+        return scope !== undefined && scope.includes(LlamaCppChatModelProvider.EPHEMERAL_SCOPE_TAG);
+    }
+
+    /** Marks a subagent scope as recent and drops the state of runs beyond the limit. */
+    private touchEphemeralScope(scope: string | undefined): void {
+        if (!scope || !this.isEphemeralScope(scope)) {
+            return;
+        }
+        this.ephemeralScopes.delete(scope);
+        this.ephemeralScopes.add(scope);
+        while (this.ephemeralScopes.size > LlamaCppChatModelProvider.MAX_EPHEMERAL_SCOPES) {
+            const oldest = this.ephemeralScopes.values().next().value as string | undefined;
+            if (oldest === undefined) {
+                break;
+            }
+            this.ephemeralScopes.delete(oldest);
+            this.forgetScope(oldest);
+        }
+    }
+
+    private forgetScope(scope: string): void {
+        this.cachePrefixSnapshots.delete(scope);
+        this.stableToolCatalogs.delete(scope);
+        this.lastCacheBackendByScope.delete(scope);
+        this.lastTurnCompactedByScope.delete(scope);
+        this.lastResponseEndedAtByScope.delete(scope);
+        this.lastCompactionSentAtByScope.delete(scope);
+        this.frozenSharedMemoryByScope.delete(scope);
+        this.userToolResultScopes.delete(scope);
+        this.scopesSeenSinceStartup.delete(scope);
+        this.loadedSessionScopes.delete(scope);
     }
 
     private stabilizeToolCatalog(
@@ -2929,7 +3074,7 @@ export class LlamaCppChatModelProvider extends BaseChatModelProvider {
      * of the scope rather than at activation.
      */
     private ensureSessionScopeLoaded(scope: string | undefined): void {
-        if (!scope || !this.globalState || !this.storagePath) {
+        if (!scope || !this.globalState || !this.storagePath || this.isEphemeralScope(scope)) {
             return;
         }
         if (this.loadedSessionScopes.has(scope)) {
@@ -3527,8 +3672,8 @@ export class LlamaCppChatModelProvider extends BaseChatModelProvider {
     }
 
     private markPrefixSnapshotPending(scope: string, snapshot: CachePrefixSnapshot | undefined): void {
-        if (!this.globalState || !this.storagePath) {
-            return; // No store (tests): keep everything in memory only.
+        if (!this.globalState || !this.storagePath || this.isEphemeralScope(scope)) {
+            return; // No store (tests) or a subagent run: keep it in memory only.
         }
         this.pendingPrefixSnapshots.set(scope, snapshot);
     }
@@ -3537,14 +3682,14 @@ export class LlamaCppChatModelProvider extends BaseChatModelProvider {
         scope: string,
         snapshot: ConversationMessageSnapshot | undefined
     ): void {
-        if (!this.globalState || !this.storagePath) {
+        if (!this.globalState || !this.storagePath || this.isEphemeralScope(scope)) {
             return;
         }
         this.pendingConversationSnapshots.set(scope, snapshot);
     }
 
     private markToolCatalogPending(scope: string, snapshot: StableToolCatalogSnapshot): void {
-        if (!this.globalState || !this.storagePath) {
+        if (!this.globalState || !this.storagePath || this.isEphemeralScope(scope)) {
             return;
         }
         this.pendingToolCatalogSnapshots.set(scope, snapshot);
@@ -3788,7 +3933,9 @@ export class LlamaCppChatModelProvider extends BaseChatModelProvider {
     }
 
     private getConversationMessageSnapshot(scope: string | undefined): ConversationMessageSnapshot | undefined {
-        if (!scope) {
+        // A subagent run sends its whole history each round; chaining it onto a
+        // snapshot would only take one of the four slots the chats need.
+        if (!scope || this.isEphemeralScope(scope)) {
             return undefined;
         }
         this.ensureSessionScopeLoaded(scope);
@@ -3813,7 +3960,7 @@ export class LlamaCppChatModelProvider extends BaseChatModelProvider {
         messages: OpenAIChatMessage[],
         tokenCount: number
     ): void {
-        if (!scope || messages.length === 0) {
+        if (!scope || messages.length === 0 || this.isEphemeralScope(scope)) {
             return;
         }
         const snapshot: ConversationMessageSnapshot = {
@@ -4793,10 +4940,9 @@ export class LlamaCppChatModelProvider extends BaseChatModelProvider {
         const contextLength = this.resolveModelContextLength(model, runtimeContextLength, source);
         const family = this.resolveModelFamily(model.id, source.familyOverride);
         const configuredOutputCap = this.getConfiguredMaxOutputTokens();
-        const maxOutputTokens = this.resolveAdvertisedMaxOutputTokens(
-            family,
-            contextLength,
-            configuredOutputCap
+        const maxOutputTokens = Math.min(
+            this.resolveAdvertisedMaxOutputTokens(family, contextLength, configuredOutputCap),
+            model.maxOutputTokens ?? Number.MAX_SAFE_INTEGER
         );
         const maxTools = this.clampInt(this.getConfig().get("maxToolsPerRequest", 128), 0, 128, 128);
 
@@ -4826,7 +4972,7 @@ export class LlamaCppChatModelProvider extends BaseChatModelProvider {
 
         const info = modelInformation({
             id: encodeProviderModelId(source.key, model.id),
-            name: `${model.id} (${source.label})`,
+            name: `${model.displayName ?? model.id} (${source.label})`,
             tooltip: `Model: ${model.id}\nSource: ${source.label}\nServer: ${source.serverUrl}\nContext: ${contextLength} tokens`,
             detail: `${source.label} / ${family} / ctx ${contextLength}`,
             family,
@@ -4969,7 +5115,7 @@ export class LlamaCppChatModelProvider extends BaseChatModelProvider {
                 : parsed.modelId.toLowerCase().includes("deepseek")
                     ? "deepseek"
                     : "local";
-            return { entry, parsed, provider };
+            return { entry, parsed, provider, source };
         });
         const localProfiles = classifiedEntries
             .filter(({ provider }) => provider === "local")
@@ -5000,15 +5146,34 @@ export class LlamaCppChatModelProvider extends BaseChatModelProvider {
             }));
         const apiProfiles = classifiedEntries
             .filter(({ provider }) => provider === "api")
-            .map(({ entry }) => ({
-                id: entry.id,
-                label: entry.name,
-                provider: "api" as const,
-                availability: "available" as const,
-                availabilityReason: "Model was discovered from a configured API profile",
-                availabilityCheckedAt: Date.now(),
-                useWhen: "Paid API model, billed per use; use only when the user names it or no cheaper tier fits",
-            }));
+            .map(({ entry, source }) => {
+                if (!source || !isOpenCodeGoBase(source.serverUrl)) {
+                    return {
+                        id: entry.id,
+                        label: entry.name,
+                        provider: "api" as const,
+                        availability: "available" as const,
+                        availabilityReason: "Model was discovered from a configured API profile",
+                        availabilityCheckedAt: Date.now(),
+                        useWhen: "Paid API model, billed per use; use only when the user names it or no cheaper tier fits",
+                    };
+                }
+                // OpenCode Go is a flat subscription: no charge per call while its windows have room.
+                const limit = this.openCodeLimit();
+                return {
+                    id: entry.id,
+                    label: entry.name,
+                    provider: "api" as const,
+                    defaultEffort: "high",
+                    availability: limit ? "unavailable" as const : "available" as const,
+                    availabilityReason: limit
+                        ? `OpenCode Go ${limit.window ?? ""} limit is used up`.replace(/\s+/g, " ")
+                        : "Model was discovered from the OpenCode Go profile",
+                    availabilityCheckedAt: Date.now(),
+                    ...(limit?.resetAt ? { unavailableUntil: limit.resetAt.toISOString() } : {}),
+                    useWhen: "Included in the OpenCode Go subscription (5-hour and weekly limits, no charge per call): use for focused steps such as edits in a few files, code searches, routine checks and test runs",
+                };
+            });
         setSubagentModelProfiles("local", localProfiles);
         setSubagentModelProfiles("deepseek", deepSeekProfiles);
         setSubagentModelProfiles("api", apiProfiles);
@@ -5066,6 +5231,7 @@ export class LlamaCppChatModelProvider extends BaseChatModelProvider {
         // Reasoning must be looked up and stored per conversation so a parallel chat
         // cannot evict entries that this conversation's cached prefix depends on.
         const conversationScope = this.cachePrefixScope(requestModelId, options);
+        this.touchEphemeralScope(conversationScope);
         // The chat compacted or cleaned its history: a snapshot of the old one must not be chained onto it.
         if (conversationScope && isHistoryReset(options.modelOptions as Record<string, unknown> | undefined)
             && this.getConversationMessageSnapshot(conversationScope)) {
@@ -5076,7 +5242,9 @@ export class LlamaCppChatModelProvider extends BaseChatModelProvider {
             (options.modelOptions as Record<string, unknown> | undefined)?._conversationId,
             messages
         );
-        this.setReasoningScope(conversationScope);
+        // Subagent runs keep their reasoning in the shared bucket, keyed by unique
+        // call ids, so a run never evicts a chat's persisted reasoning scope.
+        this.setReasoningScope(this.isEphemeralScope(conversationScope) ? undefined : conversationScope);
         const isFirstRequestForScope = conversationScope !== undefined
             ? !this.scopesSeenSinceStartup.has(conversationScope)
             : false;
@@ -5596,6 +5764,24 @@ export class LlamaCppChatModelProvider extends BaseChatModelProvider {
             tools: cappedToolConfig.tools,
             toolChoice: cappedToolConfig.tool_choice,
         });
+        const openCode = isOpenCodeBase(serverUrl);
+        // Only Go has usage windows; pay-as-you-go credits are not gated by Go's meters.
+        const openCodeGo = openCode && isOpenCodeGoBase(serverUrl);
+        if (openCode) {
+            // OpenCode lists each model's reasoning levels; the OpenAI-compatible request names one of them.
+            const catalogModel = this.getAnyCachedModels(source, Boolean(apiKey))?.find(candidate => candidate.id === requestModelId);
+            const requestOptions = options.modelOptions as Record<string, unknown> | undefined;
+            // A subagent names no level; its focused steps run at "high" like the other subagent profiles, not the chat's setting.
+            const subagentRun = typeof requestOptions?._subagentInvocationId === "string";
+            const reasoningEffort = pickOpenCodeReasoningEffort(
+                requestOptions?.reasoningEffort ?? (subagentRun ? "high" : undefined),
+                thinkingMode,
+                catalogModel?.reasoningEfforts
+            );
+            if (reasoningEffort) {
+                requestBody.reasoning_effort = reasoningEffort;
+            }
+        }
 
         const headers: Record<string, string> = {
             "Content-Type": "application/json",
@@ -5616,6 +5802,15 @@ export class LlamaCppChatModelProvider extends BaseChatModelProvider {
             if (affinity) {
                 headers["x-session-affinity"] = affinity;
             }
+        }
+        // OpenCode Go asks other agents for their own User-Agent and a stable
+        // x-opencode-session per conversation; it routes and caches by it.
+        if (openCode) {
+            // A chat has its conversation id; a subagent run has none (it must not share the parent's), so its invocation id is its session.
+            const requestOptions = options.modelOptions as Record<string, unknown> | undefined;
+            const session = [requestOptions?._conversationId, requestOptions?._subagentInvocationId]
+                .find((value): value is string => typeof value === "string" && value.trim().length > 0);
+            Object.assign(headers, openCodeHeaders(this.userAgent, session ?? this.openCodeFallbackSession));
         }
 
         const waitForRetry = (delayMs: number): Promise<void> => new Promise((resolve, reject) => {
@@ -5643,6 +5838,10 @@ export class LlamaCppChatModelProvider extends BaseChatModelProvider {
                 try {
                     const response = await this.sendChatCompletion(serverUrl, headers, requestBody, requestTimeoutMs, token);
                     if (!isTransientHttpStatus(response.status) || transportAttempt >= totalAttempts) {
+                        return response;
+                    }
+                    // Retrying a used-up Go window only waits; hand the refusal on at once.
+                    if (openCodeGo && response.status === 429 && await this.openCodeBlockingLimit(apiKey)) {
                         return response;
                     }
 
@@ -5689,7 +5888,8 @@ export class LlamaCppChatModelProvider extends BaseChatModelProvider {
         ): Promise<{ tokens: number; source: "server" | "heuristic"; promptTokens?: number }> => {
             const rawHeuristicTokens = this.estimateOpenAiMessageTokens(candidate);
             const heuristicTokens = Math.max(1, Math.round(rawHeuristicTokens * this.heuristicCalibration));
-            if (!accurateTokenCounting || this.isDeepSeekServer(serverUrl)) {
+            // DeepSeek and OpenCode have no llama.cpp /apply-template; probing would upload the whole prompt for a 404.
+            if (!accurateTokenCounting || this.isDeepSeekServer(serverUrl) || openCode) {
                 return { tokens: heuristicTokens, source: "heuristic" };
             }
 
@@ -6478,6 +6678,9 @@ export class LlamaCppChatModelProvider extends BaseChatModelProvider {
             throw error;
         }
         try {
+            if (openCodeGo) {
+                await this.assertOpenCodeNotLimited(apiKey);
+            }
             // DeepSeek materializes a compacted prefix's disk-cache asynchronously.
             // The first continuation round after a compaction would otherwise miss
             // twice (history rewrite + write not yet readable). Wait out the
@@ -6557,7 +6760,15 @@ export class LlamaCppChatModelProvider extends BaseChatModelProvider {
                     if (balance) {
                         throw new ProviderBalanceError(balance);
                     }
-                    throw new Error(`Llama.cpp API error: ${attempt.status} ${attempt.statusText}${retryHint}`);
+                    // A used-up Go window refuses every request until it resets; the usage meters say which one.
+                    if (openCodeGo && (attempt.status === 429 || (attempt.status === 403 && /limit|usage|quota/i.test(attempt.errorText)))) {
+                        const limit = await this.openCodeBlockingLimit(apiKey);
+                        if (limit) {
+                            this.noteOpenCodeLimit(limit);
+                            throw new SubscriptionLimitError("opencode", limit);
+                        }
+                    }
+                    throw new Error(`Llama.cpp API error: ${attempt.status} ${attempt.statusText}${retryHint}${this.openCodeErrorDetail(openCode, attempt.errorText)}`);
                 }
 
                 return { attempt, usedMessages };
@@ -7045,7 +7256,9 @@ export class LlamaCppChatModelProvider extends BaseChatModelProvider {
                         ? "deepseek"
                         : isCloudflareWorkersAiBase(serverUrl)
                             ? "cloudflare"
-                            : "local",
+                            : isOpenCodeBase(serverUrl)
+                                ? "opencode"
+                                : "local",
                     modelId: requestModelId,
                     requestId,
                     usage: promptCacheUsage,
@@ -7141,6 +7354,9 @@ export class LlamaCppChatModelProvider extends BaseChatModelProvider {
                 toolCallReliability: reliabilityMetrics,
                 toolCallRepairRetryCount,
                 toolResultMode: activeToolResultMode,
+                // A gateway's own accounting: OpenCode reports the charge and, on Go, the share of the monthly allowance.
+                costUsd: accumulatedServerUsage?.cost_usd,
+                allowanceUsd: accumulatedServerUsage?.allowance_usd,
                 // chat.context.usage of the same request already logged the context; only its totals are repeated here.
                 contextUsage: latestContextUsage
                     ? {
@@ -7190,6 +7406,17 @@ export class LlamaCppChatModelProvider extends BaseChatModelProvider {
                 reportBalanceNotice(progress, balance);
                 // The account is out of balance right now: update the cached value at once.
                 void this.refreshDeepSeekBalance(true);
+                return;
+            } else if (err instanceof SubscriptionLimitError) {
+                // A used-up subscription window: the notice and its signal let the chat wait for the reset.
+                this.log("chat.turn.limit_reached", {
+                    requestId,
+                    provider: err.provider,
+                    window: err.match?.window,
+                    resetAt: err.match?.resetAt?.toISOString(),
+                    modelId: model.id,
+                });
+                reportLimitNotice(progress, err.provider, err.match, err.message);
                 return;
             } else {
                 this.logError("chat.turn.failed", err, { requestId });
@@ -7384,7 +7611,7 @@ export class LlamaCppChatModelProvider extends BaseChatModelProvider {
      */
     private async fetchModels(serverUrl: string, apiKey?: string): Promise<LlamaCppModelInfo[]> {
         const headers: Record<string, string> = {
-              "User-Agent": this.userAgent,
+              "User-Agent": isOpenCodeBase(serverUrl) ? openCodeHeaders(this.userAgent, undefined)["User-Agent"] : this.userAgent,
               "Accept": "application/json",
         };
         if (apiKey) {
@@ -7417,6 +7644,12 @@ export class LlamaCppChatModelProvider extends BaseChatModelProvider {
         }
 
         const data = (await response.json()) as { data?: unknown[]; models?: unknown[]; result?: unknown[]; items?: unknown[] };
+        if (isOpenCodeBase(serverUrl)) {
+            // OpenCode's list carries limits, reasoning levels and input kinds per model; it has no /props.
+            const offered = normalizeOpenCodeModelList(this.getConfig().get("openCodeModels"));
+            return parseOpenCodeCatalog(getModelCatalogEntries(data))
+                .filter(model => isOpenCodeModelOffered(model.id, offered));
+        }
         const descriptors = Array.isArray(data.models)
             ? data.models.filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === "object")
             : [];

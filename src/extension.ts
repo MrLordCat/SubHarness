@@ -611,7 +611,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 	context.subscriptions.push(usageExperiments);
 	await Promise.all([logService.initialize(), memoryService.initialize()]);
 	// API provider profiles (multi-endpoint manager) share the model-source path.
-	const apiProviderService = new ApiProviderService(context.globalState, context.secrets);
+	const apiProviderService = new ApiProviderService(context.globalState, context.secrets, ua);
 	context.subscriptions.push(apiProviderService);
 
 	// Unified provider directory: one status model for every source.
@@ -761,6 +761,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 		quotaChanges,
 		...[...claudeProviders.values()].map(provider => provider.onDidChangeStatus(() => quotaChanges.fire())),
 		...[...codexProviders.values()].map(provider => provider.onDidChangeStatus(() => quotaChanges.fire())),
+		apiProviderService.onDidChangeBalance(() => quotaChanges.fire()),
 	);
 	registerChatWindow(context, {
 		composite: compositeProvider,
@@ -774,9 +775,10 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 				...codexAccounts.map(account => subscriptionQuota(codexProviderLabel(account), codexProviders.get(account.id)!.subscriptionWindows)),
 				...claudeAccounts.map(account => subscriptionQuota(claudeProviderLabel(account), claudeProviders.get(account.id)!.subscriptionWindows)),
 				balanceQuota("DeepSeek", llamaProvider.deepSeekBalanceSummary),
+				...apiProviderService.subscriptionQuotas(),
 			].filter(quota => quota !== undefined),
 			refresh: async () => {
-				await Promise.allSettled([...codexAccounts.map(account => codexProviders.get(account.id)!.refreshStatus()), ...claudeAccounts.map(account => claudeProviders.get(account.id)!.refreshSubscriptionUsage(true)), llamaProvider.refreshDeepSeekBalance(true)]);
+				await Promise.allSettled([...codexAccounts.map(account => codexProviders.get(account.id)!.refreshStatus()), ...claudeAccounts.map(account => claudeProviders.get(account.id)!.refreshSubscriptionUsage(true)), llamaProvider.refreshDeepSeekBalance(true), apiProviderService.refreshSubscriptionQuotas()]);
 			},
 			onDidChange: quotaChanges.event,
 		},
@@ -2691,6 +2693,7 @@ const performanceStatusBar = vscode.window.createStatusBarItem(vscode.StatusBarA
 					event.affectsConfiguration("llamacpp.contextLength") ||
 					event.affectsConfiguration("llamacpp.maxOutputTokensCap") ||
 					event.affectsConfiguration("llamacpp.maxToolsPerRequest") ||
+					event.affectsConfiguration("llamacpp.openCodeModels") ||
 					event.affectsConfiguration("llamacpp.modelFamily") ||
 					event.affectsConfiguration("llamacpp.modelListCacheTtlMs")
 				) {

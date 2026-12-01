@@ -3,7 +3,7 @@ import * as vscode from "vscode";
 
 import {
 	DEFAULT_API_PROVIDER_CONTEXT,
-	isCursorApiProfile,
+	followsSharedContext,
 	type ApiProviderDraft,
 	type ApiProviderService,
 	type ApiProviderSummary,
@@ -301,9 +301,9 @@ export function renderApiProviderManagerHtml(state: ApiProviderManagerRenderStat
 				${profile.llamaCppCompat ? '<span title="Sends cache_prompt, enable_thinking and thinking_budget_tokens.">llama.cpp fields</span>' : ""}
 				<span class="${profile.hasApiKey ? "key-set" : ""}">${profile.hasApiKey ? "key saved" : "no key"}</span>
 			</div>
-			${isCursorApiProfile(profile) ? `<div class="context-control">
+			${followsSharedContext(profile) ? `<div class="context-control">
 				<label>Working context: <output>Shared · ${Math.min(resolveSharedContextLimit(), maximum).toLocaleString("en-US")}</output></label>
-				<small>Cursor follows the shared working context of Codex, Claude and Coco. Change it in Provider Context (Quick Access → Providers → Shared Context).</small>
+				<small>${esc(profile.name)} follows the shared working context of Codex, Claude and Coco. Change it in Provider Context (Quick Access → Providers → Shared Context).</small>
 			</div>` : `<div class="context-control">
 				<label>Working context: <output id="context-value-${escAttr(profile.id)}">${profile.contextLength === undefined ? "Auto · " : ""}${working.toLocaleString("en-US")}</output>
 				<input class="working-context" data-id="${escAttr(profile.id)}" type="range" min="4096" max="${maximum}" step="1" value="${working}" style="width:100%" /></label>

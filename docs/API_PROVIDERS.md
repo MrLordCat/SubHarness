@@ -112,6 +112,61 @@ Native SDK cache read/write counters feed profile metrics and diagnostics,
 independently of billing permissions. See [Cursor](CURSOR.md)
 for storage, verification and finite-context limitations.
 
+### OpenCode Go
+
+The **OpenCode Go** preset (`https://opencode.ai/inference/go/openai/v1`)
+uses an [OpenCode Go](https://opencode.ai/docs/console/go/) subscription
+through its OpenAI-compatible endpoint. OpenCode allows other coding agents to
+use Go with a personal API key (`oc_sk_…`, Console → Account → Personal API
+keys); the key is stored like any other profile key. The Console's
+**Headless / CI** tab (`opencode auth login opencode`) signs in the OpenCode
+CLI itself and is not used here. A workspace owner chooses the key's
+permissions: **Restricted** with **Models › Request** and **Usage › Read**
+(or **All**). Without Usage › Read the chat works, but Quick Access shows "Key
+cannot read usage" and a used-up window arrives as an ordinary 429 error.
+
+- **Models.** Only the ids in `llamacpp.openCodeModels` are offered in the
+  model picker and as subagents; the default is `deepseek-v4.1-flash`
+  (DeepSeek V4.1 Flash 1017). An empty list offers every paid chat model.
+  Free models answer 403 outside OpenCode, and decision, embedding and
+  tool-less models cannot run the chat, so they are never offered. The
+  catalog supplies each model's name, context and output limits, image input
+  and its reasoning levels, which become the **Thinking Effort** picker; the
+  picked level is sent as `reasoning_effort`.
+- **Working context.** Like Cursor, an OpenCode profile follows the shared
+  working context of Codex, Claude and Coco (Provider Context → Shared
+  Context), capped by the model's window, instead of its own slider; switching
+  between them keeps the same context size.
+- **Requests.** Go asks other agents to identify themselves and to keep one
+  session per conversation for routing and prompt caching. Every request sends
+  `User-Agent: SubHarness/<version> (…)` and `x-opencode-session:
+  subharness-<chat id>`; a subagent run sends its own session
+  (`subharness-chat-subagent-<run id>`), and requests outside a chat share
+  one session per window. OpenCode has no llama.cpp `/apply-template`, so
+  prompt tokens are estimated locally instead of being uploaded for counting.
+- **Limits.** Quick Access shows **Go usage**: the 5-hour, weekly and monthly
+  meters of `GET /inference/go/v1/usage` with their resets; the chat's limits
+  chip and popup show them as **5h**, **Week** and **Month** under the
+  profile's name, plan **Go**. When OpenCode
+  refuses a request with 429 and a meter is used up, the request is not
+  retried: the chat shows "OpenCode Go weekly limit reached. It resets at …",
+  waits for the reset like a Codex or Claude limit, and the next requests are
+  refused at once without reaching OpenCode. The meters are read again every
+  two minutes, so a reset or Extra Usage lifts the block early. Subagent
+  calls to an OpenCode model answer at once with the reset time.
+- **Accounting.** Responses report the charge (`usage.cost`, 0 within Go) and
+  the share of the monthly allowance (`usage.opencode.allowance`); both are
+  logged with each turn, and `opencode.tokens.cache_read` feeds the cache hit
+  rate. Cache diagnostics compare each step of a chat or a subagent run with
+  the previous one; a miss behind an unchanged prefix is reported as a partial
+  upstream cache inside OpenCode, not a cold start.
+- **Refusals.** Other refusals keep OpenCode's explanation in the error, for
+  example a model blocked by the workspace's privacy settings. DeepSeek models
+  need **Global** under Settings → Privacy → Regions in the OpenCode Console.
+
+Pay-as-you-go Console credits work the same way with the base URL
+`https://opencode.ai/inference/openai/v1`; that base has no usage meters.
+
 The API format and model family are deliberately separate. For example, a
 DeepSeek model routed through OpenRouter normally uses:
 

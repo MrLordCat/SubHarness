@@ -1,6 +1,6 @@
 import * as vscode from "vscode";
 import { formatBalanceNotice, type BalanceFailure } from "./balance-errors";
-import { formatLimitNotice, type LimitMatch, type LimitProvider } from "./limit-errors";
+import { formatLimitNotice, limitOwner, type LimitMatch, type LimitProvider } from "./limit-errors";
 
 /** Machine-readable twin of a limit or balance notice, reported right before the notice text. */
 export const LIMIT_SIGNAL_MIME = "application/vnd.aab.limit-signal+json";
@@ -58,7 +58,7 @@ export function parseLimitSignal(part: unknown): LimitSignal | undefined {
 export function limitSignal(provider: LimitProvider, match: LimitMatch | undefined, text: string, label?: string): LimitSignal {
 	return {
 		kind: "limit",
-		provider: label ?? (provider === "claude" ? "Claude" : "Codex"),
+		provider: label ?? limitOwner(provider),
 		text,
 		...(match?.window ? { window: match.window } : {}),
 		...(match?.resetAt ? { resetAt: match.resetAt.getTime() } : {}),

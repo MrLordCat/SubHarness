@@ -194,6 +194,26 @@ suite("prompt cache diagnostics", () => {
 		}).reason, "upstream_cache_partial");
 	});
 
+	test("an OpenCode miss behind an unchanged prefix is a partial upstream cache, not a CloudFront route", () => {
+		const report = buildCacheDiagnostics({
+			...base,
+			provider: "opencode",
+			usage: usage(40_000, 8_192),
+			prefix: {
+				previousRequestId: "req-0",
+				staticFieldsMatch: true,
+				toolsMatch: true,
+				identicalMessagePrefix: 6,
+				messageCount: 8,
+				previousMessageCount: 6,
+			},
+			backend: { previousPromptTokens: 38_000 },
+		});
+		assert.strictEqual(report.reason, "upstream_cache_partial");
+		assert.match(report.detail, /OpenCode exposes no upstream route telemetry/);
+		assert.doesNotMatch(report.detail, /CloudFront/);
+	});
+
 	test("names a first post-restart host-history rebuild separately", () => {
 		const report = buildCacheDiagnostics({
 			...base,

@@ -4,6 +4,13 @@ import {
         isCursorCloudAgentBase,
 } from "../transport/openai-http";
 import type { ProviderUsage } from "../providers/provider-snapshot";
+import {
+        blockingOpenCodeWindow,
+        fetchOpenCodeUsage,
+        isOpenCodeBase,
+        isOpenCodeGoBase,
+        type OpenCodeUsageWindow,
+} from "./opencode";
 
 /**
  * Human-readable balance/usage info for a custom API provider, fetched from
@@ -23,6 +30,8 @@ export interface ApiProviderBalanceInfo {
         summary: string;
         tooltip: string;
         rows?: Array<{ id: string; label: string; summary: string; tooltip: string }>;
+        /** Subscription windows for the chat's limits popup, labelled like the Codex and Claude ones. */
+        quotaWindows?: Array<{ label: string; percent: number; resetsAt?: number }>;
 }
 
 interface BalanceJson {
@@ -121,14 +130,89 @@ async function fetchOpenRouterBalance(root: string, apiKey: string): Promise<Api
         return undefined;
 }
 
+function formatResetTime(resetAt: number | undefined, now = Date.now()): string | undefined {
+        if (resetAt === undefined) {
+                return undefined;
+        }
+        const date = new Date(resetAt);
+        const sameDay = date.toDateString() === new Date(now).toDateString();
+        return sameDay
+                ? date.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" })
+                : date.toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+}
+
+function openCodeWindowSummary(window: OpenCodeUsageWindow): string {
+        const reset = formatResetTime(window.resetAt);
+        const state = window.limited ? "used up" : `${Math.round(window.usedPercent)}% used`;
+        return reset ? `${state} · resets ${reset}` : state;
+}
+
+/** OpenCode Go: the 5-hour, weekly and monthly meters of GET /inference/go/v1/usage. */
+export function openCodeUsageBalance(windows: readonly OpenCodeUsageWindow[]): ApiProviderBalanceInfo {
+        const blocking = blockingOpenCodeWindow(windows);
+        const short = (window: OpenCodeUsageWindow) => `${window.id === "rolling" ? "5h" : window.id === "weekly" ? "week" : "month"} ${Math.round(window.usedPercent)}%`;
+        return {
+                label: "Go usage",
+                summary: blocking
+                        ? `${blocking.label} limit used up${blocking.resetAt !== undefined ? ` · resets ${formatResetTime(blocking.resetAt)}` : ""}`
+                        : windows.map(short).join(" · "),
+                tooltip: [
+                        "OpenCode Go usage of this key's workspace.",
+                        "The 5-hour limit is 20% of the monthly allowance, the weekly limit 50%; the week resets on Monday 00:00 UTC.",
+                        ...windows.map(window => `${window.label}: ${openCodeWindowSummary(window)}`),
+                ].join("\n"),
+                rows: windows.map(window => ({
+                        id: window.id,
+                        label: window.label,
+                        summary: openCodeWindowSummary(window),
+                        tooltip: `${window.label} OpenCode Go limit: ${openCodeWindowSummary(window)}.`,
+                })),
+                quotaWindows: windows.map(window => ({
+                        label: window.id === "rolling" ? "5h" : window.id === "weekly" ? "Week" : "Month",
+                        // A rate-limited window refuses requests whatever its percent says.
+                        percent: window.limited ? 100 : Math.round(window.usedPercent),
+                        ...(window.resetAt !== undefined ? { resetsAt: window.resetAt } : {}),
+                })),
+        };
+}
+
+/**
+ * A refused usage read. 403 means either no Go subscription (EntitlementError)
+ * or a restricted key without Usage › Read; the limits still apply either way.
+ */
+export function openCodeUsageFailure(usage: { status?: number; message: string }): ApiProviderBalanceInfo {
+        if (usage.status === 403 && /subscription/i.test(usage.message)) {
+                return { label: "Go usage", summary: "No Go subscription", tooltip: `${usage.message}\nSubscribe to Go in the OpenCode Console, or use a key of the workspace that has it.` };
+        }
+        if (usage.status === 401 || usage.status === 403) {
+                return {
+                        label: "Go usage",
+                        summary: usage.status === 401 ? "Key rejected" : "Key cannot read usage",
+                        tooltip: `${usage.message}\nThe usage meters need a key with Models › Request and Usage › Read (Permissions: Restricted) or All. Without Usage › Read, chat still works, but a used-up window shows as an ordinary 429 error.`,
+                };
+        }
+        return { label: "Go usage", summary: "n/a", tooltip: usage.message };
+}
+
 export async function fetchApiProviderBalance(
         baseUrl: string,
-        apiKey: string
+        apiKey: string,
+        userAgent = "llama-vscode-chat"
 ): Promise<ApiProviderBalanceInfo | undefined> {
         try {
                 if (isCursorCloudAgentBase(baseUrl)) { return undefined; }
                 if (!apiKey) {
                         return undefined;
+                }
+                if (isOpenCodeGoBase(baseUrl)) {
+                        const usage = await fetchOpenCodeUsage(apiKey, userAgent);
+                        return usage.ok ? openCodeUsageBalance(usage.windows) : openCodeUsageFailure(usage);
+                }
+                if (isOpenCodeBase(baseUrl)) {
+                        return {
+                                summary: "n/a",
+                                tooltip: "OpenCode pay-as-you-go credits have no balance API; see https://opencode.ai/console. Each response reports its cost.",
+                        };
                 }
                 if (isCloudflareWorkersAiBase(baseUrl)) {
                         return {

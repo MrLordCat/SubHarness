@@ -354,6 +354,8 @@ function classify(input: CacheDiagnosticsInput): { reason: CacheMissReason; deta
 		}
 		const routeDetail = input.provider === "cloudflare"
 			? "the Cloudflare endpoint exposes no CloudFront route telemetry, so the miss occurred inside Cloudflare's model-serving tier"
+			: input.provider === "opencode"
+				? "OpenCode exposes no upstream route telemetry; with a byte-stable prefix and a stable x-opencode-session the miss occurred inside OpenCode's routing or the upstream model's cache"
 			: backendRouteChanged(input.backend)
 				? `the observed CloudFront route also changed (${formatRouteChange(input.backend)}); `
 					+ "that coincided with the loss but does not identify the internal DeepSeek cache shard"
@@ -476,9 +478,7 @@ function classify(input: CacheDiagnosticsInput): { reason: CacheMissReason; deta
 			// the rewrite alone cannot explain the observed upstream cache loss.
 			if (changedShare < 0.3 && uncachedShare > changedShare * 2 + 0.15) {
 				return {
-					reason: input.provider === "deepseek" || input.provider === "local"
-					? "upstream_cache_partial"
-					: "upstream_expired",
+					reason: partialUpstreamCacheReason(input.provider),
 					detail: `${identical} of ${previousCount} messages matched ` +
 						`(${(100 - changedShare * 100).toFixed(1)}% reusable), ` +
 						`but the cache loss was much larger than that rewrite ` +
@@ -533,9 +533,7 @@ function classify(input: CacheDiagnosticsInput): { reason: CacheMissReason; deta
 				};
 			}
 			return {
-				reason: input.provider === "deepseek" || input.provider === "local"
-					? "upstream_cache_partial"
-					: "upstream_expired",
+				reason: partialUpstreamCacheReason(input.provider),
 				detail: `all ${previousCount} prior messages matched ` +
 					`but only ${usage.hitPercent.toFixed(1)}% was cached — ` +
 					`the upstream cache returned only a partial copy of the unchanged prefix`,
@@ -544,11 +542,19 @@ function classify(input: CacheDiagnosticsInput): { reason: CacheMissReason; deta
 	}
 
 	return {
-		reason: input.provider === "deepseek" || input.provider === "local"
-			? "upstream_cache_partial"
-			: "upstream_expired",
+		reason: partialUpstreamCacheReason(input.provider),
 		detail: "the outgoing prefix was unchanged, but the upstream cache returned only part of it",
 	};
+}
+
+/**
+ * Disk-backed prefix caches (DeepSeek, llama.cpp, and DeepSeek-style models
+ * behind OpenCode) serve part of an unchanged prefix; other upstreams drop it.
+ */
+function partialUpstreamCacheReason(provider: string): CacheMissReason {
+	return provider === "deepseek" || provider === "local" || provider === "opencode"
+		? "upstream_cache_partial"
+		: "upstream_expired";
 }
 
 /**

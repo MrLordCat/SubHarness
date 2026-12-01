@@ -95,18 +95,28 @@ export interface ReasoningConfigurationSchema {
 	};
 }
 
-export function createReasoningConfigurationSchema(family: string): ReasoningConfigurationSchema {
+/**
+ * The Thinking Effort picker of a model. `catalogEfforts` are the levels a
+ * catalog lists for the model (OpenCode) and replace the family's defaults.
+ */
+export function createReasoningConfigurationSchema(family: string, catalogEfforts?: readonly string[]): ReasoningConfigurationSchema {
 	const isDeepSeek = family.toLowerCase().includes("deepseek");
-	const efforts = isDeepSeek
-		? ["high", "max"]
-		: ["none", "low", "medium", "high"];
+	const efforts = catalogEfforts && catalogEfforts.length > 0
+		? [...catalogEfforts]
+		: isDeepSeek
+			? ["high", "max"]
+			: ["none", "low", "medium", "high"];
 	const descriptions: Readonly<Record<string, string>> = {
 		none: "Disable model reasoning for the current chat session.",
+		minimal: "Use the smallest reasoning effort.",
 		low: "Use a small reasoning budget for faster responses.",
 		medium: "Balance reasoning quality and response latency.",
 		high: "Use a larger reasoning budget for complex tasks.",
-		max: "Use the maximum DeepSeek reasoning effort.",
+		xhigh: "Use a very large reasoning budget for hard tasks.",
+		max: isDeepSeek ? "Use the maximum DeepSeek reasoning effort." : "Use the maximum reasoning effort.",
 	};
+	const preferredDefault = isDeepSeek ? "high" : "medium";
+	const fallbackDefault = efforts.includes("high") ? "high" : efforts[Math.floor((efforts.length - 1) / 2)];
 
 	return {
 		properties: {
@@ -115,8 +125,8 @@ export function createReasoningConfigurationSchema(family: string): ReasoningCon
 				title: "Thinking Effort",
 				enum: efforts,
 				enumItemLabels: efforts.map(effort => effort.charAt(0).toUpperCase() + effort.slice(1)),
-				enumDescriptions: efforts.map(effort => descriptions[effort]),
-				default: isDeepSeek ? "high" : "medium",
+				enumDescriptions: efforts.map(effort => descriptions[effort] ?? `Reasoning effort "${effort}".`),
+				default: efforts.includes(preferredDefault) ? preferredDefault : fallbackDefault,
 				group: "navigation",
 			},
 		},

@@ -79,6 +79,33 @@ suite("API balance service", () => {
 		} finally { globalThis.fetch = originalFetch; f.dispose(); }
 	});
 
+	test("OpenCode Go reaches the chat's limits popup under its picker name; pay-as-you-go does not", async () => {
+		const originalFetch = globalThis.fetch, f = fixture();
+		const urls: string[] = [];
+		globalThis.fetch = async input => {
+			urls.push(String(input));
+			return new Response(JSON.stringify({ usage: { rolling: { status: "ok", percent: 12, resetsAt: "2026-12-01T15:00:00.000Z" }, weekly: { status: "ok", percent: 40 } } }));
+		};
+		try {
+			await f.service.upsert({ name: "OpenCode", baseUrl: "https://opencode.ai/inference/go" }, { apiKey: "oc_sk_test" });
+			await f.service.upsert({ name: "OpenCode Zen", baseUrl: "https://opencode.ai/inference" }, { apiKey: "oc_sk_test" });
+			const updated = new Promise<void>(resolve => { f.service.onDidChangeBalance(() => resolve()); });
+			assert.deepStrictEqual(f.service.subscriptionQuotas(), [], "nothing cached yet; the load starts in the background");
+			await updated;
+			assert.deepStrictEqual(f.service.subscriptionQuotas(), [{
+				provider: "OpenCode",
+				plan: "Go",
+				windows: [
+					{ label: "5h", percent: 12, resetsAt: Date.parse("2026-12-01T15:00:00.000Z") },
+					{ label: "Week", percent: 40 },
+				],
+			}]);
+			assert.deepStrictEqual(urls, ["https://opencode.ai/inference/go/v1/usage"]);
+			await f.service.refreshSubscriptionQuotas();
+			assert.strictEqual(urls.length, 2, "opening the popup reads the meters again");
+		} finally { globalThis.fetch = originalFetch; f.dispose(); }
+	});
+
 	test("a delayed response cannot overwrite the balance after credentials change", async () => {
 		const originalFetch = globalThis.fetch, f = fixture();
 		let release!: (value: Response) => void, started!: () => void, calls = 0;

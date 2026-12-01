@@ -6,7 +6,12 @@
  * retries fail instantly instead of starting a new provider turn each time.
  */
 
-export type LimitProvider = "claude" | "codex";
+export type LimitProvider = "claude" | "codex" | "opencode";
+
+/** Name of a limited subscription in notices. */
+export function limitOwner(provider: LimitProvider): string {
+	return provider === "claude" ? "Claude" : provider === "opencode" ? "OpenCode Go" : "Codex";
+}
 
 export interface LimitMatch {
 	provider: LimitProvider;
@@ -306,7 +311,8 @@ export function formatResetClock(reset: Pick<LimitMatch, "resetAt" | "timeZone">
 	}
 }
 
-export function formatLimitNotice(provider: LimitProvider, match: LimitMatch | undefined, now = new Date()): string {	const owner = provider === "claude" ? "Claude" : "Codex";
+export function formatLimitNotice(provider: LimitProvider, match: LimitMatch | undefined, now = new Date()): string {
+	const owner = limitOwner(provider);
 	const window = match?.window ? ` ${match.window}` : "";
 	const clock = formatResetClock(match ?? {}, now);
 	if (!match?.resetAt || !clock) {

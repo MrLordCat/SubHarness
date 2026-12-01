@@ -6,8 +6,8 @@ Formerly **AI Agent Bridge**. The repository moved from
 `MrLordCat/ai-agent-bridge` to `MrLordCat/SubHarness`; old links redirect.
 
 One agent chat in VS Code for your AI subscriptions and models: Codex with a
-ChatGPT account, Claude, Cursor, Snowflake Coco, DeepSeek, custom APIs and
-local llama.cpp servers. The chat runs its own tools with approval prompts,
+ChatGPT account, Claude, Cursor, Snowflake Coco, OpenCode Go, DeepSeek, custom
+APIs and local llama.cpp servers. The chat runs its own tools with approval prompts,
 hands work to subagents on cheaper models and keeps one working context when
 you switch models. Quick Access puts connections, model settings and
 diagnostics in one sidebar.
@@ -27,7 +27,8 @@ Open Chat in Editor** opens the same chat as an editor tab.
 ## Key features
 
 - **Every subscription in one picker.** Codex with a ChatGPT account, Claude,
-  Cursor, Snowflake Coco, DeepSeek, custom APIs and local llama.cpp servers.
+  Cursor, Snowflake Coco, OpenCode Go, DeepSeek, custom APIs and local
+  llama.cpp servers.
   The picker groups models by provider, has search and stars, and shows each
   provider's 5-hour and weekly limits or its balance. Several ChatGPT and
   Claude accounts work side by side.
@@ -118,6 +119,7 @@ chat's model picker.
 | --- | --- |
 | Local llama.cpp / compatible server | Start the server, then run **Set Local Server URL** |
 | Custom API, including OpenRouter, Cloudflare and Cursor | Quick Access → **Providers Manager** → add a profile and API key |
+| OpenCode Go | **Providers Manager** → preset **OpenCode Go** → personal API key from the OpenCode Console; `llamacpp.openCodeModels` picks the models (DeepSeek V4.1 Flash by default) |
 | DeepSeek | Run **Configure DeepSeek** and enter the API key |
 | Codex with a ChatGPT account | Run **Sign In to Codex Subscription**; without the OpenAI extension or `codex` on PATH it offers to download the official Codex CLI |
 | Claude | The VSIX includes its platform runtime; run **Sign In to Claude Subscription** (the Claude Code extension is not needed) |
@@ -224,16 +226,16 @@ See [development and release workflow](docs/DEVELOPMENT_WORKFLOW.md) and
 [provider contracts](docs/ARCHITECTURE.md#provider-contracts) for the current
 maintenance contracts.
 
-**Latest release: 2.1.6. Current build: 2.1.6.**
+**Latest release: 2.1.6. Current build: 2.1.7.**
 
 ```sh
 npm ci
 npm run compile
 npm run check:metadata
 npm run lint
-npm test              # 1642 extension-host tests passed on VS Code 1.143.1 in the 2.1.6 build
+npm test              # 1665 extension-host tests passed on VS Code 1.143.1 in the 2.1.7 build
 npm run package       # builds the local VSIX
-code --install-extension ./llama-vscode-chat-2.1.6.vsix --force
+code --install-extension ./llama-vscode-chat-2.1.7.vsix --force
 ```
 
 The extension ID is `mrlordcat.llama-vscode-chat`; settings and commands retain

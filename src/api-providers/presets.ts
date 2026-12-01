@@ -1,4 +1,5 @@
 import type { ApiProviderDraft } from "./api-provider-service";
+import { OPENCODE_GO_BASE_URL } from "./opencode";
 
 /**
  * Ready-made provider profiles. Selecting a preset in the Providers Manager
@@ -28,6 +29,17 @@ export const API_PROVIDER_PRESETS: ApiProviderPreset[] = [
                 baseUrl: "https://api.cursor.com/v1", protocol: "cursor", family: "auto",
                 contextLength: 131_072, keyLabel: "Cursor API key",
                 notes: "Uses the local Cursor SDK with native VS Code tools. Models and supported parameters are discovered using this profile's saved key. Inference runs on Cursor's servers.",
+        },
+        {
+                id: "opencode-go",
+                label: "OpenCode Go",
+                description: "OpenCode Go subscription: DeepSeek, GLM, Kimi, Qwen and other models",
+                baseUrl: OPENCODE_GO_BASE_URL,
+                protocol: "openai",
+                family: "auto",
+                contextLength: 131_072,
+                keyLabel: "OpenCode personal API key (oc_sk_…)",
+                notes: "Create the key in the OpenCode Console under Account → Personal API keys. Only the models in llamacpp.openCodeModels are offered (DeepSeek V4.1 Flash by default); free models work only inside OpenCode. DeepSeek models need Global under Settings → Privacy → Regions in the Console. Quick Access shows the 5-hour, weekly and monthly usage. For pay-as-you-go credits instead of Go, use https://opencode.ai/inference/openai/v1.",
         },
         {
                 id: "openrouter",

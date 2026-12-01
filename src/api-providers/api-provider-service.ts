@@ -9,6 +9,7 @@ import {
 	type ChatModelSource,
 } from "../model-sources/source-routing";
 import { isCursorCloudAgentBase } from "../transport/openai-http";
+import { isOpenCodeBase, isOpenCodeGoBase } from "./opencode";
 import {
 	fetchApiProviderBalance,
 	type ApiProviderBalanceInfo,
@@ -25,6 +26,15 @@ export function apiProviderSecretKey(id: string): string {
 /** Cursor runs as a native agent, so it shares the Codex/Claude/Coco working context. */
 export function isCursorApiProfile(profile: { protocol?: ApiRequestProtocol; baseUrl: string }): boolean {
 	return profile.protocol === "cursor" || isCursorCloudAgentBase(profile.baseUrl);
+}
+
+/**
+ * Profiles whose working context is the shared one of Codex, Claude and Coco
+ * instead of their own slider: Cursor, a native agent, and OpenCode, a
+ * subscription used for the same agent work.
+ */
+export function followsSharedContext(profile: { protocol?: ApiRequestProtocol; baseUrl: string }): boolean {
+	return isCursorApiProfile(profile) || isOpenCodeBase(profile.baseUrl);
 }
 
 // Legacy credentials are only removed when their profile is deleted.
@@ -251,7 +261,8 @@ export class ApiProviderService implements vscode.Disposable {
 
 	constructor(
 		private readonly state: vscode.Memento,
-		private readonly secrets: vscode.SecretStorage
+		private readonly secrets: vscode.SecretStorage,
+		private readonly userAgent = "llama-vscode-chat"
 	) {}
 
 	get count(): number {
@@ -305,8 +316,35 @@ export class ApiProviderService implements vscode.Disposable {
 			if (!apiKey) {
 				return undefined;
 			}
-			return fetchApiProviderBalance(profile.baseUrl, apiKey);
+			return fetchApiProviderBalance(profile.baseUrl, apiKey, this.userAgent);
 		}, { ttlMs: 60_000, force });
+	}
+
+	private subscriptionProfiles(): ApiProviderProfile[] {
+		return this.list().filter(profile => profile.enabled && isOpenCodeGoBase(profile.baseUrl));
+	}
+
+	/**
+	 * Subscription limits of API profiles (OpenCode Go) for the chat's limits
+	 * popup, from the cached usage. A missing or stale value loads in the
+	 * background and publishes onDidChangeBalance when it arrives.
+	 */
+	subscriptionQuotas(): Array<{ provider: string; plan: string; windows: NonNullable<ApiProviderBalanceInfo["quotaWindows"]> }> {
+		return this.subscriptionProfiles().flatMap(profile => {
+			this.refreshBalanceInBackground(profile.id, 60_000);
+			const windows = this.balances.peek(profile.id)?.quotaWindows;
+			return windows && windows.length > 0 ? [{ provider: profile.name, plan: "Go", windows }] : [];
+		});
+	}
+
+	/** Reloads the subscription usage now; the chat asks for it when its limits popup opens. */
+	async refreshSubscriptionQuotas(): Promise<void> {
+		const profiles = this.subscriptionProfiles();
+		if (profiles.length === 0) {
+			return;
+		}
+		await Promise.allSettled(profiles.map(profile => this.getBalanceInfo(profile.id, true)));
+		this._onDidChangeBalance.fire();
 	}
 
 	/** Tree rendering uses cached balances; background loads publish a separate update. */
@@ -365,7 +403,7 @@ export class ApiProviderService implements vscode.Disposable {
 			serverUrl: profile.baseUrl,
 			apiKey: await this.secrets.get(this.secretKey(profile.id)),
 			familyOverride: profile.family,
-			workingContextLength: isCursorApiProfile(profile) ? resolveSharedContextLimit() : profile.contextLength,
+			workingContextLength: followsSharedContext(profile) ? resolveSharedContextLimit() : profile.contextLength,
 			contextLengthFallback: DEFAULT_API_PROVIDER_CONTEXT,
 			protocol: profile.protocol,
 			llamaCppCompat: profile.llamaCppCompat,
