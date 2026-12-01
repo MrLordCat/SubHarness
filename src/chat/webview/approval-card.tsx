@@ -14,7 +14,8 @@ export function ApprovalCard({ request, onApprove }: ApprovalCardProps) {
 	}, [onApprove, request.id]);
 
 	return (
-		<div class="approval-card" role="group" aria-label={request.title}>
+		<div class="approval-card" role="group" aria-label={request.origin ? `${request.origin}: ${request.title}` : request.title}>
+			{request.origin ? <div class="approval-origin">{request.origin}</div> : null}
 			<div class="approval-title">{request.title}</div>
 			{request.reason ? <div class="approval-reason">{request.reason}</div> : null}
 			{request.kinds?.length ? <div class="approval-scope">Always allow covers: {request.kinds.map(kind => kind.label).join("; ")}</div> : null}

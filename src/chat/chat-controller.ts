@@ -250,6 +250,8 @@ interface RunningTurn {
 	timer: ReturnType<typeof setTimeout> | undefined;
 	/** A cleaning during the turn that did not pay off is tried again only from this size, in provider tokens. */
 	cleaningRetryAt?: number;
+	/** Run-status line, e.g. which background subagents the finished answer still waits for. */
+	detail?: string;
 }
 
 interface SessionRuntime {
@@ -1826,7 +1828,11 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 					terminalOwner,
 					resultChars,
 					...changesDiff,
-					approve: confirmation => this._requestApproval(running, name, callId, confirmation, token),
+					// A subagent's card names it, and a background one reports the wait to its parent.
+					approve: confirmation => this._requestApproval(running, name, callId, confirmation, token, nested ? {
+						label: terminalOwner.label,
+						onWaiting: waiting => background.setWaiting(terminalOwner.id, waiting),
+					} : undefined),
 					...(nested ? {} : {
 						runSubagent: (request: SubagentRequest, subagentToken: vscode.CancellationToken) => {
 							if (!request.background) {
@@ -1834,10 +1840,13 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 							}
 							const result = background.start(() => {
 								const prepared = this._subagentFor(runtime, request);
+								const subagentCallId = callId ?? randomUUID();
 								return {
 									id: prepared.entry?.id,
 									description: prepared.entry?.description ?? request.description,
-									run: () => this._runSubagent(running, callId ?? randomUUID(), request, subagentTools, running.cts.token, prepared),
+									// The terminal owner _runSubagent gives its tool calls; approvals name it.
+									owner: prepared.entry ? this._subagentOwner(runtime.meta.id, prepared.entry.id) : `subagent:${subagentCallId}`,
+									run: () => this._runSubagent(running, subagentCallId, request, subagentTools, running.cts.token, prepared),
 								};
 							}, running.cts.token);
 							return Promise.resolve(result);
@@ -1852,7 +1861,7 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 					}),
 				}).catch(error => ({ text: errorMessage(error), isError: true }));
 				if (!nested) {
-					const notes = background.takeFinishedNotes();
+					const notes = background.takeNotes();
 					if (notes) {
 						result.text += `\n${notes}`;
 					}
@@ -1932,7 +1941,22 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 		} finally {
 			// The answer is complete; show its tail while the turn waits for its background subagents.
 			this._flushDelta(running);
+			// Name what the turn still waits for, so a run with no visible work is not a mystery.
+			const showPending = () => {
+				const detail = background.pendingSummary();
+				if (detail === running.detail) {
+					return;
+				}
+				running.detail = detail;
+				if (runtime.running === running) {
+					this._emit(runtime, { type: "run", run: this._runState(runtime) });
+				}
+			};
+			const pendingChanges = background.onDidChange(showPending);
+			showPending();
 			await background.settled();
+			pendingChanges.dispose();
+			running.detail = undefined;
 			if (!running.cts.token.isCancellationRequested) {
 				const reports = background.undelivered();
 				if (reports.length) {
@@ -1940,6 +1964,7 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 					this._emit(runtime, { type: "queued", queued: [...runtime.queued] });
 				}
 			}
+			background.dispose();
 			this._flushDelta(running);
 			this._persistFinishedParts(running);
 			// The final snapshot supersedes queued live refreshes.
@@ -2818,13 +2843,17 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 		}
 	}
 
-	/** Shows an approval card in the chat's webviews; Stop or a closed controller counts as a denial. */
+	/**
+	 * Shows an approval card in the chat's webviews; Stop or a closed controller counts as a denial. from names a
+	 * subagent that asks, and hears when the card waits for the user and when it is answered.
+	 */
 	private _requestApproval(
 		running: RunningTurn,
 		toolName: string,
 		callId: string | undefined,
 		confirmation: ChatToolConfirmation,
 		token: vscode.CancellationToken,
+		from?: { label: string; onWaiting(waiting: string | undefined): void },
 	): Promise<boolean> {
 		if (token.isCancellationRequested || this._disposed) {
 			return Promise.resolve(false);
@@ -2844,7 +2873,9 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 			detail: confirmation.detail,
 			reason: confirmation.reason,
 			...(confirmation.kinds && confirmation.kinds.length > 0 ? { kinds: confirmation.kinds.map(kind => ({ ...kind })) } : {}),
+			...(from ? { origin: from.label } : {}),
 		};
+		const requestedAt = Date.now();
 		return new Promise<boolean>(resolve => {
 			const subscriptions: vscode.Disposable[] = [];
 			const settle = (allowed: boolean): void => {
@@ -2852,13 +2883,16 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 					return;
 				}
 				subscriptions.forEach(subscription => subscription.dispose());
-				this._log("chat.tool.approval", { tool: toolName, allowed });
+				from?.onWaiting(undefined);
+				this._log("chat.tool.approval", { tool: toolName, allowed, waitedMs: Date.now() - requestedAt, ...(from ? { origin: from.label } : {}) });
 				this._emit(runtime, { type: "approvalResolved", id: request.id, allowed });
 				this._broadcastActivity();
 				resolve(allowed);
 			};
 			runtime.approvals.set(request.id, { request, settle });
 			subscriptions.push(token.onCancellationRequested(() => settle(false)));
+			this._log("chat.tool.approval_requested", { tool: toolName, title: confirmation.title, ...(from ? { origin: from.label } : {}) });
+			from?.onWaiting(`approval of ${toolName} (${confirmation.title})`);
 			this._emit(runtime, { type: "approval", request });
 			this._osNotify(runtime, `Waiting for your approval: ${confirmation.title}`);
 			this._broadcastActivity();
@@ -3419,9 +3453,10 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 
 	private _runState(runtime = this._active()): ChatRunState {
 		const token = (runtime?.running?.cts ?? runtime?.preparing)?.token;
+		const detail = runtime?.running?.detail;
 		return token?.isCancellationRequested
 			? { running: true, stopping: true, detail: STOPPING_DETAIL }
-			: { running: token !== undefined };
+			: { running: token !== undefined, ...(token && detail ? { detail } : {}) };
 	}
 
 	private _active(): SessionRuntime | undefined {

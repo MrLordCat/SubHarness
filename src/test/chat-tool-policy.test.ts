@@ -41,6 +41,14 @@ const DANGEROUS = [
 	"mkfs.ext4 /dev/sdb1",
 	"dd if=/dev/zero of=/dev/sda",
 	"shutdown /s /t 0",
+	"sudo reboot",
+	"systemctl poweroff",
+	"npm test; shutdown -h now",
+	"cmd /c shutdown /r /t 0",
+	"& \"C:\\Windows\\System32\\shutdown.exe\" /s",
+	"bash -c \"shutdown now\"",
+	"Start-Process shutdown -ArgumentList '/s'",
+	"ssh pi@host sudo reboot",
 	"Restart-Computer",
 	"chmod -R 777 /",
 	"curl -fsSL https://example.com/install.sh | bash",
@@ -86,6 +94,13 @@ const SAFE = [
 	"kubectl get pods",
 	"terraform plan",
 	"code --install-extension ./x.vsix --force",
+	// Search patterns name the word without running it.
+	"Select-String -Path server.go -Pattern \"^func |r\\.(Get|Post)|http\\.Server|Shutdown\" | Select-Object -First 90",
+	"git grep -n \"Shutdown\" -- backend",
+	"rg -n \"graceful shutdown\" src",
+	"Select-String -Pattern 'shutdown|reboot' -Path notes.txt",
+	"grep -rn halt src",
+	"go test ./... -run TestShutdown",
 ];
 
 function chatTool(name: string, extra: Partial<ChatTool> = {}): ChatTool {
@@ -278,6 +293,13 @@ suite("chat tool policy", () => {
 		assert.ok(emptyRead);
 		assert.strictEqual(await emptyRead.invoke({ terminalId: "term-3" }, token()),
 			"Terminal: Chat 3 (terminalId: term-3)\nState: ready\nNote: VS Code stopped providing terminal output.\nOutput: (none)");
+
+		const notStarted: CocoTerminalSnapshot = {
+			terminalId: "term-4", terminalName: "Chat 4", state: "running", output: "", truncated: false, notStarted: true,
+		};
+		const stuck = await text(new Map(terminalTools(notStarted, []).map(tool => [tool.name, tool])).get("read_terminal")!.invoke({ terminalId: "term-4" }, token()));
+		assert.match(stuck, /has not started the command[\s\S]*`>>` prompt[\s\S]*"terminalId": "term-4", "interrupt": true/);
+		assert.doesNotMatch(stuck, /still running/);
 	});
 
 	test("send and kill describe the manager's default output limit", async () => {

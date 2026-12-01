@@ -1,5 +1,27 @@
 # Changelog
 
+## 2.1.8 - 2026-12-01
+
+- Fixed: a chat or subagent terminal command with Cyrillic or other non-ASCII
+  text no longer waits until its timeout with no output. On Windows,
+  PowerShell reported the command line to VS Code in the console code page
+  (such as 437), so VS Code could not match it and the tool never heard that
+  the command ended. A new PowerShell terminal now switches its console to
+  UTF-8 before its first command, which also keeps the non-ASCII output of
+  git, rg and other tools intact. A command VS Code still cannot match is
+  followed through the execution that started in its terminal.
+- Added: a command the shell has not started after five seconds, usually a
+  `>>` prompt after unbalanced quotes, is reported as such, and
+  `send_to_terminal` with `interrupt` then frees the terminal.
+- Fixed: the default shutdown rule in `llamacpp.chat.dangerousCommands` holds
+  `shutdown`, `reboot`, `poweroff` and `halt` only where a command starts, so
+  a search such as `git grep "Shutdown"` or `Select-String -Pattern
+  '…|Shutdown'` runs without asking. A list you edited keeps your rules.
+- Added: an approval card raised by a subagent names the subagent. When a
+  background subagent waits for a card, `wait_subagents` returns at once, the
+  main agent's next tool result says what it waits for, and the run status
+  names the background subagents a finished answer still waits for.
+
 ## 2.1.7 (stable release) - 2026-12-01
 
 - Added: OpenCode Go provider. The **OpenCode Go** preset in Providers

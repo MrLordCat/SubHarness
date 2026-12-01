@@ -8,7 +8,7 @@
 		"type": "git",
 		"url": "https://github.com/MrLordCat/SubHarness.git"
 	},
-	"version": "2.1.7",
+	"version": "2.1.8",
 	"engines": {
 		"vscode": "^1.131.0",
 		"node": ">=20"
@@ -98,7 +98,7 @@
 						"\\b(?:rmdir|rd|del|erase)\\b[^\\n&|]*\\s/s\\b",
 						"\\b(?:format(?:\\.com)?\\s+[a-z]:|(?:mkfs(?:\\.\\w+)?|diskpart|Format-Volume|Clear-Disk|Initialize-Disk|Remove-Partition)\\b)",
 						"\\bdd\\b[^\\n;&|]*\\bof=",
-						"\\b(?:shutdown|reboot|poweroff|halt|Stop-Computer|Restart-Computer)\\b",
+						"(?:^|[;&|({\\n]|\\b(?:sudo|doas|exec|nohup|systemctl|iex|Invoke-Expression|Start-Process(?:\\s+-FilePath)?)\\s|\\bssh\\b[^\\n;&|]*\\s|\\s/[ck]\\s|\\s-c(?:ommand)?\\s)\\s*(?:[\"'](?:[\\w.:~\\\\/-]*[\\\\/])?(?:shutdown|reboot|poweroff|halt)(?:\\.exe)?(?=[\"'\\s])|(?:[\\w.:~\\\\/-]*[\\\\/])?(?:shutdown|reboot|poweroff|halt)(?:\\.exe)?(?=\\s|$|[;&]))|\\b(?:Stop-Computer|Restart-Computer)\\b",
 						"\\b(?:chmod|chown)\\b[^\\n;&|]*\\s-[a-z]*R",
 						"\\b(?:curl|wget|iwr|irm|Invoke-WebRequest|Invoke-RestMethod)\\b[^\\n]*\\|\\s*(?:sh|bash|zsh|iex|Invoke-Expression|pwsh|powershell)\\b",
 						"\\b(?:reg\\s+delete|Remove-ItemProperty)\\b",

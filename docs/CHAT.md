@@ -146,6 +146,17 @@ reloaded; the error says why when it knows and lists the chat's live
 terminals. A result in the state `running` says how to wait for it with
 `read_terminal` and `waitMs`, or stop it, instead of starting it again.
 
+On Windows a new PowerShell terminal first switches its console to UTF-8.
+PowerShell reports each command line to VS Code in the console code page, and
+a legacy one such as 437 turns Cyrillic and other non-ASCII text into `?`;
+VS Code then could not match the command, and the tool waited until its
+timeout although the command had run. UTF-8 also keeps the non-ASCII output of
+git, rg and other tools intact. A command VS Code still cannot match is
+followed through the execution that started in its terminal. A command the
+shell has not started after five seconds, usually a `>>` prompt after
+unbalanced quotes, is reported as such; `send_to_terminal` with `interrupt`
+then frees the terminal.
+
 Providers cut a long tool result in the middle: Claude at 16,000 characters,
 Codex at `llamacpp.codexMaxToolResultChars` (12,000) and HTTP models at
 `llamacpp.maxToolResultChars` (24,000). `subagent` and `wait_subagents` reports
@@ -208,7 +219,9 @@ approval in the chat:
 - a terminal command or a `run_checks` command that matches a rule in
   `llamacpp.chat.dangerousCommands`. The default rules cover force pushes, hard
   resets, recursive deletes, disk formatting, publishing packages and similar
-  commands. Edit the list in Settings; each entry is a regular expression;
+  commands. Edit the list in Settings; each entry is a regular expression. The
+  shutdown rule holds `shutdown`, `reboot`, `poweroff` and `halt` only where a
+  command starts, so a search such as `git grep "Shutdown"` runs without asking;
 - creating, editing, renaming in or deleting a file outside the workspace;
 - deleting a whole folder.
 
@@ -220,7 +233,10 @@ holds in every workspace and is saved in `llamacpp.chat.alwaysAllow`; only
 your user setting counts, so a workspace cannot allow itself. A waiting card of
 the same kind in another chat or subagent goes through at once. A command that
 matches several rules, such as `git restore x; rm -rf y`, asks until every one
-of them is allowed.
+of them is allowed. A subagent's card names the subagent. When a background
+subagent waits for a card, `wait_subagents` returns at once and the main
+agent's next tool result says so, and the run status names what the finished
+answer still waits for.
 
 The SubHarness chat offers its built-in tools and tools from MCP servers and
 other extensions in the **Tools** picker. External tools are off until enabled.

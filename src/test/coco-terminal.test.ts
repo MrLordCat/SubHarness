@@ -3,9 +3,25 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import * as vscode from "vscode";
-import { CocoTerminalManager, collapseProgress, directoryForCd, looksLikeInputPrompt, type CocoTerminalHost } from "../coco/terminal-manager";
+import { CocoTerminalManager, collapseProgress, directoryForCd, looksLikeInputPrompt, POWERSHELL_UTF8_COMMAND, shellPrepareCommand, type CocoTerminalHost } from "../coco/terminal-manager";
 import { selectCocoChatTools } from "../coco/terminal-tools";
 import { CocoTurnBridge } from "../coco/turn-bridge";
+
+/** An execution whose output the test pushes; read() ends after finish(). */
+function fakeExecution(command: string): { execution: vscode.TerminalShellExecution; push: (text: string) => void; finish: () => void } {
+	const chunks: string[] = [];
+	let ended = false, wake: (() => void) | undefined;
+	const execution = {
+		commandLine: { value: command, confidence: 2, isTrusted: true }, cwd: undefined,
+		read: async function* () {
+			while (!ended || chunks.length) {
+				if (chunks.length) { yield chunks.shift()!; }
+				else { await new Promise<void>(resolve => { wake = resolve; }); }
+			}
+		},
+	} as vscode.TerminalShellExecution;
+	return { execution, push: text => { chunks.push(text); wake?.(); }, finish: () => { ended = true; wake?.(); } };
+}
 
 class TerminalHost implements CocoTerminalHost, vscode.Disposable {
 	readonly change = new vscode.EventEmitter<vscode.TerminalShellIntegrationChangeEvent>();
@@ -19,6 +35,8 @@ class TerminalHost implements CocoTerminalHost, vscode.Disposable {
 	readonly terminals: Array<{ terminal: vscode.Terminal; options: vscode.TerminalOptions; calls: string[]; input: unknown[]; shown: boolean }> = [];
 	readonly commands: Array<{ execution: vscode.TerminalShellExecution; terminal: vscode.Terminal; push: (text: string) => void; finish: () => void }> = [];
 	integrationEnabled = true;
+	/** False: executeCommand fires no start event, like VS Code when it cannot match the shell's command line. */
+	reportStart = true;
 
 	createTerminal(options: vscode.TerminalOptions): vscode.Terminal {
 		const entry = { terminal: undefined as unknown as vscode.Terminal, options, calls: [] as string[], input: [] as unknown[], shown: false };
@@ -26,23 +44,9 @@ class TerminalHost implements CocoTerminalHost, vscode.Disposable {
 			cwd: typeof options.cwd === "string" ? vscode.Uri.file(options.cwd) : options.cwd,
 			executeCommand: (command: string) => {
 				entry.calls.push(command);
-				const chunks: string[] = [];
-				let ended = false, wake: (() => void) | undefined;
-				const execution = {
-					commandLine: { value: command, confidence: 2, isTrusted: true }, cwd: undefined,
-					read: async function* () {
-						while (!ended || chunks.length) {
-							if (chunks.length) { yield chunks.shift()!; }
-							else { await new Promise<void>(resolve => { wake = resolve; }); }
-						}
-					},
-				} as vscode.TerminalShellExecution;
-				this.commands.push({
-					execution, terminal: entry.terminal,
-					push: text => { chunks.push(text); wake?.(); },
-					finish: () => { ended = true; wake?.(); },
-				});
-				this.start.fire({ terminal: entry.terminal, shellIntegration: integration, execution });
+				const { execution, push, finish } = fakeExecution(command);
+				this.commands.push({ execution, terminal: entry.terminal, push, finish });
+				if (this.reportStart) { this.start.fire({ terminal: entry.terminal, shellIntegration: integration, execution }); }
 				return execution;
 			},
 		} as vscode.TerminalShellIntegration;
@@ -124,6 +128,81 @@ suite("Coco interactive terminals", () => {
 		assert.strictEqual(read.state, "waiting for input");
 		host.complete(0);
 		assert.strictEqual((await manager.read(prompt.terminalId)).state, "completed");
+	});
+
+	test("adopts the execution that started when VS Code could not match the sent command line", async () => {
+		manager.dispose();
+		const logs: string[] = [];
+		manager = new CocoTerminalManager(host, 20, event => logs.push(event), "Chat");
+		host.reportStart = false;
+		const pending = manager.run({ command: "Write-Output \"проверка\"", timeoutMs: 2_000 }, source.token);
+		await host.next(1);
+		const terminal = host.commands[0].terminal;
+		// PowerShell in code page 437 reports the Cyrillic text as question marks.
+		const reported = fakeExecution("Write-Output \"????????\"");
+		host.start.fire({ terminal, shellIntegration: terminal.shellIntegration!, execution: reported.execution });
+		reported.push("проверка\r\n");
+		reported.finish();
+		host.end.fire({ terminal, shellIntegration: terminal.shellIntegration!, execution: reported.execution, exitCode: 0 });
+		const result = await pending;
+		assert.strictEqual(result.state, "completed");
+		assert.strictEqual(result.exitCode, 0);
+		assert.match(result.output, /проверка/);
+		assert.ok(logs.includes("coco.terminal.execution_adopted"));
+		// The terminal is idle again, and a matched command is not adopted twice.
+		host.reportStart = true;
+		const next = manager.run({ command: "next", terminalId: result.terminalId, timeoutMs: 2_000 }, source.token);
+		await host.next(2); host.complete(1);
+		assert.strictEqual((await next).state, "completed");
+		assert.strictEqual(logs.filter(event => event === "coco.terminal.execution_adopted").length, 1);
+	});
+
+	test("runs the preparation command once per terminal, before its first command, and hides its output", async () => {
+		manager.dispose();
+		manager = new CocoTerminalManager(host, 20, undefined, "Chat", { prepareCommand: () => "prepare" });
+		const first = manager.run({ command: "first", timeoutMs: 2_000 }, source.token);
+		await host.next(1);
+		host.commands[0].push("prepare output");
+		host.complete(0);
+		await host.next(2);
+		host.commands[1].push("first output");
+		host.complete(1);
+		const result = await first;
+		assert.strictEqual(result.output, "first output");
+		const second = manager.run({ command: "second", terminalId: result.terminalId, timeoutMs: 2_000 }, source.token);
+		await host.next(3); host.complete(2);
+		await second;
+		assert.deepStrictEqual(host.terminals[0].calls, ["prepare", "first", "second"]);
+	});
+
+	test("prepares PowerShell on Windows with an ASCII UTF-8 command and leaves other shells alone", () => {
+		assert.strictEqual(shellPrepareCommand("pwsh", "win32"), POWERSHELL_UTF8_COMMAND);
+		assert.strictEqual(shellPrepareCommand("C:\\Program Files\\PowerShell\\7\\pwsh.exe", "win32"), POWERSHELL_UTF8_COMMAND);
+		assert.strictEqual(shellPrepareCommand("C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe", "win32"), POWERSHELL_UTF8_COMMAND);
+		assert.strictEqual(shellPrepareCommand("gitbash", "win32"), undefined);
+		assert.strictEqual(shellPrepareCommand("C:\\Program Files\\Git\\bin\\bash.exe", "win32"), undefined);
+		assert.strictEqual(shellPrepareCommand("pwsh", "linux"), undefined);
+		assert.strictEqual(shellPrepareCommand(undefined, "win32"), undefined);
+		assert.match(POWERSHELL_UTF8_COMMAND, /^[\x20-\x7e]+$/);
+	});
+
+	test("reports a command the shell never started, and Ctrl+C frees the terminal", async () => {
+		manager.dispose();
+		let now = 0;
+		manager = new CocoTerminalManager(host, 20, undefined, "Chat", { now: () => now });
+		host.reportStart = false;
+		const sent = await manager.run({ command: "echo \"unbalanced", timeoutMs: 0 }, source.token);
+		assert.strictEqual(sent.state, "running");
+		assert.strictEqual(sent.notStarted, undefined);
+		now = 6_000;
+		assert.strictEqual((await manager.read(sent.terminalId)).notStarted, true);
+		const stopped = manager.send(sent.terminalId, "\u0003", false);
+		assert.strictEqual(stopped.state, "completed");
+		assert.match(stopped.outputError ?? "", /never started/);
+		host.reportStart = true;
+		const next = manager.run({ command: "echo fixed", terminalId: sent.terminalId, timeoutMs: 2_000 }, source.token);
+		await host.next(2); host.complete(1);
+		assert.strictEqual((await next).state, "completed");
 	});
 
 	test("unknown IDs show only the owner's live terminals and explain kills", async () => {

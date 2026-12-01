@@ -1,7 +1,7 @@
 import * as path from "node:path";
 import * as os from "node:os";
 import * as vscode from "vscode";
-import { CocoTerminalManager } from "../coco/terminal-manager";
+import { CocoTerminalManager, shellPrepareCommand } from "../coco/terminal-manager";
 import { CONFIG_SECTION, EXTENSION_ID } from "../constants";
 import { createOsNotifier, vscodeToastAppId } from "../os-notification";
 import { resolveProviderSwitchContextTokens } from "../context/provider-handoff";
@@ -212,7 +212,10 @@ export function registerChatWindow(context: vscode.ExtensionContext, deps: ChatW
 	}, 7_000);
 	sessionRetention.unref?.();
 	context.subscriptions.push({ dispose: () => clearTimeout(sessionRetention) });
-	const terminals = new CocoTerminalManager(vscode.window, undefined, deps.log, "Chat");
+	const terminals = new CocoTerminalManager(vscode.window, undefined, deps.log, "Chat", {
+		// The detected shell, else the default profile's: a new terminal runs that one.
+		prepareCommand: terminal => shellPrepareCommand(terminal.state?.shell ?? vscode.env.shell),
+	});
 	const reportInvalidRule = (pattern: string, error: string) => deps.log?.("chat.dangerous_rule_invalid", { pattern, error });
 	const catalog = new ChatToolCatalog({
 		builtins: [

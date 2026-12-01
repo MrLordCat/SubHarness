@@ -20,6 +20,8 @@ interface Command {
 	promptSuppressed?: boolean;
 	/** The sync wait ended while the command still ran; with no output for a while the terminal counts as hung. */
 	waitExpired?: boolean;
+	/** The shell reported a start for this command (or for the execution adopted in its place). */
+	started?: boolean;
 	execution: vscode.TerminalShellExecution;
 	output: string;
 	truncated: boolean;
@@ -44,6 +46,8 @@ interface Session {
 	createdCwd?: string;
 	/** Directory reported by the last shell execution. */
 	lastCwd?: string;
+	/** The one-time preparation command (see shellPrepareCommand) was sent. */
+	prepared?: boolean;
 }
 
 export interface CocoTerminalRunInput {
@@ -68,9 +72,28 @@ export interface CocoTerminalSnapshot {
 	output: string;
 	truncated: boolean;
 	outputError?: string;
+	/** The shell has not started the command several seconds after it was sent (for example a `>>` continuation prompt). */
+	notStarted?: boolean;
 }
 
 const OUTPUT_LIMIT = 128_000;
+/** How long a sent command may go without a start event before the snapshot reports it as not started. */
+const NOT_STARTED_MS = 5_000;
+
+/**
+ * PowerShell reports each command line to VS Code through the console, in the console code page. In a legacy
+ * code page (437, 850, 1252...) every character outside it arrives as "?", VS Code then cannot match the
+ * reported line to executeCommand, and the command never completes for the extension. UTF-8 also lets
+ * native tools (git, rg) print non-ASCII text intact. ASCII only, so this command itself always matches.
+ */
+export const POWERSHELL_UTF8_COMMAND = "$OutputEncoding = [Console]::InputEncoding = [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)";
+
+/** The command a new terminal runs once before its first command: UTF-8 for PowerShell on Windows, nothing elsewhere. */
+export function shellPrepareCommand(shell: string | undefined, platform: NodeJS.Platform = process.platform): string | undefined {
+	if (platform !== "win32" || !shell) { return undefined; }
+	const name = path.win32.basename(shell).replace(/\.exe$/i, "").toLowerCase();
+	return name === "pwsh" || name === "powershell" ? POWERSHELL_UTF8_COMMAND : undefined;
+}
 
 /** Detect common interactive prompts without treating ordinary log labels as questions. */
 export function looksLikeInputPrompt(line: string): boolean {
@@ -136,16 +159,34 @@ export class CocoTerminalManager implements vscode.Disposable {
 		private readonly integrationTimeoutMs = 20_000,
 		private readonly onLog?: (event: string, data: Record<string, unknown>) => void,
 		private readonly terminalName = "Coco",
-		/** hungQuietMs: silence after a sync timeout that makes a terminal hung (60 s); maxPerOwner: open terminals per owner (4). */
-		private readonly options: { hungQuietMs?: number; maxPerOwner?: number; now?: () => number; promptQuietMs?: number } = {},
+		/**
+		 * hungQuietMs: silence after a sync timeout that makes a terminal hung (60 s); maxPerOwner: open terminals per owner (4);
+		 * prepareCommand: what a new terminal runs once before its first command (see shellPrepareCommand).
+		 */
+		private readonly options: {
+			hungQuietMs?: number; maxPerOwner?: number; now?: () => number; promptQuietMs?: number;
+			prepareCommand?: (terminal: vscode.Terminal) => string | undefined;
+		} = {},
 	) {
 		this.subscriptions = [
 			host.onDidStartTerminalShellExecution(event => {
 				const session = this.find(event.terminal);
-				if (session) {
-					session.busy = event.execution;
-					if (event.execution.cwd) { session.lastCwd = event.execution.cwd.fsPath; }
-				}
+				if (!session) { return; }
+				session.busy = event.execution;
+				if (event.execution.cwd) { session.lastCwd = event.execution.cwd.fsPath; }
+				const command = session.command;
+				if (!command || command.state !== "running" || command.started) { return; }
+				command.started = true;
+				if (command.execution === event.execution) { return; }
+				// VS Code pairs a started command with executeCommand by its text. When the shell reports other text
+				// (see POWERSHELL_UTF8_COMMAND), the execution we hold never starts or ends, and the first one that
+				// starts in this terminal after the send is ours.
+				this.onLog?.("coco.terminal.execution_adopted", {
+					terminalId: session.id, sent: command.text.slice(0, 160), reported: event.execution.commandLine?.value?.slice(0, 160),
+				});
+				command.execution = event.execution;
+				// Read at once: read() does not replay output written before the first call.
+				command.drain = this.capture(event.execution.read(), command);
 			}),
 			host.onDidEndTerminalShellExecution(event => {
 				const session = this.find(event.terminal);
@@ -202,6 +243,7 @@ export class CocoTerminalManager implements vscode.Disposable {
 			const integration = await this.waitForIntegration(session, token);
 			if (token.isCancellationRequested) { throw new vscode.CancellationError(); }
 			if (session.closed || session.busy) { throw new Error("The terminal was closed or became busy before execution. No command was sent."); }
+			await this.prepareShell(session, integration, token);
 			// Reusing a terminal that sits in another directory: enter the requested
 			// directory first instead of leaving an extra terminal behind.
 			if (!input.terminalId && input.cwd && !this.matchesCwd(session, input.cwd)) {
@@ -243,7 +285,38 @@ export class CocoTerminalManager implements vscode.Disposable {
 		this.sessions.delete(session.id);
 		this.sessions.set(session.id, session);
 		session.terminal.show(true);
-		return this.waitForIntegration(session, token);
+		const integration = await this.waitForIntegration(session, token);
+		await this.prepareShell(session, integration, token);
+		return integration;
+	}
+
+	/** Runs the preparation command once per terminal, before its first command; its output is not reported. */
+	private async prepareShell(session: Session, integration: vscode.TerminalShellIntegration, token: vscode.CancellationToken): Promise<void> {
+		if (session.prepared) { return; }
+		session.prepared = true;
+		const text = this.options.prepareCommand?.(session.terminal);
+		if (!text) { return; }
+		const command = this.dispatch(session, integration, text, "sync");
+		await this.waitFor(command.done, 10_000, token);
+		this.onLog?.("coco.terminal.prepare", { terminalId: session.id, state: command.state, exitCode: command.exitCode });
+		// A preparation that still runs keeps the terminal busy, so the run reports that instead of queueing behind it.
+		if (command.state !== "running" && session.command === command) { session.command = undefined; }
+	}
+
+	/** Sends a command through shell integration and makes it the session's current command. */
+	private dispatch(session: Session, integration: vscode.TerminalShellIntegration, text: string, mode: "sync" | "async"): Command {
+		const execution = integration.executeCommand(text);
+		let finish!: () => void;
+		const command: Command = {
+			execution, text, mode, startedAt: this.now(), output: "", truncated: false, state: "running",
+			// A host that reports the start while executeCommand runs has already made it the busy execution.
+			started: session.busy === execution,
+			done: new Promise<void>(resolve => { finish = resolve; }), finish: () => finish(), drain: Promise.resolve(),
+		};
+		session.command = command;
+		// Subscribe immediately: read() does not replay earlier terminal output.
+		command.drain = this.capture(execution.read(), command);
+		return command;
 	}
 
 	private async executeIn(
@@ -254,15 +327,7 @@ export class CocoTerminalManager implements vscode.Disposable {
 	): Promise<CocoTerminalSnapshot> {
 		if (token.isCancellationRequested) { throw new vscode.CancellationError(); }
 		if (session.closed || session.busy) { throw new Error("The terminal was closed or became busy before execution. No command was sent."); }
-		const execution = integration.executeCommand(input.command);
-		let finish!: () => void;
-		const command: Command = {
-			execution, text: input.command, mode: input.mode ?? "sync", startedAt: this.now(), output: "", truncated: false, state: "running",
-			done: new Promise<void>(resolve => { finish = resolve; }), finish: () => finish(), drain: Promise.resolve(),
-		};
-		session.command = command;
-		// Subscribe immediately: read() does not replay earlier terminal output.
-		command.drain = this.capture(execution.read(), command);
+		const command = this.dispatch(session, integration, input.command, input.mode ?? "sync");
 		const waitMs = input.mode === "async" ? 1_000 : bounded(input.timeoutMs, 120_000, 3_600_000);
 		let waiting = false;
 		if (input.mode === "async") {
@@ -288,14 +353,7 @@ export class CocoTerminalManager implements vscode.Disposable {
 		// falls back to a new terminal opened in that directory.
 		const directory = directoryForCd(cwd, vscode.workspace.workspaceFolders?.[0]?.uri.fsPath);
 		if (!directory) { return false; }
-		const command = `cd "${directory}"`;
-		let finish!: () => void;
-		const directoryChange: Command = {
-			execution: integration.executeCommand(command), text: command, mode: "sync", startedAt: this.now(), output: "", truncated: false, state: "running",
-			done: new Promise<void>(resolve => { finish = resolve; }), finish: () => finish(), drain: Promise.resolve(),
-		};
-		session.command = directoryChange;
-		directoryChange.drain = this.capture(directoryChange.execution.read(), directoryChange);
+		const directoryChange = this.dispatch(session, integration, `cd "${directory}"`, "sync");
 		await this.waitFor(directoryChange.done, 10_000, token);
 		const entered = directoryChange.state === "completed" && directoryChange.exitCode === 0;
 		this.onLog?.("coco.terminal.change_directory", {
@@ -326,7 +384,14 @@ export class CocoTerminalManager implements vscode.Disposable {
 		}
 		session.terminal.show(true);
 		session.terminal.sendText(text, addNewLine);
-		session.command.promptSuppressed = true;
+		const command = session.command;
+		command.promptSuppressed = true;
+		// Ctrl+C at a continuation prompt discards the input: no execution will ever start or end for it.
+		if (text === "\u0003" && !command.started && !session.busy) {
+			command.state = "completed";
+			command.outputError = "The shell never started this command; Ctrl+C discarded it, and the terminal accepts a new command.";
+			command.finish();
+		}
 		return this.snapshot(session);
 	}
 
@@ -508,6 +573,8 @@ export class CocoTerminalManager implements vscode.Disposable {
 			exitCode: command?.exitCode, output: maxChars > 0 ? output.slice(-maxChars) : "",
 			truncated: Boolean(command?.truncated || output.length > maxChars),
 			...(command?.outputError ? { outputError: command.outputError } : {}),
+			...(!session.closed && command?.state === "running" && !command.started && !output
+				&& this.now() - command.startedAt >= NOT_STARTED_MS ? { notStarted: true } : {}),
 		};
 	}
 

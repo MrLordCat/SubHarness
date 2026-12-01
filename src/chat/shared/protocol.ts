@@ -472,6 +472,8 @@ export interface ChatApprovalRequest {
 	reason: string;
 	/** Kinds the call belongs to; "Always allow" stores all of them. Absent: the card offers Allow and Deny only. */
 	kinds?: ChatApprovalKind[];
+	/** Who asks when it is not the chat's own agent, e.g. "Subagent: review the plan". */
+	origin?: string;
 }
 
 /** Composer that requested an attachment; omitted for host-initiated additions. */

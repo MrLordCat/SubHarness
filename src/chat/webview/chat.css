@@ -2250,6 +2250,12 @@ body.vscode-light {
 	font-size: 12px;
 }
 
+.approval-origin {
+	margin-bottom: 2px;
+	color: var(--vscode-descriptionForeground);
+	font-size: 11px;
+}
+
 .approval-title {
 	margin-bottom: 2px;
 	font-weight: 600;

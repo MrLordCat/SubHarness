@@ -22,7 +22,9 @@ export const DEFAULT_DANGEROUS_COMMANDS: readonly string[] = [
 	"\\b(?:rmdir|rd|del|erase)\\b[^\\n&|]*\\s/s\\b",
 	"\\b(?:format(?:\\.com)?\\s+[a-z]:|(?:mkfs(?:\\.\\w+)?|diskpart|Format-Volume|Clear-Disk|Initialize-Disk|Remove-Partition)\\b)",
 	"\\bdd\\b[^\\n;&|]*\\bof=",
-	"\\b(?:shutdown|reboot|poweroff|halt|Stop-Computer|Restart-Computer)\\b",
+	// Only where a command starts (line start, after ; & | ( {, sudo, ssh, cmd /c, -c or -Command): a search pattern
+	// such as git grep "Shutdown" or Select-String -Pattern '...|Shutdown' must not hold a read-only command.
+	String.raw`(?:^|[;&|({\n]|\b(?:sudo|doas|exec|nohup|systemctl|iex|Invoke-Expression|Start-Process(?:\s+-FilePath)?)\s|\bssh\b[^\n;&|]*\s|\s/[ck]\s|\s-c(?:ommand)?\s)\s*(?:["'](?:[\w.:~\\/-]*[\\/])?(?:shutdown|reboot|poweroff|halt)(?:\.exe)?(?=["'\s])|(?:[\w.:~\\/-]*[\\/])?(?:shutdown|reboot|poweroff|halt)(?:\.exe)?(?=\s|$|[;&]))|\b(?:Stop-Computer|Restart-Computer)\b`,
 	"\\b(?:chmod|chown)\\b[^\\n;&|]*\\s-[a-z]*R",
 	"\\b(?:curl|wget|iwr|irm|Invoke-WebRequest|Invoke-RestMethod)\\b[^\\n]*\\|\\s*(?:sh|bash|zsh|iex|Invoke-Expression|pwsh|powershell)\\b",
 	"\\b(?:reg\\s+delete|Remove-ItemProperty)\\b",

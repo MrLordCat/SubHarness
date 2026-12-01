@@ -45,7 +45,12 @@ export function formatTerminalSnapshot(snapshot: CocoTerminalSnapshot, limit: nu
 	const state = snapshot.exitCode === undefined ? snapshot.state : `${snapshot.state}, exit code ${snapshot.exitCode}`;
 	const lines = [`Terminal: ${snapshot.terminalName} (terminalId: ${snapshot.terminalId})`, `State: ${state}`];
 	if (snapshot.state === "waiting for input") { lines.push("The command is waiting for input. Answer with send_to_terminal, or interrupt it with send_to_terminal { interrupt: true }."); }
-	if (snapshot.state === "running") { lines.push(`The command is still running; do not start it again. Wait for it with read_terminal { "terminalId": "${snapshot.terminalId}", "waitMs": 60000 }, or stop it with send_to_terminal { "interrupt": true }.`); }
+	if (snapshot.state === "running" && snapshot.notStarted) {
+		lines.push("The shell has not started the command. It probably waits for the rest of it (a `>>` prompt after unbalanced quotes or brackets). "
+			+ `Stop it with send_to_terminal { "terminalId": "${snapshot.terminalId}", "interrupt": true }, then fix the quoting or put the command in a script file.`);
+	} else if (snapshot.state === "running") {
+		lines.push(`The command is still running; do not start it again. Wait for it with read_terminal { "terminalId": "${snapshot.terminalId}", "waitMs": 60000 }, or stop it with send_to_terminal { "interrupt": true }.`);
+	}
 	if (snapshot.outputError) { lines.push(`Note: ${snapshot.outputError}`); }
 	if (!snapshot.output) {
 		lines.push("Output: (none)");
