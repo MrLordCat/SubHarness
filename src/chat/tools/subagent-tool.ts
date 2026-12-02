@@ -13,6 +13,7 @@ const DESCRIPTION_HEAD = [
 	"It starts without this conversation, so the prompt must hold everything: goal, files, constraints, change or only report, expected output.",
 	"It returns only its report; its file changes join the same Keep/Undo set, so check the report.",
 	"With keepOpen it stays open: send fixes with subagentId, close it with close_subagent.",
+	// The project parameter and remote_projects explain themselves: this head is at the Coco limit.
 ].join(" ");
 
 export interface SubagentToolOptions {
@@ -68,6 +69,9 @@ function findModel(models: readonly SubagentModelOption[], wanted: string): Suba
 	return loose.length === 1 ? loose[0] : undefined;
 }
 
+/** Ids of open subagents that run in another project's window: `remote:<projectKey>:<chatId>`. */
+export const REMOTE_SUBAGENT_PREFIX = "remote:";
+
 /** Reads the call's arguments; throws a message the model can act on. */
 export function parseSubagentInput(input: unknown, models: readonly SubagentModelOption[], unavailable: readonly UnavailableSubagentModel[] = []): SubagentRequest {
 	const record = typeof input === "object" && input !== null ? input as Record<string, unknown> : {};
@@ -76,6 +80,14 @@ export function parseSubagentInput(input: unknown, models: readonly SubagentMode
 		throw new Error("prompt is required: describe the subtask completely.");
 	}
 	const subagentId = stringField(record, "subagentId");
+	const project = stringField(record, "project");
+	if (project && !subagentId) {
+		// The model belongs to the other window; that side checks it.
+		return {
+			description: stringField(record, "description") || prompt.split("\n")[0].slice(0, 60), prompt, project, remoteModel: stringField(record, "model"),
+			...(record.keepOpen === true ? { keepOpen: true } : {}), ...(record.background === true ? { background: true } : {}),
+		};
+	}
 	if (subagentId) {
 		return { subagentId, prompt, description: stringField(record, "description"), ...(record.background === true ? { background: true } : {}) };
 	}
@@ -157,6 +169,7 @@ export function createSubagentTool(options: SubagentToolOptions): ChatTool {
 				background: { type: "boolean", description: "Start the subagent and return at once; collect its report with wait_subagents. Use for independent work while you continue." },
 				keepOpen: { type: "boolean", description: "Keep the subagent open after its report, with its context, so you can send it follow-up tasks with subagentId. Close it with close_subagent once its work is accepted." },
 				subagentId: { type: "string", description: "Id of an open subagent to continue with prompt as its next task; it keeps its model and context." },
+				project: { type: "string", description: "Optional: run the task in another project's window, named as remote_projects lists it; model is then one of that project's task models." },
 			},
 			required: ["prompt"],
 		},

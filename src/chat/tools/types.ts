@@ -56,6 +56,10 @@ export interface SubagentRequest {
 	background?: boolean;
 	/** Continues this open subagent with prompt as its next task. */
 	subagentId?: string;
+	/** Runs the task in another project's window (a name or id from remote_projects); model is then that window's. */
+	project?: string;
+	/** The model name as written for a project task, matched against that project's task models. */
+	remoteModel?: string;
 }
 
 /** What the user did with a request_tools call. */

@@ -1,0 +1,152 @@
+/** Everything the client runs on: the relay connection, the device list, channels and the account's lists. */
+import { ChannelEndpoint } from "../remote/channel";
+import { RemoteAccountView } from "../remote/client-session";
+import { RemoteConnection } from "../remote/connection";
+import { formatLinkCode, newLinkCode, parseLinkSecret, type DeviceKeys } from "../remote/crypto";
+import { DeviceDirectory } from "../remote/devices";
+import { runLink, type LinkResult } from "../remote/linking";
+import { openPushPayload, type PushPayload } from "../remote/push";
+import { REMOTE_PROTOCOL_VERSION, type DeviceIdentity } from "../remote/protocol";
+import { DEFAULT_RELAY_URL, type SubHarnessHost } from "./host";
+import { deviceKind, loadKeys } from "./keys";
+
+/** Version of the client bundle, set by the build. */
+declare const SUBHARNESS_REMOTE_VERSION: string;
+export const CLIENT_VERSION = typeof SUBHARNESS_REMOTE_VERSION === "string" ? SUBHARNESS_REMOTE_VERSION : "dev";
+
+export class RemoteClient {
+	private readonly listeners = new Set<() => void>();
+	private readonly pushListeners = new Set<(payload: PushPayload) => void>();
+	/** The connection the push token was last registered on; every connect registers again (tokens rotate). */
+	private pushRegisteredOn: string | undefined;
+	private pushRegistering = false;
+
+	private constructor(
+		readonly host: SubHarnessHost,
+		readonly keys: DeviceKeys,
+		readonly connection: RemoteConnection,
+		readonly directory: DeviceDirectory,
+		readonly endpoint: ChannelEndpoint,
+		readonly account: RemoteAccountView,
+	) {
+		const changed = (): void => {
+			for (const listener of [...this.listeners]) {
+				listener();
+			}
+		};
+		connection.onState(changed);
+		directory.onDidChange(changed);
+		account.onDidChange(changed);
+		connection.onState(() => void this.registerPush());
+		directory.onDidChange(() => void this.registerPush());
+		host.onEvent?.(event => {
+			// A phone wakes up: reconnect at once instead of waiting for the next retry.
+			if (event.type === "resume" && !connection.online) {
+				connection.reconnectNow();
+			}
+			if (event.type === "push" && event.data) {
+				void this.openPush(event.data);
+			}
+		});
+	}
+
+	/** Fires when the user taps a push: the shell opens its chat. */
+	onPush(listener: (payload: PushPayload) => void): () => void {
+		this.pushListeners.add(listener);
+		return () => this.pushListeners.delete(listener);
+	}
+
+	/** Gives the relay this device's push token once it is linked, on every connect. */
+	private async registerPush(): Promise<void> {
+		const state = this.connection.state;
+		if (!this.host.pushToken || this.pushRegistering || state.kind !== "online" || this.pushRegisteredOn === state.endpointId
+			|| this.directory.current?.selfState !== "trusted") {
+			return;
+		}
+		this.pushRegistering = true;
+		try {
+			const token = await this.host.pushToken();
+			if (!token) {
+				return;
+			}
+			if (token.provider === "expo") {
+				await this.connection.request({ t: "push.register", provider: "expo", token: token.token });
+			} else if (typeof token.subscription === "object" && token.subscription !== null) {
+				await this.connection.request({ t: "push.register", provider: "webpush", subscription: token.subscription as Record<string, unknown> });
+			} else {
+				return;
+			}
+			this.pushRegisteredOn = state.endpointId;
+		} catch (error) {
+			console.warn("SubHarness Remote: push registration failed:", error instanceof Error ? error.message : String(error));
+		} finally {
+			this.pushRegistering = false;
+		}
+	}
+
+	private async openPush(data: string): Promise<void> {
+		let value: unknown = data;
+		try {
+			value = JSON.parse(data);
+		} catch {
+			// openPushPayload takes the text too.
+		}
+		const payload = await openPushPayload(this.keys, this.directory, value);
+		if (!payload) {
+			return;
+		}
+		for (const listener of [...this.pushListeners]) {
+			listener(payload);
+		}
+	}
+
+	static async start(host: SubHarnessHost): Promise<RemoteClient> {
+		const keys = await loadKeys(host);
+		const app = `${deviceKind(host)}/${CLIENT_VERSION}`;
+		const credential = async (): Promise<string | undefined> => {
+			try {
+				const value = await host.getCredential();
+				return `${value.kind}.${value.value}`;
+			} catch {
+				return undefined;
+			}
+		};
+		const connection = new RemoteConnection({
+			url: host.relayUrl ?? DEFAULT_RELAY_URL, keys, app,
+			credentials: { credential, refresh: credential },
+		});
+		const directory = new DeviceDirectory(connection, keys);
+		const endpoint = new ChannelEndpoint({ connection, keys, meta: { protocol: REMOTE_PROTOCOL_VERSION, app }, trusts: identity => directory.trusts(identity) });
+		const account = new RemoteAccountView({ connection, directory, endpoint, keys });
+		const client = new RemoteClient(host, keys, connection, directory, endpoint, account);
+		connection.start();
+		return client;
+	}
+
+	onDidChange(listener: () => void): () => void {
+		this.listeners.add(listener);
+		return () => this.listeners.delete(listener);
+	}
+
+	/** This device is new: show the returned code; resolves when a trusted device has linked it. */
+	linkThisDevice(callbacks: { code(code: string): void; comparison(code: string): void; signal: AbortSignal }): Promise<LinkResult> {
+		const secret = newLinkCode();
+		callbacks.code(formatLinkCode(secret.secret));
+		return runLink({
+			connection: this.connection, directory: this.directory, keys: this.keys, secret, mode: "open", role: "new", signal: callbacks.signal,
+			compare: async code => {
+				callbacks.comparison(code);
+				return true;
+			},
+		});
+	}
+
+	/** This device is trusted: link the device that shows `typed`; `confirm` decides after comparing the codes. */
+	linkAnother(typed: string, confirm: (code: string, peer: DeviceIdentity) => Promise<boolean>, signal: AbortSignal): Promise<LinkResult> {
+		const secret = parseLinkSecret(typed);
+		if (!secret) {
+			return Promise.reject(new Error("Enter the ten letters and digits the new device shows."));
+		}
+		return runLink({ connection: this.connection, directory: this.directory, keys: this.keys, secret, mode: "join", role: "trusted", compare: confirm, signal });
+	}
+}

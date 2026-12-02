@@ -1,0 +1,158 @@
+/**
+ * The viewer's side of the chat channel: the remote client and a window that follows a chat in another project
+ * use it. Imports nothing from Node or VS Code.
+ */
+import type { HostMessage, WebviewMessage } from "../chat/shared/protocol";
+import type { Channel, ChannelCloseReason, ChannelEndpoint } from "./channel";
+import { parseChatChannelEvent, type ChatChannelEvent, type ChatChannelRequest, type RemoteTaskRequest } from "./chat-protocol";
+
+type Listener<T> = (value: T) => void;
+
+interface Waiter {
+	request: "subscribe" | "newChat";
+	resolve(chatId: string | undefined): void;
+}
+
+export class RemoteChatClient {
+	private readonly hostListeners = new Set<Listener<HostMessage>>();
+	private readonly eventListeners = new Set<Listener<ChatChannelEvent>>();
+	private readonly closeListeners = new Set<Listener<ChannelCloseReason>>();
+	private readonly waiters: Waiter[] = [];
+	private readonly tasks = new Map<string, (answer: { chatId: string } | { declined: string }) => void>();
+	private current: string | undefined;
+
+	/** Opens a channel to a window endpoint and wraps it. */
+	static async connect(endpoint: ChannelEndpoint, windowEndpointId: string): Promise<RemoteChatClient> {
+		return new RemoteChatClient(await endpoint.connect(windowEndpointId));
+	}
+
+	constructor(readonly channel: Channel) {
+		channel.onMessage(value => this.receive(value));
+		channel.onClose(reason => {
+			for (const waiter of this.waiters.splice(0)) {
+				waiter.resolve(undefined);
+			}
+			for (const answer of this.tasks.values()) {
+				answer({ declined: "The connection to the other window closed." });
+			}
+			this.tasks.clear();
+			for (const listener of [...this.closeListeners]) {
+				listener(reason);
+			}
+		});
+	}
+
+	/** The chat this viewer has open, as the window last confirmed it. */
+	get chatId(): string | undefined {
+		return this.current;
+	}
+
+	onHost(listener: Listener<HostMessage>): { dispose(): void } {
+		this.hostListeners.add(listener);
+		return { dispose: () => { this.hostListeners.delete(listener); } };
+	}
+
+	/** Every chat channel event, host messages included. */
+	onEvent(listener: Listener<ChatChannelEvent>): { dispose(): void } {
+		this.eventListeners.add(listener);
+		return { dispose: () => { this.eventListeners.delete(listener); } };
+	}
+
+	onClose(listener: Listener<ChannelCloseReason>): { dispose(): void } {
+		this.closeListeners.add(listener);
+		return { dispose: () => { this.closeListeners.delete(listener); } };
+	}
+
+	/** Opens a shared chat; true once the window sent its init message. */
+	async subscribe(chatId: string): Promise<boolean> {
+		return await this.ask({ t: "subscribe", chatId }, "subscribe") === chatId;
+	}
+
+	/** Starts a chat in the window's project; its id, or undefined when the window refused. */
+	newChat(): Promise<string | undefined> {
+		return this.ask({ t: "newChat" }, "newChat");
+	}
+
+	/**
+	 * Hands a task to the window. Resolves with the chat it runs in (this client is subscribed to it then), or with
+	 * the reason it was declined; the window may ask its user first, for up to 10 minutes.
+	 */
+	startTask(task: RemoteTaskRequest): Promise<{ chatId: string } | { declined: string }> {
+		return new Promise((resolve, reject) => {
+			if (this.channel.closed) {
+				resolve({ declined: "The connection to the other window closed." });
+				return;
+			}
+			this.tasks.set(task.taskId, resolve);
+			this.channel.send({ t: "task.start", task } satisfies ChatChannelRequest).catch(error => {
+				this.tasks.delete(task.taskId);
+				reject(error);
+			});
+		});
+	}
+
+	async unsubscribe(): Promise<void> {
+		this.current = undefined;
+		await this.channel.send({ t: "unsubscribe" } satisfies ChatChannelRequest);
+	}
+
+	/** A command for the open chat; a refusal arrives as a `refused` event. */
+	command(message: WebviewMessage): Promise<void> {
+		return this.channel.send({ t: "command", message } satisfies ChatChannelRequest);
+	}
+
+	close(): void {
+		this.channel.close("closed");
+	}
+
+	private ask(request: ChatChannelRequest, kind: Waiter["request"]): Promise<string | undefined> {
+		return new Promise<string | undefined>((resolve, reject) => {
+			if (this.channel.closed) {
+				resolve(undefined);
+				return;
+			}
+			this.waiters.push({ request: kind, resolve });
+			this.channel.send(request).catch(error => {
+				const index = this.waiters.findIndex(waiter => waiter.resolve === resolve);
+				if (index >= 0) {
+					this.waiters.splice(index, 1);
+				}
+				reject(error);
+			});
+		});
+	}
+
+	private receive(value: unknown): void {
+		const event = parseChatChannelEvent(value);
+		if (!event) {
+			return;
+		}
+		if (event.t === "subscribed" || (event.t === "refused" && (event.request === "subscribe" || event.request === "newChat"))) {
+			const index = this.waiters.findIndex(waiter => event.t === "subscribed" || waiter.request === event.request);
+			const waiter = index >= 0 ? this.waiters.splice(index, 1)[0] : undefined;
+			if (event.t === "subscribed") {
+				this.current = event.chatId;
+			}
+			waiter?.resolve(event.t === "subscribed" ? event.chatId : undefined);
+		} else if (event.t === "closed" && event.chatId === this.current) {
+			this.current = undefined;
+		} else if (event.t === "task.accepted" || event.t === "task.declined") {
+			const answer = this.tasks.get(event.taskId);
+			this.tasks.delete(event.taskId);
+			if (event.t === "task.accepted") {
+				this.current = event.chatId;
+				answer?.({ chatId: event.chatId });
+			} else {
+				answer?.({ declined: event.reason });
+			}
+		}
+		for (const listener of [...this.eventListeners]) {
+			listener(event);
+		}
+		if (event.t === "host") {
+			for (const listener of [...this.hostListeners]) {
+				listener(event.message);
+			}
+		}
+	}
+}

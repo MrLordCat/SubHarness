@@ -119,6 +119,59 @@ export interface QuickAccessDependencies {
 	getCocoStatus?: () => QuickAccessCocoStatus | undefined;
 	getProviderSnapshots?: () => ReadonlyMap<string, ProviderSnapshot>;
 	getUpdateStatus?: () => UpdateStatus | undefined;
+	getRemoteStatus?: () => QuickAccessRemoteStatus | undefined;
+}
+
+/** SubHarness Remote as Quick Access shows it. */
+export interface QuickAccessRemoteStatus {
+	enabled: boolean;
+	state: "off" | "connecting" | "signedOut" | "offline" | "refused" | "update" | "pending" | "online";
+	summary: string;
+	account?: string;
+	viewers: number;
+	devices: number;
+	sharedChats: number;
+}
+
+export function buildRemoteItem(status: QuickAccessRemoteStatus): QuickAccessItem {
+	const children: QuickAccessItem[] = [
+		new QuickAccessItem("remote.enabled", "Remote Access", {
+			description: status.enabled ? "On" : "Off",
+			tooltip: "Connect this VS Code profile to the relay, so your linked devices can open chats marked Remote. While it is off, nothing is sent.",
+			icon: toggleIcon(status.enabled),
+			command: command("llamacpp.remote.toggle", "Turn Remote On or Off"),
+		}),
+	];
+	if (status.enabled) {
+		children.push(new QuickAccessItem("remote.status", "Status", {
+			description: status.summary, icon: new vscode.ThemeIcon(status.state === "online" ? "pass-filled" : status.state === "refused" || status.state === "update" ? "warning" : "info"),
+			command: command("llamacpp.remote.menu", "Show Remote Actions"),
+		}));
+		children.push(status.account
+			? new QuickAccessItem("remote.account", "Account", { description: status.account, icon: new vscode.ThemeIcon("account"), command: command("llamacpp.remote.signOut", "Sign Out of nodividin"), tooltip: "Click to sign out." })
+			: new QuickAccessItem("remote.signIn", "Sign In to nodividin", { icon: new vscode.ThemeIcon("account"), command: command("llamacpp.remote.signIn", "Sign In to nodividin") }));
+		if (status.state === "pending") {
+			children.push(new QuickAccessItem("remote.linkThis", "Link This Device", { description: "shows a code", icon: new vscode.ThemeIcon("link"), command: command("llamacpp.remote.linkThisDevice", "Link This Device") }));
+		}
+		if (status.state === "online") {
+			children.push(
+				new QuickAccessItem("remote.link", "Link Another Device", { description: "enter its code", icon: new vscode.ThemeIcon("link"), command: command("llamacpp.remote.linkDevice", "Link Another Device") }),
+				new QuickAccessItem("remote.devices", "Devices", { description: `${status.devices} linked`, icon: new vscode.ThemeIcon("device-mobile"), command: command("llamacpp.remote.devices", "Remote Devices") }),
+				new QuickAccessItem("remote.chats", "Shared Chats", { description: String(status.sharedChats), icon: new vscode.ThemeIcon("comment-discussion"), tooltip: "Chats marked Remote in this window. Mark a chat with ⇅ in the chat history." }),
+				new QuickAccessItem("remote.viewers", "Viewers", {
+					description: status.viewers ? `${status.viewers} connected · disconnect all` : "none",
+					icon: new vscode.ThemeIcon("debug-disconnect"),
+					...(status.viewers ? { command: command("llamacpp.remote.disconnectAll", "Disconnect All Viewers") } : {}),
+				}),
+			);
+		}
+	}
+	return new QuickAccessItem("remote", "Remote", {
+		description: status.enabled ? status.summary : "Off",
+		icon: new vscode.ThemeIcon("broadcast"),
+		tooltip: "Open chats marked Remote from your phone, a browser or another VS Code. End-to-end encrypted.",
+		children,
+	});
 }
 
 const AUTO_UPDATE_LABELS: Record<AutoUpdateMode, string> = { notify: "Notify", install: "Install automatically", off: "Off" };
@@ -1383,7 +1436,9 @@ export class LlamaQuickActionsProvider implements vscode.TreeDataProvider<QuickA
 			.filter(snapshot => !["primary", "local", "deepseek", "codex", "claude", "coco"].includes(snapshot.sourceId) && !snapshot.sourceId.startsWith("api-") && snapshot.state !== "offline")
 			.map(buildProviderSnapshotItem);
 		const updateStatus = this.dependencies.getUpdateStatus?.();
-		return [apiProviders, ...apiProfileItems, ...visibleProviders, ...genericProviders, tokenUsage, experiments, agents, modelBehavior, memory, diagnostics,
+		const remoteStatus = this.dependencies.getRemoteStatus?.();
+		return [apiProviders, ...apiProfileItems, ...visibleProviders, ...genericProviders, tokenUsage, experiments, agents, modelBehavior, memory,
+			...(remoteStatus ? [buildRemoteItem(remoteStatus)] : []), diagnostics,
 			...(updateStatus ? [buildUpdateItem(updateStatus)] : [])];
 	}
 }

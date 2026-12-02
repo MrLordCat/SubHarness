@@ -17,9 +17,10 @@ import { chatExportFileName, renderChatMarkdown } from "./chat-export";
 import { runChatSubagent } from "./subagent-runner";
 import { SubagentFiles } from "./subagent-files";
 import { ASK_QUESTIONS_TOOL_NAME, TODO_TOOL_NAME } from "./tools/interaction-tools";
-import { CLOSE_SUBAGENT_TOOL_NAME, SUBAGENT_TOOL_NAME, subagentLimitMessage, WAIT_SUBAGENTS_TOOL_NAME } from "./tools/subagent-tool";
+import { CLOSE_SUBAGENT_TOOL_NAME, REMOTE_SUBAGENT_PREFIX, SUBAGENT_TOOL_NAME, subagentLimitMessage, WAIT_SUBAGENTS_TOOL_NAME } from "./tools/subagent-tool";
 import { LIST_TOOLS_TOOL_NAME, MAX_REQUESTED_TOOLS, REQUEST_TOOLS_TOOL_NAME, shortToolDescription, toolsArriveMidTurn } from "./tools/tool-access-tools";
 import { groupModels, modelProvider, thinkingOptions } from "./shared/model-groups";
+import type { RemoteChatSummary } from "../remote/protocol";
 import {
 	appendChatText,
 	CHAT_MEMORY_CONTENT_MAX_CHARS,
@@ -109,6 +110,8 @@ export interface ChatControllerDeps {
 	alwaysAllow?: AlwaysAllowStore;
 	/** Shows an operating-system notification about a chat; the host decides whether the window needs one. */
 	osNotify?: (title: string, body: string, sessionId: string) => void;
+	/** Runs subagent tasks in other projects' windows (subagent with project); absent while Remote is off. */
+	remoteTasks?: RemoteSubagentRunner;
 	/** Clock of auto-continue after a limit; tests replace it. */
 	now?: () => number;
 	/** Timer of auto-continue after a limit; tests replace it. */
@@ -131,6 +134,8 @@ export interface ChatControllerDeps {
 	subagentBlocked?(modelId: string): UnavailableSubagentModel | undefined;
 	/** Models a new subagent may start with now, for the answer to a blocked one. */
 	subagentModels?(): readonly SubagentModelOption[];
+	/** Remote access: whether it is on, and when that changes; without it chats cannot be shared. */
+	remote?: { enabled(): boolean; onDidChange?: vscode.Event<void> };
 }
 
 export interface ChatAttachmentsDeps {
@@ -504,7 +509,8 @@ function asMemorySaveInput(value: unknown): ChatMemorySaveInput | undefined {
 	};
 }
 
-function parseWebviewMessage(value: unknown): WebviewMessage | undefined {
+/** Checks a message from a webview or a remote viewer; undefined when its shape is wrong. */
+export function parseWebviewMessage(value: unknown): WebviewMessage | undefined {
 	if (!isRecord(value) || typeof value.type !== "string") {
 		return undefined;
 	}
@@ -647,6 +653,9 @@ function parseWebviewMessage(value: unknown): WebviewMessage | undefined {
 		case "renameSession":
 			return typeof value.sessionId === "string" && SESSION_ID.test(value.sessionId) && typeof value.title === "string" && value.title.length <= 500
 				? { type: "renameSession", sessionId: value.sessionId, title: value.title } : undefined;
+		case "setSessionRemote":
+			return typeof value.sessionId === "string" && SESSION_ID.test(value.sessionId) && typeof value.remote === "boolean"
+				? { type: "setSessionRemote", sessionId: value.sessionId, remote: value.remote } : undefined;
 		case "openSession":
 		case "exportSession":
 		case "deleteSession":
@@ -760,9 +769,125 @@ function defaultModelId(models: readonly vscode.LanguageModelChatInformation[]):
 	return groupModels(models)[0]?.models[0]?.id;
 }
 
+/** A viewer outside this window (a phone, a browser, another window): it opens chats marked Remote, one at a time. */
+export interface RemoteChatViewer {
+	post(message: HostMessage): void;
+	/** The open chat went away: it was deleted, or it is no longer shared. */
+	closed?(sessionId: string, reason: "deleted" | "unshared"): void;
+}
+
+/** One remote viewer's connection to this window's chats. */
+export interface RemoteChatConnection extends vscode.Disposable {
+	/** The chat this viewer has open. */
+	readonly sessionId: string | undefined;
+	/** Opens a chat marked Remote and sends its init message; false when there is no such chat. */
+	subscribe(sessionId: string): Promise<boolean>;
+	unsubscribe(): Promise<void>;
+	/** Starts a chat marked Remote and opens it; undefined when the window has no chat to offer. */
+	newChat(): Promise<string | undefined>;
+	/**
+	 * Starts a command on the open chat without waiting for it to finish; false when its shape is wrong or remote
+	 * viewers may not send it.
+	 */
+	handle(message: unknown): Promise<boolean>;
+	/**
+	 * Starts a chat "⇄ description" marked Remote and delegated, opens it for this viewer and sends the task as its
+	 * first message; the chat id, or undefined when Remote is off or the model is unknown.
+	 */
+	startDelegated?(task: RemoteDelegatedTask): Promise<string | undefined>;
+}
+
+export interface RemoteSubagentHooks {
+	callId: string;
+	/** The card's current state, sent on every step. */
+	onUpdate(run: ChatSubagentRun): void;
+	/** The final card, once; the run is then part of the answer. */
+	onFinish(run: ChatSubagentRun): void;
+	/** What the remote chat waits for from its user (an approval or a question), or undefined when it no longer waits. */
+	onWaiting?(waiting: string | undefined): void;
+}
+
+/** Runs a subagent task in another project's window and follows it as a subagent card. */
+export interface RemoteSubagentRunner {
+	run(request: SubagentRequest, hooks: RemoteSubagentHooks, token: vscode.CancellationToken): Promise<string>;
+	/** Stops following an open remote subagent (`remote:…`); its chat stays in the other project. */
+	close(subagentId: string): Promise<string>;
+}
+
+export interface RemoteDelegatedTask {
+	description: string;
+	prompt: string;
+	modelId: string;
+	from: { project: string; machine: string };
+}
+
+/** Something in a chat marked Remote wants the user; RemoteService turns it into a push. */
+export interface RemoteChatNotice {
+	sessionId: string;
+	title: string;
+	category: "turn_end" | "approval" | "question" | "limit";
+	text: string;
+}
+
+/** The first message of a delegated chat: who asks, the task, and the report the sender's agent waits for. */
+export function delegatedTaskText(task: Pick<RemoteDelegatedTask, "prompt" | "from">): string {
+	return [
+		`Task from the agent of project "${task.from.project}" on ${task.from.machine}:`,
+		"",
+		task.prompt,
+		"",
+		"Do it in this project. End with a short report for that agent: what you did, what you found, which files you changed, and what is left open.",
+	].join("\n");
+}
+
+/**
+ * Commands a remote viewer may send, always applied to the chat it has open. Everything else acts on the
+ * desktop (files, editors, attachments from disk) or on global settings (memory, tools, always-allow, sign-in).
+ */
+export const REMOTE_VIEWER_COMMANDS: ReadonlySet<WebviewMessage["type"]> = new Set<WebviewMessage["type"]>([
+	"send", "stop", "approve", "answerQuestions", "selectModel", "selectThinking", "retryTurn", "continueOnModel",
+	"editMessage", "removeQueued", "setAutoContinue", "closeSubagent", "loadToolResult", "loadPartText", "refreshQuota",
+	"renameSession", "keepChanges", "undoChanges",
+]);
+
+/**
+ * What a remote command may carry. Always allow is granted only at the desktop, and attachments are dropped:
+ * an attachment names a file on this machine, which a viewer elsewhere has no business choosing.
+ */
+function remoteSafe(message: WebviewMessage): WebviewMessage {
+	switch (message.type) {
+		case "approve":
+			return { ...message, always: false };
+		case "send":
+		case "editMessage": {
+			const copy = { ...message };
+			delete copy.attachments;
+			return copy;
+		}
+		default:
+			return message;
+	}
+}
+
+interface RemoteClient {
+	viewer: RemoteChatViewer;
+	sessionId?: string;
+}
+
+/** Where a command came from: the window's webviews share the window's open chat, a remote viewer has its own. */
+type ChatSource = { kind: "local"; webview: vscode.Webview } | { kind: "remote"; client: RemoteClient };
+
 export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 	private readonly _deps: ChatControllerDeps;
 	private readonly _attachments = new Map<vscode.Webview, vscode.Disposable>();
+	private readonly _remoteClients = new Set<RemoteClient>();
+	private readonly _remoteChatsChanged = new vscode.EventEmitter<void>();
+	/** Fires when the shared chats or their titles or states may have changed; remote presence follows it. */
+	readonly onDidChangeRemoteChats = this._remoteChatsChanged.event;
+	private readonly _remoteNotices = new vscode.EventEmitter<RemoteChatNotice>();
+	/** A chat marked Remote finished a turn, hit a limit or waits for an approval or an answer. */
+	readonly onRemoteNotice = this._remoteNotices.event;
+	private readonly _remoteSubscription: vscode.Disposable | undefined;
 	private readonly _modelChangeSubscription: vscode.Disposable;
 	private _models: vscode.LanguageModelChatInformation[] = [];
 	private _modelsLoaded = false;
@@ -801,6 +926,7 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 		this._contextSettingsSubscription = deps.contextSettings?.onDidChange?.(() => this._broadcastContextSettings());
 		// Settings edited by hand or in another window reach the Tools list and settle cards that no longer need asking.
 		this._alwaysAllowSubscription = deps.alwaysAllow?.onDidChange?.(() => this._onAlwaysAllowChanged());
+		this._remoteSubscription = deps.remote?.onDidChange?.(() => this._broadcast({ type: "remoteAvailability", enabled: this._remoteEnabled() }));
 		// Continuations that were pending when VS Code closed come back without the chat view being opened.
 		void this._restoreAutoContinue().catch(error => {
 			this._log("chat.auto_continue.restore_failed", { message: errorMessage(error) });
@@ -817,7 +943,7 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 			if (!parsed) {
 				return;
 			}
-			void this._handle(webview, parsed).catch(error => {
+			void this._handle({ kind: "local", webview }, parsed).catch(error => {
 				this._log("chat.webview_handler_failed", { type: parsed.type, message: errorMessage(error) });
 			});
 		});
@@ -866,11 +992,241 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 		return this._switchSession(() => this._deleteSession(sessionId));
 	}
 
+	/**
+	 * Connects a remote viewer. It sees only chats marked Remote, sends only REMOTE_VIEWER_COMMANDS, and opening a
+	 * chat there never changes the chat shown in this window.
+	 */
+	connectRemote(viewer: RemoteChatViewer): RemoteChatConnection {
+		const client: RemoteClient = { viewer };
+		let disposed = false;
+		this._remoteClients.add(client);
+		const open = (sessionId: string | undefined): Promise<boolean> => this._switchSession(async () => {
+			if (disposed || this._disposed) {
+				return false;
+			}
+			const previous = client.sessionId;
+			client.sessionId = undefined;
+			if (sessionId !== undefined) {
+				await this._ensureModels();
+				const meta = await this._deps.store.get(sessionId);
+				if (meta?.remote) {
+					const runtime = await this._runtime(meta);
+					if (runtime.running) {
+						this._flushDelta(runtime.running);
+					}
+					client.sessionId = runtime.meta.id;
+					this._postRemote(client, this._initMessage(runtime, true));
+				}
+			}
+			if (previous && previous !== client.sessionId) {
+				await this._release(previous);
+			}
+			this._log("remote.chat.open", { opened: client.sessionId !== undefined, requested: sessionId !== undefined });
+			return client.sessionId !== undefined;
+		});
+		return {
+			get sessionId() {
+				return client.sessionId;
+			},
+			subscribe: sessionId => open(sessionId),
+			unsubscribe: async () => {
+				await open(undefined);
+			},
+			newChat: async () => {
+				if (disposed || this._disposed || !this._remoteEnabled()) {
+					return undefined;
+				}
+				await this._ensureModels();
+				const created = await this._deps.store.create(this._selectedModelId);
+				const shared = await this._deps.store.updateMeta(created.id, { remote: true });
+				this._remoteChatsChanged.fire();
+				return shared && await open(shared.id) ? shared.id : undefined;
+			},
+			startDelegated: async task => {
+				if (disposed || this._disposed || !this._remoteEnabled()) {
+					return undefined;
+				}
+				await this._ensureModels();
+				if (!this._models.some(model => model.id === task.modelId)) {
+					this._log("remote.task.unknown_model", {});
+					return undefined;
+				}
+				const created = await this._deps.store.create(task.modelId);
+				const shared = await this._deps.store.updateMeta(created.id, {
+					remote: true, modelId: task.modelId, title: `⇄ ${oneLine(task.description, 80)}`, customTitle: true, delegatedFrom: task.from,
+				});
+				this._remoteChatsChanged.fire();
+				if (!shared || !await open(shared.id)) {
+					return undefined;
+				}
+				this._log("remote.task.started", { promptChars: task.prompt.length });
+				return await this._handleRemote(client, { type: "send", text: delegatedTaskText(task) }) ? shared.id : undefined;
+			},
+			handle: message => {
+				const parsed = parseWebviewMessage(message);
+				if (!parsed) {
+					this._log("remote.chat.refused", { type: "malformed" });
+					return Promise.resolve(false);
+				}
+				return this._handleRemote(client, parsed);
+			},
+			dispose: () => {
+				if (disposed) {
+					return;
+				}
+				disposed = true;
+				this._remoteClients.delete(client);
+				const previous = client.sessionId;
+				client.sessionId = undefined;
+				if (previous && !this._disposed) {
+					void this._switchSession(() => this._release(previous)).catch(error => {
+						this._log("remote.chat.release_failed", { message: errorMessage(error) });
+					});
+				}
+			},
+		};
+	}
+
+	/** Chats marked Remote with their current state, newest first, for the presence descriptor. */
+	async remoteChats(): Promise<RemoteChatSummary[]> {
+		const listed = await this._deps.store.list();
+		return listed.filter(meta => meta.remote).map(meta => {
+			const runtime = this._runtimes.get(meta.id);
+			const state: RemoteChatSummary["state"] = !runtime ? "idle"
+				: runtime.approvals.size > 0 ? "approval"
+					: runtime.questions.size > 0 ? "question"
+						: runtime.running || runtime.preparing ? "running" : "idle";
+			return { id: meta.id, title: runtime?.meta.title ?? meta.title, state, updatedAt: runtime?.meta.updatedAt ?? meta.updatedAt };
+		});
+	}
+
+	/**
+	 * The init message of a chat marked Remote as a remote viewer would get it, for the offline snapshot; undefined
+	 * when the chat is not shared. A chat no view has open is loaded only for this and let go again unchanged.
+	 */
+	remoteSnapshot(sessionId: string): Promise<HostMessage | undefined> {
+		return this._switchSession(async () => {
+			if (this._disposed) {
+				return undefined;
+			}
+			const meta = await this._deps.store.get(sessionId);
+			if (!meta?.remote) {
+				return undefined;
+			}
+			await this._ensureModels();
+			const loaded = this._runtimes.get(sessionId);
+			const runtime = loaded ?? await this._runtime(meta);
+			const message = this._initMessage(runtime, true);
+			if (!loaded && sessionId !== this._activeId && !this._watchedRemotely(sessionId) && !runtime.running && !runtime.preparing) {
+				this._runtimes.delete(sessionId);
+			}
+			return message;
+		});
+	}
+
 	/** Switches run one at a time so quick clicks in the history cannot interleave. */
-	private _switchSession(task: () => Promise<void>): Promise<void> {
+	private _switchSession<T>(task: () => Promise<T>): Promise<T> {
 		const result = this._sessionSwitch.then(task, task);
-		this._sessionSwitch = result.catch(() => undefined);
+		this._sessionSwitch = result.then(() => undefined, () => undefined);
 		return result;
+	}
+
+	private async _handleRemote(client: RemoteClient, message: WebviewMessage): Promise<boolean> {
+		// Every allowed command acts on the open chat, so a viewer without one has nothing to command.
+		const refused = !this._remoteClients.has(client) || this._disposed || !REMOTE_VIEWER_COMMANDS.has(message.type)
+			|| client.sessionId === undefined || ("sessionId" in message && message.sessionId !== client.sessionId);
+		if (refused) {
+			this._log("remote.chat.refused", { type: message.type });
+			return false;
+		}
+		this._log("remote.chat.command", { type: message.type });
+		// Runs like a command from the window's webview: a turn takes as long as it takes, and the viewer's next
+		// command (an approval, Stop) must not wait behind it.
+		void this._handle({ kind: "remote", client }, remoteSafe(message)).catch(error => {
+			this._log("remote.chat.handler_failed", { type: message.type, message: errorMessage(error) });
+		});
+		return true;
+	}
+
+	private _watchedRemotely(sessionId: string): boolean {
+		for (const client of this._remoteClients) {
+			if (client.sessionId === sessionId) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/** Lets go of a chat no view shows any more, as the window does when it leaves a chat. */
+	private async _release(sessionId: string): Promise<void> {
+		const runtime = this._runtimes.get(sessionId);
+		if (runtime) {
+			await this._leave(runtime);
+		}
+	}
+
+	/** Remote viewers of a chat that was deleted or is no longer shared lose it. */
+	private _closeRemoteViewers(sessionId: string, reason: "deleted" | "unshared"): void {
+		for (const client of this._remoteClients) {
+			if (client.sessionId !== sessionId) {
+				continue;
+			}
+			client.sessionId = undefined;
+			try {
+				client.viewer.closed?.(sessionId, reason);
+			} catch (error) {
+				this._log("remote.chat.close_failed", { message: errorMessage(error) });
+			}
+		}
+	}
+
+	private async _setSessionRemote(sessionId: string, remote: boolean): Promise<void> {
+		if (remote && !this._remoteEnabled()) {
+			return;
+		}
+		const meta = await this._deps.store.updateMeta(sessionId, { remote });
+		if (!meta) {
+			return;
+		}
+		const runtime = this._runtimes.get(sessionId);
+		if (runtime) {
+			runtime.meta = meta;
+			this._emit(runtime, { type: "session", session: meta });
+		}
+		this._log("remote.chat.shared", { shared: remote });
+		if (!remote) {
+			this._closeRemoteViewers(sessionId, "unshared");
+			if (runtime && sessionId !== this._activeId) {
+				await this._leave(runtime);
+			}
+		}
+		this._broadcast(await this._sessionsMessage());
+		this._remoteChatsChanged.fire();
+	}
+
+	private _remoteEnabled(): boolean {
+		try {
+			return this._deps.remote?.enabled() ?? false;
+		} catch {
+			return false;
+		}
+	}
+
+	private _postRemote(client: RemoteClient, message: HostMessage): void {
+		try {
+			client.viewer.post(message);
+		} catch (error) {
+			this._log("remote.chat.post_failed", { message: errorMessage(error) });
+		}
+	}
+
+	/** Answers the view a command came from. */
+	private _reply(source: ChatSource, message: HostMessage): void {
+		if (source.kind === "local") {
+			this._post(source.webview, message);
+		} else {
+			this._postRemote(source.client, message);
+		}
 	}
 
 	private async _openSession(sessionId: string): Promise<void> {
@@ -918,6 +1274,9 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 			this._emit(runtime, { type: "session", session: meta });
 		}
 		this._broadcast(await this._sessionsMessage());
+		if (meta.remote) {
+			this._remoteChatsChanged.fire();
+		}
 	}
 
 	private async _exportSession(sessionId: string): Promise<void> {
@@ -963,6 +1322,10 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 		await this._deps.store.delete(sessionId);
 		this._clearAutoTimer(sessionId);
 		this._closeTerminals(`chat:${sessionId}`);
+		this._closeRemoteViewers(sessionId, "deleted");
+		if (meta.remote) {
+			this._remoteChatsChanged.fire();
+		}
 		for (const subagentId of runtime?.subagents.keys() ?? []) {
 			this._closeTerminals(this._subagentOwner(sessionId, subagentId));
 		}
@@ -1025,7 +1388,7 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 	/** Returns unsent content to the shown composer or merges it into the stored draft. */
 	private async _returnToDraft(runtime: SessionRuntime, text: string, attachments: readonly ChatAttachment[]): Promise<void> {
 		const id = runtime.meta.id;
-		if (id === this._activeId) {
+		if (id === this._activeId || this._watchedRemotely(id)) {
 			this._emit(runtime, { type: "restoreDraft", text, attachments: [...attachments] });
 			return;
 		}
@@ -1076,6 +1439,10 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 	/** A chat that still works stays in memory; an idle untouched one would only clutter the history. */
 	private async _leave(runtime: SessionRuntime): Promise<void> {
 		if (runtime.running || runtime.busy || runtime.approvals.size > 0 || runtime.questions.size > 0 || runtime.queued.length > 0) {
+			return;
+		}
+		// Another view still shows it: the window, or a remote viewer.
+		if (runtime.meta.id === this._activeId || this._watchedRemotely(runtime.meta.id)) {
 			return;
 		}
 		const sessionId = runtime.meta.id;
@@ -1129,6 +1496,10 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 			runtime.queued = [];
 		}
 		this._modelChangeSubscription.dispose();
+		this._remoteSubscription?.dispose();
+		this._remoteClients.clear();
+		this._remoteChatsChanged.dispose();
+		this._remoteNotices.dispose();
 		this._quotaSubscription?.dispose();
 		this._accountSubscription?.dispose();
 		this._contextSettingsSubscription?.dispose();
@@ -1148,21 +1519,30 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 		this._attachments.clear();
 	}
 
-	private async _handle(webview: vscode.Webview, message: WebviewMessage): Promise<void> {
+	private async _handle(source: ChatSource, message: WebviewMessage): Promise<void> {
+		/** The chat a command acts on: the window's open chat, or the remote viewer's. */
+		const target = async (): Promise<SessionRuntime | undefined> => {
+			if (source.kind === "remote") {
+				return source.client.sessionId === undefined ? undefined : this._runtimes.get(source.client.sessionId);
+			}
+			await this._ensureSession();
+			return this._active();
+		};
+		const webview = source.kind === "local" ? source.webview : undefined;
 		switch (message.type) {
 			case "ready":
 				await this._ensureModels();
 				await this._ensureSession();
-				this._post(webview, this._initMessage());
+				this._reply(source, this._initMessage());
 				return;
 			case "send":
-				await this._send(message.text, message.attachments);
+				await this._send(await target(), message.text, message.attachments);
 				return;
 			case "saveDraft":
 				await this._saveDraft(webview, message.sessionId, message.text, message.attachments);
 				return;
 			case "removeQueued": {
-				const runtime = this._active();
+				const runtime = await target();
 				const queued = runtime?.queued.filter(entry => entry.id !== message.id);
 				if (runtime && queued && queued.length !== runtime.queued.length) {
 					runtime.queued = queued;
@@ -1173,21 +1553,21 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 			case "pickAttachments": {
 				const picked = await this._deps.attachments?.pick() ?? [];
 				if (picked.length) {
-					this._post(webview, { type: "attachmentsAdded", attachments: picked, ...(message.target ? { target: message.target } : {}) });
+					this._reply(source, { type: "attachmentsAdded", attachments: picked, ...(message.target ? { target: message.target } : {}) });
 				}
 				return;
 			}
 			case "addAttachments": {
 				const added = await this._deps.attachments?.fromUris(message.uris) ?? [];
 				if (added.length) {
-					this._post(webview, { type: "attachmentsAdded", attachments: added, ...(message.target ? { target: message.target } : {}) });
+					this._reply(source, { type: "attachmentsAdded", attachments: added, ...(message.target ? { target: message.target } : {}) });
 				}
 				return;
 			}
 			case "pasteFiles": {
 				const added = await this._deps.attachments?.savePasted?.(message.files) ?? [];
 				if (added.length) {
-					this._post(webview, { type: "attachmentsAdded", attachments: added, ...(message.target ? { target: message.target } : {}) });
+					this._reply(source, { type: "attachmentsAdded", attachments: added, ...(message.target ? { target: message.target } : {}) });
 				}
 				return;
 			}
@@ -1216,13 +1596,13 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 				}
 				return;
 			case "editMessage":
-				await this._edit(message.messageId, message.text, message.undoChanges === true, message.attachments);
+				await this._edit(await target(), message.messageId, message.text, message.undoChanges === true, message.attachments);
 				return;
 			case "retryTurn":
-				await this._retryTurn(message.messageId);
+				await this._retryTurn(await target(), message.messageId);
 				return;
 			case "continueOnModel":
-				await this._continueOnModel(message.messageId, message.modelId);
+				await this._continueOnModel(await target(), message.messageId, message.modelId, source.kind === "local");
 				return;
 			case "setAutoContinue":
 				await this._setAutoContinueEnabled(message.sessionId, message.messageId, message.enabled);
@@ -1238,7 +1618,7 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 			}
 			case "keepChanges":
 			case "undoChanges":
-				await this._resolveChanges(message.type === "keepChanges" ? "keep" : "undo", message.ids);
+				await this._resolveChanges(await target(), message.type === "keepChanges" ? "keep" : "undo", message.ids);
 				return;
 			case "openChange": {
 				await this._ensureSession();
@@ -1249,10 +1629,10 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 				return;
 			}
 			case "stop":
-				this._stop();
+				this._stop(await target());
 				return;
 			case "selectModel":
-				await this._selectModel(message.modelId);
+				await this._selectModel(await target(), message.modelId, source.kind === "local");
 				return;
 			case "setFavoriteModel":
 				await this._setFavoriteModel(message.modelId, message.favorite);
@@ -1273,7 +1653,7 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 				this._broadcastContextSettings();
 				return;
 			case "listMemory":
-				this._post(webview, this._memoryMessage());
+				this._reply(source, this._memoryMessage());
 				return;
 			case "saveMemory":
 				await this._saveMemory(message.entry);
@@ -1286,7 +1666,8 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 				this._broadcast({ type: "tools", tools: this._toolGroups() });
 				return;
 			case "approve":
-				for (const runtime of this._runtimes.values()) {
+				// A remote viewer answers only the cards of the chat it has open.
+				for (const runtime of source.kind === "remote" ? [await target()].filter(item => item !== undefined) : this._runtimes.values()) {
 					const approval = runtime.approvals.get(message.id);
 					if (approval) {
 						const kinds = approval.request.kinds ?? [];
@@ -1321,7 +1702,7 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 				}
 				return;
 			case "answerQuestions":
-				for (const runtime of this._runtimes.values()) {
+				for (const runtime of source.kind === "remote" ? [await target()].filter(item => item !== undefined) : this._runtimes.values()) {
 					const question = runtime.questions.get(message.id);
 					if (question) {
 						question.settle(sanitizeAnswers(question.request.questions, message.answers));
@@ -1340,13 +1721,16 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 				return;
 			case "listSessions":
 				await this._ensureSession();
-				this._post(webview, await this._sessionsMessage());
+				this._reply(source, await this._sessionsMessage());
 				return;
 			case "openSession":
 				await this.openSession(message.sessionId);
 				return;
 			case "renameSession":
 				await this._renameSession(message.sessionId, message.title);
+				break;
+			case "setSessionRemote":
+				await this._setSessionRemote(message.sessionId, message.remote);
 				break;
 			case "exportSession":
 				await this._exportSession(message.sessionId);
@@ -1355,25 +1739,20 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 				await this.deleteSession(message.sessionId);
 				return;
 			case "loadPartText":
-				this._sendFullPartText(webview, message.messageId, message.index);
+				this._sendFullPartText(source, await target(), message.messageId, message.index);
 				return;
 			case "loadToolResult":
-				this._sendFullToolResult(webview, message.messageId, message.callId);
+				this._sendFullToolResult(source, await target(), message.messageId, message.callId);
 				return;
 		}
 	}
 
-	private async _send(text: string, attachments?: ChatAttachment[]): Promise<void> {
-		if (!text.trim()) {
-			return;
-		}
-		await this._ensureSession();
-		const runtime = this._active();
-		if (!runtime) {
+	private async _send(runtime: SessionRuntime | undefined, text: string, attachments?: ChatAttachment[]): Promise<void> {
+		if (!text.trim() || !runtime) {
 			return;
 		}
 		// Without a model nothing is sent, so the composer gets the text back instead of losing it.
-		if (!await this._hasModel()) {
+		if (!await this._hasModel(runtime)) {
 			this._emit(runtime, { type: "restoreDraft", text, attachments: attachments ?? [] });
 			await this._appendErrorNotice(runtime);
 			return;
@@ -1418,7 +1797,7 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 		const before = runtime.messages.length;
 		void (async () => {
 			try {
-				if (!await this._hasModel()) {
+				if (!await this._hasModel(runtime)) {
 					await this._returnToDraft(runtime, text, attachments);
 					await this._appendErrorNotice(runtime);
 					return;
@@ -1434,14 +1813,9 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 		})().catch(error => this._log("chat.queue.deliver_failed", { message: errorMessage(error) }));
 	}
 
-	private async _resolveChanges(action: "keep" | "undo", ids: readonly string[] | undefined): Promise<void> {
+	private async _resolveChanges(runtime: SessionRuntime | undefined, action: "keep" | "undo", ids: readonly string[] | undefined): Promise<void> {
 		const tracker = this._deps.changes;
-		if (!tracker) {
-			return;
-		}
-		await this._ensureSession();
-		const runtime = this._active();
-		if (!runtime || runtime.busy) {
+		if (!tracker || !runtime || runtime.busy) {
 			return;
 		}
 		runtime.busy = true;
@@ -1480,16 +1854,11 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 	}
 
 	/** Drops the edited user message and everything after it, then sends the new text as a fresh turn. */
-	private async _edit(messageId: string, text: string, undoChanges: boolean, attachments?: ChatAttachment[]): Promise<void> {
-		if (!text.trim()) {
+	private async _edit(runtime: SessionRuntime | undefined, messageId: string, text: string, undoChanges: boolean, attachments?: ChatAttachment[]): Promise<void> {
+		if (!text.trim() || !runtime || runtime.busy) {
 			return;
 		}
-		await this._ensureSession();
-		const runtime = this._active();
-		if (!runtime || runtime.busy) {
-			return;
-		}
-		if (!await this._hasModel()) {
+		if (!await this._hasModel(runtime)) {
 			await this._appendErrorNotice(runtime);
 			return;
 		}
@@ -1542,13 +1911,11 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 	 * Continues a failed or interrupted answer: its text, tool results and file changes stay, and a continuation
 	 * message asks the model to finish the task. Coco continues its saved native session with that new message.
 	 */
-	private async _retryTurn(messageId: string): Promise<void> {
-		await this._ensureSession();
-		const runtime = this._active();
+	private async _retryTurn(runtime: SessionRuntime | undefined, messageId: string): Promise<void> {
 		if (!runtime || runtime.busy || runtime.running) {
 			return;
 		}
-		if (!await this._hasModel()) {
+		if (!await this._hasModel(runtime)) {
 			await this._appendErrorNotice(runtime);
 			return;
 		}
@@ -1559,9 +1926,7 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 	 * The limit card's "Continue on Claude 2": the chat takes the same model of the other subscription
 	 * for this and later turns and continues the stopped answer there, like Retry.
 	 */
-	private async _continueOnModel(messageId: string, modelId: string): Promise<void> {
-		await this._ensureSession();
-		const runtime = this._active();
+	private async _continueOnModel(runtime: SessionRuntime | undefined, messageId: string, modelId: string, local: boolean): Promise<void> {
 		if (!runtime || runtime.busy || runtime.running || runtime.messages.at(-1)?.id !== messageId) {
 			return;
 		}
@@ -1570,7 +1935,7 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 			this._log("chat.limit.continue_on_skipped", { reason: "no-model" });
 			return;
 		}
-		await this._selectModel(modelId);
+		await this._selectModel(runtime, modelId, local);
 		this._log("chat.limit.continue_on", { model: modelId });
 		await this._continueAnswer(runtime, messageId, modelId);
 	}
@@ -1592,9 +1957,9 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 		}
 	}
 
-	private async _hasModel(): Promise<boolean> {
+	private async _hasModel(runtime: SessionRuntime | undefined): Promise<boolean> {
 		await this._ensureModels();
-		return this._selectedModelId !== undefined && this._models.some(model => model.id === this._selectedModelId);
+		return this._modelFor(runtime) !== undefined;
 	}
 
 	/** Shows an error as an answer of its own, outside any turn the model ran. */
@@ -1619,7 +1984,8 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 	): Promise<void> {
 		await this._ensureModels();
 		const messages = runtime.messages;
-		const modelId = modelOverride ?? this._selectedModelId;
+		// The chat's own model: a chat in the background or open on a remote viewer keeps the one chosen for it.
+		const modelId = modelOverride ?? this._modelFor(runtime);
 		const model = modelId === undefined ? undefined : this._models.find(candidate => candidate.id === modelId);
 		if (!model) {
 			await this._appendErrorNotice(runtime);
@@ -1835,6 +2201,19 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 					} : undefined),
 					...(nested ? {} : {
 						runSubagent: (request: SubagentRequest, subagentToken: vscode.CancellationToken) => {
+							if (request.project || request.subagentId?.startsWith(REMOTE_SUBAGENT_PREFIX)) {
+								const remoteCallId = callId ?? randomUUID();
+								if (!request.background) {
+									return this._runRemoteSubagent(running, remoteCallId, request, subagentToken);
+								}
+								const owner = `remote-task:${remoteCallId}`;
+								return Promise.resolve(background.start(() => ({
+									...(request.subagentId ? { id: request.subagentId } : {}),
+									description: request.description || request.subagentId || "remote task",
+									owner,
+									run: () => this._runRemoteSubagent(running, remoteCallId, request, running.cts.token, waiting => background.setWaiting(owner, waiting)),
+								}), running.cts.token));
+							}
 							if (!request.background) {
 								return this._runSubagent(running, callId ?? randomUUID(), request, subagentTools, subagentToken);
 							}
@@ -1992,7 +2371,8 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 			void this._persistEnd(running);
 			// A queued message starts the next turn at once, so only the last turn of a run notifies.
 			if (!stopped && runtime.queued.length === 0) {
-				this._osNotify(runtime, turnEndNotification(running.message.parts));
+				const last = running.message.parts.at(-1);
+				this._osNotify(runtime, turnEndNotification(running.message.parts), last?.kind === "notice" && last.limit ? "limit" : "turn_end");
 			}
 			void this._updateAutoContinue(runtime, running.message).catch(error => {
 				this._log("chat.auto_continue.failed", { message: errorMessage(error) });
@@ -2177,8 +2557,35 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 		return `subagent:${sessionId}/${subagentId}`;
 	}
 
+	/** A subagent task in another project's window; its card shows that chat's tool calls and text. */
+	private async _runRemoteSubagent(running: RunningTurn, callId: string, request: SubagentRequest, token: vscode.CancellationToken, onWaiting?: (waiting: string | undefined) => void): Promise<string> {
+		const runtime = running.runtime;
+		if (runtime.meta.delegatedFrom) {
+			throw new Error(`This chat runs a task from project "${runtime.meta.delegatedFrom.project}", so it cannot hand tasks to other projects. Do the work here, or report back what is needed.`);
+		}
+		const tasks = this._deps.remoteTasks;
+		if (!tasks || !this._remoteEnabled()) {
+			throw new Error("Remote is off in this window, so tasks cannot go to other projects. The user can turn it on with \"SubHarness: Turn Remote On or Off\". No subagent was started.");
+		}
+		return tasks.run(request, {
+			callId,
+			onUpdate: run => this._emit(runtime, { type: "subagent", messageId: running.message.id, run }),
+			onFinish: run => {
+				this._log("chat.subagent.finished", { model: "remote", status: run.status, steps: run.steps.length, durationMs: run.durationMs, open: run.subagentId !== undefined });
+				this._addPart(running, { kind: "subagent", ...run });
+			},
+			...(onWaiting ? { onWaiting } : {}),
+		}, token);
+	}
+
 	/** Closes an open subagent of a chat: its context and idle terminals go. Throws when it cannot be closed. */
 	private async _closeSubagent(runtime: SessionRuntime, subagentId: string): Promise<string> {
+		if (subagentId.startsWith(REMOTE_SUBAGENT_PREFIX)) {
+			if (!this._deps.remoteTasks) {
+				return `Stopped following ${subagentId}; its chat stays in the other project.`;
+			}
+			return this._deps.remoteTasks.close(subagentId);
+		}
 		const entry = runtime.subagents.get(subagentId);
 		if (!entry) {
 			throw new Error(`No open subagent "${subagentId}".`);
@@ -2806,8 +3213,7 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 		this._emit(runtime, { type: "messageAdded", message: viewMessage(message) });
 	}
 
-	private _stop(): void {
-		const runtime = this._active();
+	private _stop(runtime: SessionRuntime | undefined): void {
 		if (!runtime) {
 			return;
 		}
@@ -2835,11 +3241,14 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 		}
 	}
 
-	private _osNotify(runtime: SessionRuntime, body: string): void {
+	private _osNotify(runtime: SessionRuntime, body: string, category: RemoteChatNotice["category"]): void {
 		try {
 			this._deps.osNotify?.(runtime.meta.title, body, runtime.meta.id);
 		} catch (error) {
 			this._log("chat.os_notification.failed", { message: errorMessage(error) });
+		}
+		if (runtime.meta.remote) {
+			this._remoteNotices.fire({ sessionId: runtime.meta.id, title: runtime.meta.title, category, text: body });
 		}
 	}
 
@@ -2894,7 +3303,7 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 			this._log("chat.tool.approval_requested", { tool: toolName, title: confirmation.title, ...(from ? { origin: from.label } : {}) });
 			from?.onWaiting(`approval of ${toolName} (${confirmation.title})`);
 			this._emit(runtime, { type: "approval", request });
-			this._osNotify(runtime, `Waiting for your approval: ${confirmation.title}`);
+			this._osNotify(runtime, `Waiting for your approval: ${confirmation.title}`, "approval");
 			this._broadcastActivity();
 			if (runtime.meta.id !== this._activeId) {
 				const notice = this._deps.notify?.(`"${runtime.meta.title}" is waiting for your approval.`, "Open Chat");
@@ -2947,7 +3356,7 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 			subscriptions.push(token.onCancellationRequested(() => settle(undefined)));
 			this._emit(runtime, { type: "questions", request });
 			const question = questions[0]?.question.slice(0, 120);
-			this._osNotify(runtime, "The agent has a question for you." + (question ? `\n${question}` : ""));
+			this._osNotify(runtime, "The agent has a question for you." + (question ? `\n${question}` : ""), "question");
 			this._broadcastActivity();
 			if (runtime.meta.id !== this._activeId) {
 				const notice = this._deps.notify?.(`"${runtime.meta.title}" has a question for you.`, "Open Chat");
@@ -3036,14 +3445,10 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 		return { enabled, declined: candidates.filter(name => !chosen.includes(name)), alreadyEnabled, unknown, dismissed: false, availableFrom };
 	}
 
-	private async _selectModel(modelId: string): Promise<void> {
+	/** The chat's model; a remote viewer's choice is remembered as the last model only when the window shows that chat. */
+	private async _selectModel(runtime: SessionRuntime | undefined, modelId: string, local: boolean): Promise<void> {
 		await this._ensureModels();
-		if (!this._models.some(model => model.id === modelId)) {
-			return;
-		}
-		await this._ensureSession();
-		const runtime = this._active();
-		if (!runtime) {
+		if (!runtime || !this._models.some(model => model.id === modelId)) {
 			return;
 		}
 		try {
@@ -3054,7 +3459,9 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 		} catch (error) {
 			this._log("chat.persist.model_failed", { message: errorMessage(error) });
 		}
-		await this._deps.state.update(LAST_MODEL_KEY, modelId);
+		if (local || runtime.meta.id === this._activeId) {
+			await this._deps.state.update(LAST_MODEL_KEY, modelId);
+		}
 		this._refreshSelection();
 		this._broadcastModels();
 		void this._refreshQuota();
@@ -3125,6 +3532,11 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 		}
 		this._lastQuota = serialized;
 		this._broadcast({ type: "quota", quota });
+		for (const client of this._remoteClients) {
+			if (client.sessionId !== undefined) {
+				this._postRemote(client, { type: "quota", quota });
+			}
+		}
 	}
 
 	/** Opening the quota popup asks the providers again, at most every QUOTA_REFRESH_INTERVAL_MS. */
@@ -3213,18 +3625,18 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 		};
 	}
 
-	private _sendFullToolResult(webview: vscode.Webview, messageId: string, callId: string): void {
-		const message = this._active()?.messages.find(candidate => candidate.id === messageId);
+	private _sendFullToolResult(source: ChatSource, runtime: SessionRuntime | undefined, messageId: string, callId: string): void {
+		const message = runtime?.messages.find(candidate => candidate.id === messageId);
 		const part = message?.parts.find(candidate => candidate.kind === "toolResult" && candidate.callId === callId);
 		if (part?.kind === "toolResult") {
-			this._post(webview, { type: "toolResultFull", messageId, callId, text: part.text });
+			this._reply(source, { type: "toolResultFull", messageId, callId, text: part.text });
 		}
 	}
 
-	private _sendFullPartText(webview: vscode.Webview, messageId: string, index: number): void {
-		const part = this._active()?.messages.find(candidate => candidate.id === messageId)?.parts[index];
+	private _sendFullPartText(source: ChatSource, runtime: SessionRuntime | undefined, messageId: string, index: number): void {
+		const part = runtime?.messages.find(candidate => candidate.id === messageId)?.parts[index];
 		if (part?.kind === "thinking") {
-			this._post(webview, { type: "partTextFull", messageId, index, text: part.text });
+			this._reply(source, { type: "partTextFull", messageId, index, text: part.text });
 		}
 	}
 
@@ -3262,11 +3674,15 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 	}
 
 	private _refreshSelection(): void {
+		this._selectedModelId = this._modelFor(this._active());
+	}
+
+	/** A chat's model: the one chosen for it, else the last one chosen, else the first available. */
+	private _modelFor(runtime: SessionRuntime | undefined): string | undefined {
 		const available = new Set(this._models.map(model => model.id));
 		const remembered = this._deps.state.get<string>(LAST_MODEL_KEY);
-		const candidates = [this._active()?.meta.modelId, remembered];
-		const selected = candidates.find((id): id is string => typeof id === "string" && available.has(id)) ?? defaultModelId(this._models);
-		this._selectedModelId = selected;
+		const candidates = [runtime?.meta.modelId, remembered];
+		return candidates.find((id): id is string => typeof id === "string" && available.has(id)) ?? defaultModelId(this._models);
 	}
 
 	private async _ensureSession(): Promise<void> {
@@ -3355,34 +3771,36 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 		this._refreshSelection();
 	}
 
-	private _initMessage(): HostMessage {
-		const runtime = this._active();
+	/** The init message of a chat: the window's open one, or a remote viewer's, which gets no desktop-only state. */
+	private _initMessage(runtime = this._active(), remote = false): HostMessage {
 		if (!runtime) {
 			throw new Error("The chat session is not loaded.");
 		}
-		const draft = this._draft(runtime.meta.id);
-		const contextSettings = this._contextSettings();
+		const draft = remote ? undefined : this._draft(runtime.meta.id);
+		const contextSettings = remote ? undefined : this._contextSettings();
+		const selected = remote ? this._modelFor(runtime) : this._selectedModelId;
 		return {
 			type: "init",
 			session: { ...runtime.meta },
 			messages: runtime.messages.map(message => viewMessage(message, runtime.running?.message === message)),
 			models: groupModels(this._models),
-			selectedModelId: this._selectedModelId,
-			run: this._runState(),
+			selectedModelId: selected,
+			run: this._runState(runtime),
 			tools: this._toolGroups(),
 			approvals: [...runtime.approvals.values()].map(approval => approval.request),
 			questions: [...runtime.questions.values()].map(question => question.request),
 			changes: runtime.changes,
-			selectedThinking: this._thinkingFor(this._selectedModelId),
+			selectedThinking: this._thinkingFor(selected),
 			quota: this._quota(),
-			activity: this._activity(),
+			activity: this._activity(remote ? runtime.meta.id : this._activeId, remote),
 			queued: [...runtime.queued],
 			...(draft ? { draft } : {}),
-			signIn: this._signInOffers(),
+			signIn: remote ? [] : this._signInOffers(),
 			...(contextSettings ? { contextSettings } : {}),
 			favoriteModels: this._favoriteModels(),
 			subagents: this._subagentViews(runtime),
-			alwaysAllowed: this._alwaysAllowedKinds(),
+			alwaysAllowed: remote ? [] : this._alwaysAllowedKinds(),
+			remoteEnabled: this._remoteEnabled(),
 		};
 	}
 
@@ -3449,6 +3867,18 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 			signIn: this._signInOffers(),
 			favoriteModels: this._favoriteModels(),
 		});
+		// Each remote viewer sees the model of the chat it has open.
+		for (const client of this._remoteClients) {
+			const runtime = client.sessionId === undefined ? undefined : this._runtimes.get(client.sessionId);
+			if (!runtime) {
+				continue;
+			}
+			const selected = this._modelFor(runtime);
+			this._postRemote(client, {
+				type: "models", models: groupModels(this._models), selectedModelId: selected, selectedThinking: this._thinkingFor(selected),
+				signIn: [], favoriteModels: this._favoriteModels(),
+			});
+		}
 	}
 
 	private _runState(runtime = this._active()): ChatRunState {
@@ -3463,17 +3893,23 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 		return this._activeId === undefined ? undefined : this._runtimes.get(this._activeId);
 	}
 
-	/** Session updates reach the webviews only while the update's chat is the shown one. */
+	/** Session updates reach the window's webviews while the chat is shown there, and the remote viewers that have it open. */
 	private _emit(runtime: SessionRuntime, message: HostMessage): void {
 		if (runtime.meta.id === this._activeId) {
 			this._broadcast(message);
 		}
+		for (const client of this._remoteClients) {
+			if (client.sessionId === runtime.meta.id) {
+				this._postRemote(client, message);
+			}
+		}
 	}
 
-	private _activity(): ChatSessionActivity[] {
+	/** Chats other than the shown one that need attention; a remote viewer hears only of shared chats. */
+	private _activity(shownId = this._activeId, sharedOnly = false): ChatSessionActivity[] {
 		const activity: ChatSessionActivity[] = [];
 		for (const runtime of this._runtimes.values()) {
-			if (runtime.meta.id === this._activeId) {
+			if (runtime.meta.id === shownId || (sharedOnly && !runtime.meta.remote)) {
 				continue;
 			}
 			const state: ChatSessionActivityState | undefined = runtime.approvals.size > 0 || runtime.questions.size > 0 ? "approval" : runtime.running || runtime.preparing ? "running" : runtime.finished ? "finished" : undefined;
@@ -3485,6 +3921,8 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 	}
 
 	private _broadcastActivity(): void {
+		// Run, approval and question changes all pass here; remote presence throttles what it sends.
+		this._remoteChatsChanged.fire();
 		const activity = this._activity();
 		const serialized = JSON.stringify(activity);
 		if (serialized === this._lastActivity) {

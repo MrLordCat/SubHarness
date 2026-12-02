@@ -1,0 +1,575 @@
+/**
+ * The remote client's view of the account: machines → projects → chats, online from presence and offline from
+ * the directory blobs, and the chat a viewer opens. Imports nothing from Node or VS Code, so the web client and
+ * the extension tests share it.
+ */
+import type { HostMessage, WebviewMessage } from "../chat/shared/protocol";
+import type { ChannelEndpoint } from "./channel";
+import { RemoteChatClient } from "./chat-client";
+import type { RelayEvent, RemoteConnection } from "./connection";
+import { openSealed, type DeviceKeys } from "./crypto";
+import type { DeviceDirectory } from "./devices";
+import { getBlob } from "./presence";
+import {
+	isObject, REMOTE_MIN_PROTOCOL_VERSION, REMOTE_PROTOCOL_VERSION,
+	type DeviceIdentity, type PresenceDescriptor, type PresenceEntry, type RemoteChatSummary, type RemoteTaskModel, type SealedBlob,
+} from "./protocol";
+import type { RemoteTaskRequest } from "./chat-protocol";
+
+type Listener<T> = (value: T) => void;
+
+/** How long a window has to answer subscribe or newChat on a fresh channel. */
+const ATTACH_TIMEOUT_MS = 20_000;
+/** A task waits for the other window's user to accept it (that window gives up after 10 minutes). */
+const TASK_DECISION_TIMEOUT_MS = 11 * 60_000;
+
+export interface RemoteProject {
+	/** `<deviceId>/<projectKey>`: the directory blob key, stable across restarts. */
+	ref: string;
+	deviceId: string;
+	projectKey: string;
+	project: string;
+	machine: string;
+	app: string;
+	protocol: number;
+	online: boolean;
+	/** The window's endpoint while it is online. */
+	endpointId?: string;
+	/** Both sides speak a common protocol version; otherwise the older side has to be updated. */
+	compatible: boolean;
+	chats: RemoteChatSummary[];
+	acceptTasks: PresenceDescriptor["acceptTasks"];
+	taskModels: RemoteTaskModel[];
+	/** When the window connected (online) or last wrote its directory (offline), epoch ms. */
+	updatedAt: number;
+}
+
+export interface RemoteMachine {
+	deviceId: string;
+	/** The device name, else the host name the window reports. */
+	name: string;
+	online: boolean;
+	projects: RemoteProject[];
+}
+
+/** Checks a decrypted descriptor; bounded strings, known enums. */
+export function parsePresenceDescriptor(text: string): PresenceDescriptor | undefined {
+	let value: unknown;
+	try {
+		value = JSON.parse(text);
+	} catch {
+		return undefined;
+	}
+	const isText = (field: unknown, max = 200): field is string => typeof field === "string" && field.length <= max;
+	if (!isObject(value) || !isText(value.projectKey, 64) || !isText(value.project) || !isText(value.machine) || !isText(value.app, 64)
+		|| typeof value.protocol !== "number" || !Array.isArray(value.chats) || !Array.isArray(value.taskModels)
+		|| (value.acceptTasks !== "off" && value.acceptTasks !== "ask" && value.acceptTasks !== "allow")) {
+		return undefined;
+	}
+	const states = new Set(["idle", "running", "approval", "question"]);
+	const chats = (value.chats as unknown[]).filter((chat): chat is RemoteChatSummary => isObject(chat) && isText(chat.id, 64) && isText(chat.title, 500)
+		&& typeof chat.state === "string" && states.has(chat.state) && typeof chat.updatedAt === "number").slice(0, 500);
+	const taskModels = (value.taskModels as unknown[]).filter((model): model is RemoteTaskModel => isObject(model) && isText(model.id) && isText(model.label)).slice(0, 100);
+	return {
+		projectKey: value.projectKey, project: value.project, machine: value.machine, app: value.app, protocol: value.protocol,
+		chats, acceptTasks: value.acceptTasks, taskModels,
+	};
+}
+
+export interface RemoteAccountOptions {
+	connection: RemoteConnection;
+	directory: DeviceDirectory;
+	endpoint: ChannelEndpoint;
+	keys: DeviceKeys;
+	/** A VS Code window lists the other projects: its own project (this device, this key) stays out. */
+	ownProjectKey?: string;
+	/** False when the owner bootstraps the device directory itself after each connect (the VS Code window does). */
+	bootstrapDirectory?: boolean;
+	log?: (event: string, data: Record<string, unknown>) => void;
+}
+
+interface OnlineEntry {
+	entry: PresenceEntry;
+	descriptor?: PresenceDescriptor;
+}
+
+/** Machines, projects and chats of the account; follows presence while the connection is up. */
+export class RemoteAccountView {
+	private readonly online = new Map<string, OnlineEntry>();
+	/** ref → descriptor and blob time from the directory blobs. */
+	private readonly offline = new Map<string, { descriptor: PresenceDescriptor; updatedAt: number }>();
+	private readonly listeners = new Set<Listener<RemoteMachine[]>>();
+	private readonly subscriptions: Array<{ dispose(): void }> = [];
+	private queue: Promise<void> = Promise.resolve();
+	private current: RemoteMachine[] = [];
+
+	constructor(private readonly options: RemoteAccountOptions) {
+		this.subscriptions.push(
+			options.connection.onEvent(event => this.onEvent(event)),
+			options.connection.onState(state => {
+				if (state.kind === "online") {
+					this.bootstrap();
+				} else {
+					this.online.clear();
+					this.publish();
+				}
+			}),
+			// Every list of devices (after each connect, link or revocation) can change what this device may read.
+			options.directory.onDidChange(() => void this.refresh().catch(error => this.log("remote.client.refresh_failed", { message: error instanceof Error ? error.message : String(error) }))),
+		);
+		if (options.connection.online) {
+			this.bootstrap();
+		}
+	}
+
+	/** After every connect: the device list (and, on an empty account, this device as the first), then the lists. */
+	private bootstrap(): void {
+		if (this.options.bootstrapDirectory === false) {
+			void this.refresh().catch(error => this.log("remote.client.refresh_failed", { message: error instanceof Error ? error.message : String(error) }));
+			return;
+		}
+		void this.options.directory.bootstrap().catch(error => this.log("remote.client.bootstrap_failed", { message: error instanceof Error ? error.message : String(error) }));
+	}
+
+	get machines(): RemoteMachine[] {
+		return this.current;
+	}
+
+	get endpoint(): ChannelEndpoint {
+		return this.options.endpoint;
+	}
+
+	onDidChange(listener: Listener<RemoteMachine[]>): { dispose(): void } {
+		this.listeners.add(listener);
+		return { dispose: () => { this.listeners.delete(listener); } };
+	}
+
+	project(ref: string): RemoteProject | undefined {
+		for (const machine of this.current) {
+			const found = machine.projects.find(project => project.ref === ref);
+			if (found) {
+				return found;
+			}
+		}
+		return undefined;
+	}
+
+	/** Lists presence and the directory blobs again. */
+	refresh(): Promise<void> {
+		const task = this.queue.then(() => this.load());
+		this.queue = task.catch(() => undefined);
+		return task;
+	}
+
+	/** Opens a chat: live while its window is online, else its last snapshot, read-only. */
+	openChat(ref: string, chatId: string): RemoteChatView {
+		return new RemoteChatView(this, ref, { chatId });
+	}
+
+	/** Starts a chat in an online project's window; the view learns the chat id once the window answers. */
+	newChat(ref: string): RemoteChatView {
+		return new RemoteChatView(this, ref, { create: true });
+	}
+
+	/** Hands a task to an online project's window; the view follows the chat it starts, or closes with its reason. */
+	startTask(ref: string, task: RemoteTaskRequest): RemoteChatView {
+		return new RemoteChatView(this, ref, { task });
+	}
+
+	dispose(): void {
+		for (const subscription of this.subscriptions) {
+			subscription.dispose();
+		}
+		this.listeners.clear();
+	}
+
+	/** @internal The sealed snapshot of a chat, for the offline view. */
+	async snapshot(ref: string, chatId: string): Promise<HostMessage | undefined> {
+		const project = this.project(ref);
+		const writer = project && this.writer(project.deviceId);
+		if (!writer) {
+			return undefined;
+		}
+		const key = `${ref}/${chatId}`;
+		try {
+			const sealed = JSON.parse(await getBlob(this.options.connection, "chat", key)) as SealedBlob;
+			const { text } = await openSealed(this.options.keys, sealed, writer, { kind: "chat", key });
+			const message: unknown = JSON.parse(text);
+			return isObject(message) && message.type === "init" ? message as unknown as HostMessage : undefined;
+		} catch (error) {
+			this.log("remote.client.snapshot_failed", { message: error instanceof Error ? error.message : String(error) });
+			return undefined;
+		}
+	}
+
+	/** @internal */
+	log(event: string, data: Record<string, unknown>): void {
+		this.options.log?.(event, data);
+	}
+
+	private writer(deviceId: string): DeviceIdentity | undefined {
+		return this.options.directory.trustedIdentities().find(identity => identity.deviceId === deviceId);
+	}
+
+	private async load(): Promise<void> {
+		const connection = this.options.connection;
+		const listed = await connection.request({ t: "presence.list" });
+		if (listed.t === "presence") {
+			this.online.clear();
+			for (const entry of listed.endpoints) {
+				await this.addOnline(entry);
+			}
+		}
+		const blobs = await connection.request({ t: "blob.list", kind: "directory", prefix: "" });
+		if (blobs.t === "blobs") {
+			const seen = new Set<string>();
+			for (const item of blobs.items) {
+				seen.add(item.key);
+				const known = this.offline.get(item.key);
+				if (known && known.updatedAt >= item.updatedAt) {
+					continue;
+				}
+				const writer = this.writer(item.writer);
+				if (!writer || !item.key.startsWith(`${item.writer}/`)) {
+					continue;
+				}
+				try {
+					const sealed = JSON.parse(await getBlob(connection, "directory", item.key)) as SealedBlob;
+					const descriptor = parsePresenceDescriptor((await openSealed(this.options.keys, sealed, writer, { kind: "directory", key: item.key })).text);
+					if (descriptor && `${item.writer}/${descriptor.projectKey}` === item.key) {
+						this.offline.set(item.key, { descriptor, updatedAt: item.updatedAt });
+					}
+				} catch (error) {
+					// Written before this device was linked; the window shares it again when it next connects.
+					this.log("remote.client.directory_unreadable", { message: error instanceof Error ? error.message : String(error) });
+				}
+			}
+			for (const key of [...this.offline.keys()]) {
+				if (!seen.has(key)) {
+					this.offline.delete(key);
+				}
+			}
+		}
+		this.publish();
+	}
+
+	private async addOnline(entry: PresenceEntry): Promise<void> {
+		// Windows of one VS Code profile share the device keys: only this connection itself stays out.
+		const own = this.options.connection.state;
+		if (entry.kind !== "vscode" || (own.kind === "online" && entry.endpointId === own.endpointId)) {
+			return;
+		}
+		let descriptor: PresenceDescriptor | undefined;
+		const writer = this.writer(entry.deviceId);
+		if (entry.descriptor && writer) {
+			try {
+				descriptor = parsePresenceDescriptor((await openSealed(this.options.keys, entry.descriptor, writer, { kind: "presence", key: "" })).text);
+			} catch {
+				// Sealed before this device was linked: the window seals again for the new reader set.
+			}
+		}
+		this.online.set(entry.endpointId, { entry, ...(descriptor ? { descriptor } : {}) });
+	}
+
+	private onEvent(event: RelayEvent): void {
+		if (event.t === "presence.changed") {
+			this.queue = this.queue.then(async () => {
+				await this.addOnline(event.endpoint);
+				this.publish();
+			}).catch(() => undefined);
+		} else if (event.t === "presence.left") {
+			this.queue = this.queue.then(() => {
+				if (this.online.delete(event.endpointId)) {
+					this.publish();
+				}
+			});
+			// The window wrote its directory blob while it ran: list the blobs so that it shows as offline.
+			void this.refresh().catch(error => this.log("remote.client.refresh_failed", { message: error instanceof Error ? error.message : String(error) }));
+		}
+	}
+
+	private build(): RemoteMachine[] {
+		const projects = new Map<string, RemoteProject>();
+		const ownRef = this.options.ownProjectKey ? `${this.options.keys.identity.deviceId}/${this.options.ownProjectKey}` : undefined;
+		for (const { entry, descriptor } of this.online.values()) {
+			if (!descriptor) {
+				continue;
+			}
+			const ref = `${entry.deviceId}/${descriptor.projectKey}`;
+			if (ref === ownRef) {
+				continue;
+			}
+			const known = projects.get(ref);
+			// Two windows of one project: the newer connection wins.
+			if (known && known.updatedAt >= entry.since) {
+				continue;
+			}
+			projects.set(ref, this.project0(ref, entry.deviceId, descriptor, true, entry.since, entry.endpointId));
+		}
+		for (const [ref, { descriptor, updatedAt }] of this.offline) {
+			if (!projects.has(ref) && ref !== ownRef) {
+				projects.set(ref, this.project0(ref, ref.split("/")[0], descriptor, false, updatedAt));
+			}
+		}
+		const names = new Map((this.options.directory.current?.devices ?? []).map(device => [device.identity.deviceId, device.name]));
+		const machines = new Map<string, RemoteMachine>();
+		for (const project of projects.values()) {
+			const machine = machines.get(project.deviceId) ?? { deviceId: project.deviceId, name: names.get(project.deviceId) ?? project.machine, online: false, projects: [] };
+			machine.projects.push(project);
+			machine.online ||= project.online;
+			machines.set(project.deviceId, machine);
+		}
+		const list = [...machines.values()];
+		for (const machine of list) {
+			machine.projects.sort((a, b) => Number(b.online) - Number(a.online) || a.project.localeCompare(b.project));
+		}
+		return list.sort((a, b) => Number(b.online) - Number(a.online) || a.name.localeCompare(b.name));
+	}
+
+	private project0(ref: string, deviceId: string, descriptor: PresenceDescriptor, online: boolean, updatedAt: number, endpointId?: string): RemoteProject {
+		return {
+			ref, deviceId, projectKey: descriptor.projectKey, project: descriptor.project, machine: descriptor.machine, app: descriptor.app,
+			protocol: descriptor.protocol, online, ...(endpointId ? { endpointId } : {}),
+			compatible: descriptor.protocol >= REMOTE_MIN_PROTOCOL_VERSION && descriptor.protocol <= REMOTE_PROTOCOL_VERSION,
+			chats: [...descriptor.chats].sort((a, b) => b.updatedAt - a.updatedAt), acceptTasks: descriptor.acceptTasks, taskModels: descriptor.taskModels,
+			updatedAt,
+		};
+	}
+
+	private publish(): void {
+		this.current = this.build();
+		for (const listener of [...this.listeners]) {
+			try {
+				listener(this.current);
+			} catch (error) {
+				this.log("remote.client.listener_failed", { message: error instanceof Error ? error.message : String(error) });
+			}
+		}
+	}
+}
+
+export type RemoteChatViewState =
+	/** Opening the channel or waiting for the window's answer. */
+	| "connecting"
+	/** Live: commands reach the window. */
+	| "online"
+	/** The window is closed: the last snapshot, read-only. */
+	| "offline"
+	/** The window refused (chat no longer shared, Remote off) or the view was closed. */
+	| "closed";
+
+/**
+ * One open chat. While its window is online the view holds a channel subscribed to the chat; when the window
+ * or this device goes offline it falls back to the snapshot, and reattaches when both are back. Every attach
+ * starts with the window's init message, so the chat UI resets to the current state.
+ */
+export class RemoteChatView {
+	private readonly hostListeners = new Set<Listener<HostMessage>>();
+	private readonly stateListeners = new Set<Listener<RemoteChatViewState>>();
+	private readonly subscriptions: Array<{ dispose(): void }> = [];
+	private client: RemoteChatClient | undefined;
+	/** The endpoint the client is attached to. */
+	private attachedTo: string | undefined;
+	private attaching = false;
+	private shownSnapshot = false;
+	private current: RemoteChatViewState = "connecting";
+	private id: string | undefined;
+	private refusal: string | undefined;
+	private disposed = false;
+	/** Failed attaches in a row; the pause before the next one grows with it. */
+	private failures = 0;
+	private retryTimer: ReturnType<typeof setTimeout> | undefined;
+	/** Why the window declined the task. */
+	private declined: string | undefined;
+
+	constructor(private readonly account: RemoteAccountView, readonly ref: string, private readonly target: { chatId: string } | { create: true } | { task: RemoteTaskRequest }) {
+		this.id = "chatId" in target ? target.chatId : undefined;
+		this.subscriptions.push(account.onDidChange(() => void this.sync()));
+		void this.sync();
+	}
+
+	get chatId(): string | undefined {
+		return this.id;
+	}
+
+	get state(): RemoteChatViewState {
+		return this.current;
+	}
+
+	/** Why the window refused, when state is closed. */
+	get reason(): string | undefined {
+		return this.refusal;
+	}
+
+	onHost(listener: Listener<HostMessage>): { dispose(): void } {
+		this.hostListeners.add(listener);
+		return { dispose: () => { this.hostListeners.delete(listener); } };
+	}
+
+	onState(listener: Listener<RemoteChatViewState>): { dispose(): void } {
+		this.stateListeners.add(listener);
+		return { dispose: () => { this.stateListeners.delete(listener); } };
+	}
+
+	/** Sends a chat command; false when the chat is not live. */
+	async command(message: WebviewMessage): Promise<boolean> {
+		if (this.current !== "online" || !this.client) {
+			return false;
+		}
+		await this.client.command(message);
+		return true;
+	}
+
+	close(): void {
+		if (this.disposed) {
+			return;
+		}
+		this.disposed = true;
+		clearTimeout(this.retryTimer);
+		for (const subscription of this.subscriptions) {
+			subscription.dispose();
+		}
+		this.detach();
+		this.setState("closed");
+		this.hostListeners.clear();
+		this.stateListeners.clear();
+	}
+
+	/** Follows the project's state: attach when its window is online, else show the snapshot. */
+	private async sync(): Promise<void> {
+		if (this.disposed || this.attaching || this.current === "closed") {
+			return;
+		}
+		const project = this.account.project(this.ref);
+		const endpointId = project?.online && project.compatible ? project.endpointId : undefined;
+		if (endpointId && endpointId === this.attachedTo && this.client && !this.client.channel.closed) {
+			return;
+		}
+		this.detach();
+		if (endpointId) {
+			await this.attach(endpointId);
+			return;
+		}
+		if (this.current !== "offline") {
+			this.setState("offline");
+		}
+		if (!this.shownSnapshot && this.id && project) {
+			this.shownSnapshot = true;
+			const snapshot = await this.account.snapshot(this.ref, this.id);
+			if (snapshot && !this.disposed && this.current === "offline") {
+				this.emit(snapshot);
+			}
+		}
+	}
+
+	private async attach(endpointId: string): Promise<void> {
+		this.attaching = true;
+		this.setState("connecting");
+		try {
+			const client = await RemoteChatClient.connect(this.account.endpoint, endpointId);
+			if (this.disposed) {
+				client.close();
+				return;
+			}
+			this.client = client;
+			this.attachedTo = endpointId;
+			client.onHost(message => this.emit(message));
+			client.onEvent(event => {
+				if (event.t === "closed" && event.chatId === this.id) {
+					this.refuse(event.reason === "deleted" ? "The chat was deleted." : "The chat is no longer shared.");
+				}
+			});
+			client.onClose(() => {
+				if (this.client === client) {
+					this.client = undefined;
+					this.attachedTo = undefined;
+					if (!this.disposed && this.current !== "closed") {
+						this.setState("offline");
+						// The window may still be there under the same endpoint (it closed only this channel).
+						this.retryLater();
+					}
+				}
+			});
+			const target = this.target;
+			const answer = this.id ? client.subscribe(this.id).then(ok => ok ? this.id : undefined)
+				: "task" in target ? client.startTask(target.task).then(result => {
+					if ("chatId" in result) {
+						return result.chatId;
+					}
+					this.declined = result.declined;
+					return undefined;
+				})
+				: client.newChat();
+			const opened = await Promise.race([answer, new Promise<never>((_, reject) => {
+				const timer = setTimeout(() => reject(new Error("The window did not answer.")), !this.id && "task" in target ? TASK_DECISION_TIMEOUT_MS : ATTACH_TIMEOUT_MS);
+				void answer.finally(() => clearTimeout(timer)).catch(() => undefined);
+			})]);
+			if (this.disposed) {
+				return;
+			}
+			if (!opened) {
+				this.refuse(this.id ? "The chat is not shared, or it was deleted." : this.declined ?? "Remote is off in that window.");
+				return;
+			}
+			this.id = opened;
+			this.shownSnapshot = true;
+			this.failures = 0;
+			this.setState("online");
+		} catch (error) {
+			this.account.log("remote.client.attach_failed", { message: error instanceof Error ? error.message : String(error) });
+			this.detach();
+			if (!this.disposed) {
+				this.setState("offline");
+				this.retryLater();
+			}
+		} finally {
+			this.attaching = false;
+		}
+		// The project may have changed while the channel opened.
+		if (!this.disposed && this.current !== "closed") {
+			const project = this.account.project(this.ref);
+			if (project?.endpointId !== this.attachedTo) {
+				void this.sync();
+			}
+		}
+	}
+
+	private retryLater(): void {
+		clearTimeout(this.retryTimer);
+		const delay = Math.min(30_000, 1_000 * 2 ** this.failures);
+		this.failures += 1;
+		this.retryTimer = setTimeout(() => {
+			this.retryTimer = undefined;
+			void this.sync();
+		}, delay);
+	}
+
+	private refuse(reason: string): void {
+		this.refusal = reason;
+		this.detach();
+		this.setState("closed");
+	}
+
+	private detach(): void {
+		const client = this.client;
+		this.client = undefined;
+		this.attachedTo = undefined;
+		client?.close();
+	}
+
+	private emit(message: HostMessage): void {
+		for (const listener of [...this.hostListeners]) {
+			listener(message);
+		}
+	}
+
+	private setState(state: RemoteChatViewState): void {
+		if (state === this.current) {
+			return;
+		}
+		this.current = state;
+		for (const listener of [...this.stateListeners]) {
+			listener(state);
+		}
+	}
+}

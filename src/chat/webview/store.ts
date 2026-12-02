@@ -45,6 +45,7 @@ const HOST_MESSAGE_TYPES = new Set([
 	"truncated",
 	"run",
 	"alwaysAllowed",
+	"remoteAvailability",
 	"approval",
 	"approvalResolved",
 	"questions",
@@ -116,6 +117,8 @@ export class ChatStore {
 	tools: ChatToolGroup[] = [];
 	approvals: ChatApprovalRequest[] = [];
 	alwaysAllowed: ChatApprovalKind[] = [];
+	/** Remote access is on: chats can be shared with the user's other devices. */
+	remoteEnabled = false;
 	/** Question cards the agent waits on. */
 	questionRequests: ChatQuestionRequest[] = [];
 	/** The newest plan the agent kept with manage_todo_list; undefined until it calls the tool. */
@@ -379,6 +382,7 @@ export class ChatStore {
 				this.activity = update.activity;
 				this.approvals = update.approvals;
 				this.alwaysAllowed = update.alwaysAllowed ?? [];
+				this.remoteEnabled = update.remoteEnabled === true;
 				this.questionRequests = update.questions ?? [];
 				this.changes = update.changes;
 				this.selectedModelId = update.selectedModelId;
@@ -394,6 +398,9 @@ export class ChatStore {
 				return;
 			case "changes":
 				this.changes = update.changes;
+				return;
+			case "remoteAvailability":
+				this.remoteEnabled = update.enabled;
 				return;
 			case "contextSettings":
 				this.contextSettings = update.settings;

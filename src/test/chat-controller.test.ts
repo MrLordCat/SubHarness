@@ -7,7 +7,7 @@ import type { AlwaysAllowStore } from "../chat/approvals";
 import { renderAttachments, type AttachmentContent } from "../chat/attachments";
 import type { ChatChangeDiffOptions, ChatChangeTrackerLike, TurnSnapshot } from "../chat/changes/change-tracker";
 import { CHANGES_DIFF_TOOL_NAME, createChangesDiffTool } from "../chat/tools/changes-tools";
-import { ChatController, continuationRequest, type ChatAccountSource, type ChatAttachmentsDeps, type ChatControllerDeps, type ChatQuotaSource } from "../chat/chat-controller";
+import { ChatController, continuationRequest, type ChatAccountSource, type ChatAttachmentsDeps, type ChatControllerDeps, type ChatQuotaSource, type RemoteChatViewer, type RemoteSubagentRunner } from "../chat/chat-controller";
 import { interruptedAnswerDigest } from "../chat/retry-digest";
 import { createChatSummarizer, type ChatCompactionPlan } from "../chat/compaction";
 import { compactionSummaryText } from "../chat/lm-messages";
@@ -37,9 +37,9 @@ import {
 } from "../chat/shared/protocol";
 import { createChatToolSource, DENIED_TOOL_RESULT, type ChatToolSource } from "../chat/tool-executor";
 import { ASK_QUESTIONS_TOOL_NAME, createAskQuestionsTool, createTodoTool, TODO_TOOL_NAME } from "../chat/tools/interaction-tools";
-import { createCloseSubagentTool, createSubagentTool, createWaitSubagentsTool, SUBAGENT_TOOL_NAME, WAIT_SUBAGENTS_TOOL_NAME } from "../chat/tools/subagent-tool";
+import { CLOSE_SUBAGENT_TOOL_NAME, createCloseSubagentTool, createSubagentTool, createWaitSubagentsTool, SUBAGENT_TOOL_NAME, WAIT_SUBAGENTS_TOOL_NAME } from "../chat/tools/subagent-tool";
 import { createToolAccessTools, LIST_TOOLS_TOOL_NAME, REQUEST_TOOLS_TOOL_NAME } from "../chat/tools/tool-access-tools";
-import type { ChatTool } from "../chat/tools/types";
+import type { ChatTool, SubagentRequest } from "../chat/tools/types";
 import { promptCacheSignalPart } from "../providers/prompt-cache-signal";
 import { limitSignalPart } from "../providers/limit-signal";
 
@@ -580,7 +580,7 @@ function createHarness(
 	backend: FakeBackend,
 	tools?: ChatToolSource,
 	changes?: ChatChangeTrackerLike,
-	extra?: Pick<ChatControllerDeps, "prompt" | "compaction" | "abandonConversation" | "quota" | "accounts" | "log" | "confirm" | "notify" | "osNotify" | "alwaysAllow" | "attachments" | "memory" | "memoryStore" | "contextSettings" | "globalState" | "saveExport" | "openImage" | "openFileReference" | "terminals" | "now" | "setTimer" | "maxRequests" | "subagentStandIn" | "subagentBlocked" | "subagentModels">,
+	extra?: Pick<ChatControllerDeps, "prompt" | "compaction" | "abandonConversation" | "quota" | "accounts" | "log" | "confirm" | "notify" | "osNotify" | "alwaysAllow" | "attachments" | "memory" | "memoryStore" | "contextSettings" | "globalState" | "saveExport" | "openImage" | "openFileReference" | "terminals" | "now" | "setTimer" | "maxRequests" | "subagentStandIn" | "subagentBlocked" | "subagentModels" | "remote" | "remoteTasks">,
 ): Harness {
 	const store = new ChatSessionStore(root);
 	const state = new FakeMemento();
@@ -4891,5 +4891,391 @@ suite("chat controller", () => {
 		} finally {
 			other.dispose();
 		}
+	});
+});
+
+class FakeRemoteViewer implements RemoteChatViewer {
+	readonly messages: HostMessage[] = [];
+	readonly closings: Array<{ sessionId: string; reason: "deleted" | "unshared" }> = [];
+
+	post(message: HostMessage): void {
+		this.messages.push(message);
+	}
+
+	closed(sessionId: string, reason: "deleted" | "unshared"): void {
+		this.closings.push({ sessionId, reason });
+	}
+
+	ofType<T extends HostMessage["type"]>(type: T): Array<Extract<HostMessage, { type: T }>> {
+		return this.messages.filter((message): message is Extract<HostMessage, { type: T }> => message.type === type);
+	}
+}
+
+/** `llamacpp.remote.enabled` in memory; a change fires like a settings edit. */
+function remoteSwitch(initial: boolean): { deps: NonNullable<ChatControllerDeps["remote"]>; set(value: boolean): void; dispose(): void } {
+	let enabled = initial;
+	const emitter = new vscode.EventEmitter<void>();
+	return {
+		deps: { enabled: () => enabled, onDidChange: emitter.event },
+		set: value => {
+			enabled = value;
+			emitter.fire();
+		},
+		dispose: () => emitter.dispose(),
+	};
+}
+
+function textRound(text: string): Round {
+	return progress => progress.report(new vscode.LanguageModelTextPart(text));
+}
+
+suite("chat controller remote viewers", () => {
+	let root = "";
+	let harness: Harness | undefined;
+	let remote: ReturnType<typeof remoteSwitch> | undefined;
+
+	setup(async () => {
+		root = await fs.mkdtemp(path.join(os.tmpdir(), "chat-remote-"));
+	});
+
+	teardown(async () => {
+		harness?.controller.dispose();
+		harness?.webview.dispose();
+		await harness?.store.flush();
+		harness = undefined;
+		remote?.dispose();
+		remote = undefined;
+		await fs.rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+	});
+
+	function start(backend: FakeBackend, tools?: ChatToolSource, extra?: Parameters<typeof createHarness>[4], enabled = true): Harness {
+		remote = remoteSwitch(enabled);
+		harness = createHarness(root, backend, tools, undefined, { ...extra, remote: remote.deps });
+		return harness;
+	}
+
+	/** Runs one turn in the window's chat, marks it Remote, then opens a new chat in the window; returns both ids. */
+	async function sharedAndLocal(current: Harness): Promise<{ shared: string; local: string }> {
+		const inits = current.webview.ofType("init").length;
+		current.webview.receive({ type: "ready" });
+		await waitFor(() => current.webview.ofType("init").length === inits + 1, "init");
+		const shared = current.webview.ofType("init")[inits].session.id;
+		current.webview.receive({ type: "send", text: "hello" });
+		await waitFor(() => current.webview.ofType("run").some(message => !message.run.running), "first turn");
+		current.webview.receive({ type: "setSessionRemote", sessionId: shared, remote: true });
+		await waitForAsync(async () => (await current.store.get(shared))?.remote === true, "chat shared");
+		current.webview.receive({ type: "newChat" });
+		await waitFor(() => current.webview.ofType("init").length === inits + 2, "window's new chat");
+		return { shared, local: current.webview.ofType("init")[inits + 1].session.id };
+	}
+
+	test("a viewer opens only shared chats and its turn leaves the window's chat alone", async () => {
+		const backend = new FakeBackend([textRound("first"), textRound("phone answer")]);
+		const current = start(backend);
+		const { shared, local } = await sharedAndLocal(current);
+		const viewer = new FakeRemoteViewer();
+		const connection = current.controller.connectRemote(viewer);
+		try {
+			assert.strictEqual(await connection.subscribe(local), false, "the window's own chat is not shared");
+			assert.strictEqual(await connection.subscribe("missing"), false);
+			assert.strictEqual(viewer.ofType("init").length, 0);
+
+			assert.strictEqual(await connection.subscribe(shared), true);
+			assert.strictEqual(connection.sessionId, shared);
+			const init = viewer.ofType("init")[0];
+			assert.strictEqual(init.session.id, shared);
+			assert.strictEqual(init.session.remote, true);
+			assert.strictEqual(init.draft, undefined);
+			assert.strictEqual(init.contextSettings, undefined);
+			assert.deepStrictEqual(init.signIn, []);
+			assert.deepStrictEqual(init.alwaysAllowed, []);
+			assert.strictEqual(init.remoteEnabled, true);
+			assert.strictEqual(assistantText(init.messages), "first");
+
+			const windowRuns = current.webview.ofType("run").length;
+			assert.strictEqual(await connection.handle({ type: "send", text: "from the phone" }), true);
+			await waitFor(() => viewer.ofType("run").some(message => !message.run.running), "remote turn");
+			assert.strictEqual(current.webview.ofType("init").length, 2, "the window did not switch chats");
+			assert.strictEqual(current.state.get<string>(ACTIVE_SESSION_KEY), local);
+			assert.strictEqual(current.webview.ofType("run").length, windowRuns, "the window does not stream a chat it does not show");
+			await current.store.flush();
+			const stored = await current.store.load(shared);
+			assert.deepStrictEqual(stored.filter(message => message.role === "user").map(message => message.parts.map(part => part.kind === "text" ? part.text : "").join("")), ["hello", "from the phone"]);
+			assert.strictEqual(assistantText(stored), "firstphone answer");
+		} finally {
+			connection.dispose();
+		}
+	});
+
+	test("remote commands pass the allowlist and act only on the viewer's chat", async () => {
+		const current = start(new FakeBackend([textRound("first")]));
+		const { shared, local } = await sharedAndLocal(current);
+		const viewer = new FakeRemoteViewer();
+		const connection = current.controller.connectRemote(viewer);
+		try {
+			assert.strictEqual(await connection.handle({ type: "stop" }), false, "nothing open yet");
+			assert.ok(await connection.subscribe(shared));
+			assert.strictEqual(await connection.handle({ type: "deleteSession", sessionId: shared }), false);
+			assert.strictEqual(await connection.handle({ type: "setToolsEnabled", names: ["guarded"], enabled: false }), false);
+			assert.strictEqual(await connection.handle({ type: "pickAttachments" }), false);
+			assert.strictEqual(await connection.handle({ type: "setSessionRemote", sessionId: shared, remote: false }), false);
+			assert.strictEqual(await connection.handle({ type: "renameSession", sessionId: local, title: "Hijacked" }), false, "another chat's id");
+			assert.ok(await current.store.get(shared));
+			assert.notStrictEqual((await current.store.get(local))?.title, "Hijacked");
+
+			assert.strictEqual(await connection.handle({ type: "renameSession", sessionId: shared, title: "From the phone" }), true);
+			await waitFor(() => viewer.ofType("session").at(-1)?.session.title === "From the phone", "renamed at the viewer");
+			assert.strictEqual((await current.store.get(shared))?.title, "From the phone");
+
+			await connection.unsubscribe();
+			assert.strictEqual(connection.sessionId, undefined);
+			assert.strictEqual(await connection.handle({ type: "renameSession", sessionId: shared, title: "Again" }), false);
+			assert.ok(await connection.subscribe(shared));
+			connection.dispose();
+			assert.strictEqual(await connection.handle({ type: "stop" }), false, "a closed connection commands nothing");
+		} finally {
+			connection.dispose();
+		}
+	});
+
+	test("a remote approval is one-off, a remote message carries no attachments, and the chat list shows the wait", async () => {
+		const catalog = guardedCatalog();
+		const allowStore = memoryAlwaysAllow();
+		const attachments = new FakeAttachments();
+		const backend = new FakeBackend([
+			textRound("first"),
+			progress => progress.report(new vscode.LanguageModelToolCallPart("call-r", "guarded", { kinds: ["command:git-push-force"] })),
+			textRound("pushed"),
+		]);
+		const current = start(backend, catalog.source, { alwaysAllow: allowStore, attachments });
+		const { shared, local } = await sharedAndLocal(current);
+		const viewer = new FakeRemoteViewer();
+		const connection = current.controller.connectRemote(viewer);
+		try {
+			assert.ok(await connection.subscribe(shared));
+			assert.ok(await connection.handle({ type: "send", text: "push", attachments: [FILE_ATTACHMENT] }));
+			await waitFor(() => viewer.ofType("approval").length === 1, "approval at the viewer");
+			assert.strictEqual(current.webview.ofType("approval").length, 0, "the window shows another chat");
+			const chats = await current.controller.remoteChats();
+			assert.deepStrictEqual(chats.map(chat => [chat.id, chat.state]), [[shared, "approval"]], "only shared chats are listed");
+			assert.ok(!chats.some(chat => chat.id === local));
+
+			const request = viewer.ofType("approval")[0].request;
+			assert.ok(await connection.handle({ type: "approve", id: request.id, allow: true, always: true }));
+			await waitFor(() => viewer.ofType("run").filter(message => !message.run.running).length > 0, "turn end");
+			assert.deepStrictEqual(allowStore.keys(), [], "Always allow is not granted remotely");
+			assert.strictEqual(catalog.runs.length, 1, "the call ran once");
+			assert.deepStrictEqual(viewer.ofType("approvalResolved"), [{ type: "approvalResolved", id: request.id, allowed: true }]);
+			assert.ok(attachments.reads.every(read => read.length === 0), "no file was read for the viewer");
+			await current.store.flush();
+			const sent = (await current.store.load(shared)).filter(message => message.role === "user").at(-1);
+			assert.strictEqual(sent?.attachments, undefined);
+			assert.deepStrictEqual((await current.controller.remoteChats()).map(chat => chat.state), ["idle"]);
+		} finally {
+			connection.dispose();
+		}
+	});
+
+	test("unsharing or deleting a chat closes its remote viewers", async () => {
+		const current = start(new FakeBackend([textRound("first")]));
+		const { shared } = await sharedAndLocal(current);
+		const viewer = new FakeRemoteViewer();
+		const connection = current.controller.connectRemote(viewer);
+		try {
+			assert.ok(await connection.subscribe(shared));
+			current.webview.receive({ type: "setSessionRemote", sessionId: shared, remote: false });
+			await waitFor(() => viewer.closings.length === 1, "viewer closed on unshare");
+			assert.deepStrictEqual(viewer.closings, [{ sessionId: shared, reason: "unshared" }]);
+			assert.strictEqual(connection.sessionId, undefined);
+			assert.strictEqual((await current.store.get(shared))?.remote, undefined);
+			assert.strictEqual(await connection.subscribe(shared), false);
+			assert.deepStrictEqual(await current.controller.remoteChats(), []);
+
+			current.webview.receive({ type: "setSessionRemote", sessionId: shared, remote: true });
+			await waitForAsync(async () => (await current.store.get(shared))?.remote === true, "shared again");
+			assert.ok(await connection.subscribe(shared));
+			current.webview.receive({ type: "deleteSession", sessionId: shared });
+			await waitFor(() => viewer.closings.length === 2, "viewer closed on delete");
+			assert.deepStrictEqual(viewer.closings[1], { sessionId: shared, reason: "deleted" });
+			assert.strictEqual(await current.store.get(shared), undefined);
+		} finally {
+			connection.dispose();
+		}
+	});
+
+	test("a viewer picks its chat's model, and each chat's turn uses its own model", async () => {
+		const backend = new FakeBackend([textRound("first"), textRound("on claude"), textRound("on codex")]);
+		const current = start(backend);
+		current.webview.receive({ type: "ready" });
+		await waitFor(() => current.webview.ofType("init").length === 1, "init");
+		current.webview.receive({ type: "selectModel", modelId: "codex::fast" });
+		await waitFor(() => current.state.get<string>(LAST_MODEL_KEY) === "codex::fast", "window model");
+		const { shared } = await sharedAndLocal(current);
+		assert.strictEqual(backend.requests[0].modelId, "codex::fast");
+		const viewer = new FakeRemoteViewer();
+		const connection = current.controller.connectRemote(viewer);
+		try {
+			assert.ok(await connection.subscribe(shared));
+			assert.strictEqual(viewer.ofType("init")[0].selectedModelId, "codex::fast");
+			const windowModels = current.webview.ofType("models").length;
+			assert.ok(await connection.handle({ type: "selectModel", modelId: "claude::smart" }));
+			await waitFor(() => viewer.ofType("models").some(message => message.selectedModelId === "claude::smart"), "viewer's model");
+			assert.strictEqual(current.state.get<string>(LAST_MODEL_KEY), "codex::fast", "the window keeps its model");
+			assert.strictEqual((await current.store.get(shared))?.modelId, "claude::smart");
+			assert.ok(current.webview.ofType("models").slice(windowModels).every(message => message.selectedModelId === "codex::fast"));
+
+			assert.ok(await connection.handle({ type: "send", text: "on the phone" }));
+			await waitFor(() => backend.requests.length === 2, "remote request");
+			assert.strictEqual(backend.requests[1].modelId, "claude::smart");
+			await waitFor(() => viewer.ofType("run").some(message => !message.run.running), "remote turn");
+			current.webview.receive({ type: "send", text: "in the window" });
+			await waitFor(() => backend.requests.length === 3, "window request");
+			assert.strictEqual(backend.requests[2].modelId, "codex::fast");
+		} finally {
+			connection.dispose();
+		}
+	});
+
+	test("with Remote off nothing is shared or created, and turning it on reaches the window", async () => {
+		const current = start(new FakeBackend(), undefined, undefined, false);
+		current.webview.receive({ type: "ready" });
+		await waitFor(() => current.webview.ofType("init").length === 1, "init");
+		const init = current.webview.ofType("init")[0];
+		assert.strictEqual(init.remoteEnabled, false);
+		const viewer = new FakeRemoteViewer();
+		const connection = current.controller.connectRemote(viewer);
+		try {
+			assert.strictEqual(await connection.newChat(), undefined);
+			current.webview.receive({ type: "setSessionRemote", sessionId: init.session.id, remote: true });
+			await new Promise<void>(resolve => setTimeout(resolve, 50));
+			assert.strictEqual((await current.store.get(init.session.id))?.remote, undefined, "sharing needs Remote on");
+
+			remote?.set(true);
+			assert.deepStrictEqual(current.webview.ofType("remoteAvailability").at(-1), { type: "remoteAvailability", enabled: true });
+			const created = await connection.newChat();
+			assert.ok(created);
+			assert.notStrictEqual(created, init.session.id);
+			assert.strictEqual((await current.store.get(created))?.remote, true);
+			assert.strictEqual(viewer.ofType("init").at(-1)?.session.id, created);
+			assert.strictEqual(current.state.get<string>(ACTIVE_SESSION_KEY), init.session.id, "the window keeps its chat");
+			assert.deepStrictEqual((await current.controller.remoteChats()).map(chat => chat.id), [created]);
+		} finally {
+			connection.dispose();
+		}
+	});
+
+	test("the offline snapshot is the viewer's init of a shared chat, and malformed remote commands are refused", async () => {
+		const current = start(new FakeBackend([textRound("first")]));
+		const { shared, local } = await sharedAndLocal(current);
+		assert.strictEqual(await current.controller.remoteSnapshot(local), undefined, "the window's own chat is not shared");
+		assert.strictEqual(await current.controller.remoteSnapshot("missing"), undefined);
+		const snapshot = await current.controller.remoteSnapshot(shared);
+		assert.ok(snapshot && snapshot.type === "init");
+		assert.strictEqual(snapshot.session.id, shared);
+		assert.strictEqual(snapshot.draft, undefined);
+		assert.strictEqual(assistantText(snapshot.messages), "first");
+		assert.strictEqual(current.state.get<string>(ACTIVE_SESSION_KEY), local, "the window keeps its chat");
+
+		const connection = current.controller.connectRemote(new FakeRemoteViewer());
+		try {
+			assert.ok(await connection.subscribe(shared));
+			assert.strictEqual(await connection.handle({ type: "send" }), false, "a send without text");
+			assert.strictEqual(await connection.handle("send"), false);
+			assert.strictEqual(await connection.handle({ type: "nonsense" }), false);
+		} finally {
+			connection.dispose();
+		}
+	});
+
+	const subagentModels = { models: () => [{ id: "codex::fast", label: "Fast (Codex)", useWhen: "tests" }] };
+
+	test("a delegated task starts a shared chat named after it, and that chat cannot hand tasks on", async () => {
+		const calls: SubagentRequest[] = [];
+		const remoteTasks: RemoteSubagentRunner = {
+			run: async request => { calls.push(request); return "remote report"; },
+			close: async id => `Closed ${id}`,
+		};
+		const source = createChatToolSource({ enabledTools: () => [createSubagentTool(subagentModels)], groups: () => [], setEnabled: async () => undefined });
+		const backend = new FakeBackend([
+			progress => progress.report(new vscode.LanguageModelToolCallPart("pass-on", SUBAGENT_TOOL_NAME, { prompt: "Pass it on", project: "C" })),
+			textRound("Task done"),
+		]);
+		const current = start(backend, source, { remoteTasks });
+		current.webview.receive({ type: "ready" });
+		await waitFor(() => current.webview.ofType("init").length === 1, "init");
+		const viewer = new FakeRemoteViewer();
+		const connection = current.controller.connectRemote(viewer);
+		try {
+			const chatId = await connection.startDelegated?.({ description: "Fix the parser", prompt: "Fix the parser bug", modelId: "codex::fast", from: { project: "A", machine: "M" } });
+			assert.ok(chatId);
+			await waitFor(() => viewer.ofType("run").some(message => !message.run.running), "delegated turn");
+			const meta = await current.store.get(chatId);
+			assert.strictEqual(meta?.remote, true);
+			assert.strictEqual(meta?.title, "⇄ Fix the parser");
+			assert.deepStrictEqual(meta?.delegatedFrom, { project: "A", machine: "M" });
+			assert.strictEqual(viewer.ofType("init")[0].session.id, chatId);
+			await current.store.flush();
+			const task = (await current.store.load(chatId)).find(message => message.role === "user");
+			const text = task?.parts.map(part => part.kind === "text" ? part.text : "").join("") ?? "";
+			assert.ok(text.includes("Fix the parser bug") && text.includes("\"A\""), text);
+			const result = viewer.ofType("partAdded").map(message => message.part).find(part => part.kind === "toolResult" && part.callId === "pass-on");
+			assert.ok(result && result.kind === "toolResult" && /cannot hand tasks to other projects/.test(result.text));
+			assert.strictEqual(calls.length, 0);
+			assert.strictEqual(await connection.startDelegated?.({ description: "x", prompt: "y", modelId: "missing::model", from: { project: "A", machine: "M" } }), undefined, "an unknown model starts nothing");
+		} finally {
+			connection.dispose();
+		}
+	});
+
+	test("subagent with project runs through the remote task runner, and close_subagent closes a remote id", async () => {
+		const calls: Array<{ request: SubagentRequest; callId: string }> = [];
+		const closed: string[] = [];
+		const remoteTasks: RemoteSubagentRunner = {
+			run: async (request, hooks) => {
+				calls.push({ request, callId: hooks.callId });
+				const run = { callId: hooks.callId, description: request.description, modelId: "m1", modelName: "Model One · B", status: "running" as const, steps: [], startedAt: Date.now() };
+				hooks.onUpdate(run);
+				hooks.onFinish({ ...run, status: "done", subagentId: "remote:pk:chat-9", steps: [{ kind: "text", text: "Fixed" }] });
+				return "Fixed in B";
+			},
+			close: async id => { closed.push(id); return `Closed ${id}`; },
+		};
+		const source = createChatToolSource({ enabledTools: () => [createSubagentTool(subagentModels), createCloseSubagentTool(subagentModels)], groups: () => [], setEnabled: async () => undefined });
+		const backend = new FakeBackend([
+			progress => progress.report(new vscode.LanguageModelToolCallPart("remote-task", SUBAGENT_TOOL_NAME, { description: "Fix B", prompt: "Fix it in B", project: "B", model: "Model One", keepOpen: true })),
+			progress => progress.report(new vscode.LanguageModelToolCallPart("close", CLOSE_SUBAGENT_TOOL_NAME, { subagentId: "remote:pk:chat-9" })),
+			textRound("All done"),
+		]);
+		const current = start(backend, source, { remoteTasks });
+		current.webview.receive({ type: "send", text: "Delegate to B" });
+		await waitFor(() => current.webview.ofType("run").some(message => !message.run.running), "turn ends");
+		assert.strictEqual(calls.length, 1);
+		assert.strictEqual(calls[0].callId, "remote-task");
+		assert.strictEqual(calls[0].request.project, "B");
+		assert.strictEqual(calls[0].request.remoteModel, "Model One");
+		assert.strictEqual(calls[0].request.keepOpen, true);
+		const results = current.webview.ofType("partAdded").map(message => message.part);
+		assert.ok(results.some(part => part.kind === "toolResult" && part.callId === "remote-task" && part.text.includes("Fixed in B")));
+		assert.ok(results.some(part => part.kind === "toolResult" && part.callId === "close" && part.text.includes("Closed remote:pk:chat-9")));
+		assert.deepStrictEqual(closed, ["remote:pk:chat-9"]);
+		const card = results.find(part => part.kind === "subagent");
+		assert.ok(card && card.kind === "subagent" && card.status === "done" && card.modelName === "Model One · B" && card.subagentId === "remote:pk:chat-9");
+		assert.ok(current.webview.ofType("subagent").some(message => message.run.callId === "remote-task" && message.run.status === "running"));
+	});
+
+	test("subagent with project explains that Remote is off", async () => {
+		let calls = 0;
+		const remoteTasks: RemoteSubagentRunner = { run: async () => { calls += 1; return ""; }, close: async id => id };
+		const source = createChatToolSource({ enabledTools: () => [createSubagentTool(subagentModels)], groups: () => [], setEnabled: async () => undefined });
+		const backend = new FakeBackend([
+			progress => progress.report(new vscode.LanguageModelToolCallPart("remote-task", SUBAGENT_TOOL_NAME, { prompt: "Fix it in B", project: "B" })),
+			textRound("Could not"),
+		]);
+		const current = start(backend, source, { remoteTasks }, false);
+		current.webview.receive({ type: "send", text: "Delegate to B" });
+		await waitFor(() => current.webview.ofType("run").some(message => !message.run.running), "turn ends");
+		const result = current.webview.ofType("partAdded").map(message => message.part).find(part => part.kind === "toolResult" && part.callId === "remote-task");
+		assert.ok(result && result.kind === "toolResult" && /Remote is off in this window/.test(result.text));
+		assert.strictEqual(calls, 0);
 	});
 });

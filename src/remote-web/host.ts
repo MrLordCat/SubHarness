@@ -1,0 +1,64 @@
+/**
+ * The Host Bridge: what the page or app that hosts the remote client provides (docs/REMOTE.md, «Host Bridge»).
+ * Without `window.SubHarnessHost` the client runs as a development page against a relay on this machine:
+ * `index.html?relay=http://127.0.0.1:8098&account=alice` signs in as `alice` on the dev relay.
+ */
+
+export interface SubHarnessHost {
+	platform: "web" | "ios" | "android";
+	getCredential(): Promise<{ kind: "oidc" | "ticket"; value: string }>;
+	/** Relay base URL; https://remote.nodividin.ee when absent. */
+	relayUrl?: string;
+	/** Secure storage; absent in a browser, where the client keeps non-extractable keys in IndexedDB. */
+	keyStore?: {
+		get(name: string): Promise<string | undefined>;
+		set(name: string, value: string): Promise<void>;
+		delete(name: string): Promise<void>;
+	};
+	scanQr?(): Promise<string | undefined>;
+	pushToken?(): Promise<{ provider: "expo"; token: string } | { provider: "webpush"; subscription: unknown } | undefined>;
+	openExternal(url: string): void;
+	locale: string;
+	colorScheme: "light" | "dark";
+	onEvent?(listener: (event: { type: "resume" | "pause" | "push"; data?: string }) => void): void;
+}
+
+declare global {
+	interface Window {
+		SubHarnessHost?: SubHarnessHost;
+	}
+}
+
+export const DEFAULT_RELAY_URL = "https://remote.nodividin.ee";
+
+function isLoopback(url: string): boolean {
+	try {
+		const host = new URL(url).hostname;
+		return host === "127.0.0.1" || host === "localhost" || host === "[::1]";
+	} catch {
+		return false;
+	}
+}
+
+/** The host the page was given, or the development host; undefined when neither applies. */
+export function resolveHost(): SubHarnessHost | undefined {
+	if (window.SubHarnessHost) {
+		return window.SubHarnessHost;
+	}
+	const params = new URLSearchParams(location.search);
+	const relay = params.get("relay") ?? "";
+	const account = params.get("account") ?? "";
+	if (!isLoopback(relay) || !/^[A-Za-z0-9_.-]{1,64}$/.test(account)) {
+		return undefined;
+	}
+	const dark = window.matchMedia?.("(prefers-color-scheme: dark)").matches ?? true;
+	return {
+		platform: "web",
+		relayUrl: relay,
+		// The dev relay signs in `oidc.<name>` as account <name>.
+		getCredential: async () => ({ kind: "oidc", value: account }),
+		openExternal: url => { window.open(url, "_blank", "noopener"); },
+		locale: navigator.language,
+		colorScheme: dark ? "dark" : "light",
+	};
+}

@@ -3489,7 +3489,8 @@ body.vscode-light {
 	opacity: 1;
 }
 
-/* Chat list: rename and export */
+/* Chat list: share, rename and export */
+.history-share,
 .history-rename,
 .history-export {
 	flex: 0 0 auto;
@@ -3502,18 +3503,44 @@ body.vscode-light {
 	cursor: pointer;
 }
 
+.history-row:hover .history-share,
 .history-row:hover .history-rename,
 .history-row:hover .history-export,
+.history-row.picker-option-active .history-share,
 .history-row.picker-option-active .history-rename,
 .history-row.picker-option-active .history-export,
+.history-share:focus,
 .history-rename:focus,
 .history-export:focus {
 	opacity: 1;
 }
 
+.history-share:hover,
 .history-rename:hover,
 .history-export:hover {
 	color: var(--vscode-foreground);
+}
+
+/* A shared chat keeps its toggle visible and tinted. */
+.history-share-on {
+	opacity: 1;
+	color: var(--vscode-textLink-foreground);
+}
+
+.history-remote,
+.chat-remote-chip {
+	flex: 0 0 auto;
+	padding: 0 4px;
+	border: 1px solid var(--vscode-textLink-foreground);
+	border-radius: 3px;
+	color: var(--vscode-textLink-foreground);
+	font-size: 10px;
+	line-height: 14px;
+}
+
+.chat-remote-chip {
+	align-self: center;
+	margin-left: 4px;
 }
 
 .history-rename-input {

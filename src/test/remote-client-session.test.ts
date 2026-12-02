@@ -1,0 +1,240 @@
+import * as assert from "node:assert";
+import type { RemoteChatConnection, RemoteChatViewer } from "../chat/chat-controller";
+import type { HostMessage } from "../chat/shared/protocol";
+import { ChannelEndpoint } from "../remote/channel";
+import { ChatChannelHost } from "../remote/chat-host";
+import { parsePresenceDescriptor, RemoteAccountView, type RemoteChatView, type RemoteChatViewState } from "../remote/client-session";
+import { RemoteConnection } from "../remote/connection";
+import { createDeviceKeys, type DeviceKeys } from "../remote/crypto";
+import { startDevRelay } from "../remote/dev-relay";
+import { DeviceDirectory } from "../remote/devices";
+import { PresencePublisher } from "../remote/presence";
+import type { DeviceKind, RemoteChatSummary } from "../remote/protocol";
+
+async function until(condition: () => boolean, what: string, ms = 8_000): Promise<void> {
+	const deadline = Date.now() + ms;
+	while (!condition()) {
+		if (Date.now() > deadline) {
+			throw new Error(`Timed out waiting for ${what}`);
+		}
+		await new Promise<void>(resolve => setTimeout(resolve, 5));
+	}
+}
+
+const CHAT = "11111111-1111-4111-8111-111111111111";
+
+/** A window's chats: one shared chat; subscribe answers with an init that names the chat and a version. */
+class FakeChats {
+	readonly shared: RemoteChatSummary[] = [{ id: CHAT, title: "Fix the build", state: "idle", updatedAt: 1 }];
+	readonly handled: unknown[] = [];
+	version = "v1";
+
+	init(chatId: string): HostMessage {
+		return { type: "init", session: { id: chatId }, version: this.version } as unknown as HostMessage;
+	}
+
+	connectRemote(viewer: RemoteChatViewer): RemoteChatConnection {
+		const connection: RemoteChatConnection & { sessionId?: string } = {
+			sessionId: undefined,
+			subscribe: async chatId => {
+				if (!this.shared.some(chat => chat.id === chatId)) {
+					return false;
+				}
+				connection.sessionId = chatId;
+				viewer.post(this.init(chatId));
+				return true;
+			},
+			unsubscribe: async () => { connection.sessionId = undefined; },
+			newChat: async () => {
+				const id = "22222222-2222-4222-8222-222222222222";
+				this.shared.push({ id, title: "New chat", state: "idle", updatedAt: 2 });
+				return await connection.subscribe(id) ? id : undefined;
+			},
+			handle: async message => {
+				this.handled.push(message);
+				return true;
+			},
+			dispose: () => undefined,
+		};
+		return connection;
+	}
+}
+
+interface Side {
+	keys: DeviceKeys;
+	connection: RemoteConnection;
+	directory: DeviceDirectory;
+	endpoint: ChannelEndpoint;
+}
+
+suite("Remote client session", () => {
+	let relay: Awaited<ReturnType<typeof startDevRelay>> | undefined;
+	const cleanups: Array<() => void> = [];
+
+	setup(async () => {
+		relay = await startDevRelay();
+	});
+
+	teardown(async () => {
+		for (const cleanup of cleanups.splice(0).reverse()) {
+			cleanup();
+		}
+		await relay?.close();
+		relay = undefined;
+	});
+
+	async function side(kind: DeviceKind, keys?: DeviceKeys): Promise<Side> {
+		keys ??= await createDeviceKeys(kind);
+		const connection = new RemoteConnection({
+			url: relay!.url, keys, app: `${kind}/test`, retryDelaysMs: [30],
+			credentials: { credential: async () => "oidc.alice", refresh: async () => undefined },
+		});
+		const directory = new DeviceDirectory(connection, keys);
+		const endpoint = new ChannelEndpoint({ connection, keys, meta: { protocol: 1, app: `${kind}/test` }, trusts: identity => directory.trusts(identity), handshakeTimeoutMs: 1_000 });
+		cleanups.push(() => {
+			endpoint.dispose();
+			directory.dispose();
+			connection.dispose();
+		});
+		connection.start();
+		await until(() => connection.online, "online");
+		await directory.bootstrap();
+		return { keys, connection, directory, endpoint };
+	}
+
+	/** A window serving FakeChats with presence and snapshots, the way RemoteService wires it. */
+	function serve(window: Side, chats: FakeChats): PresencePublisher {
+		const host = new ChatChannelHost({ endpoint: window.endpoint, controller: chats, mergeMs: 10 });
+		const presence = new PresencePublisher({
+			connection: window.connection, directory: window.directory, keys: window.keys, presenceMs: 10, snapshotMs: 10,
+			source: {
+				projectKey: "project-1", project: () => "ai-agent-bridge", machine: () => "laptop", app: "vscode/test",
+				chats: async () => chats.shared, acceptTasks: () => "off", taskModels: () => [],
+				snapshot: async chatId => chats.init(chatId),
+			},
+		});
+		const subscription = window.connection.onState(state => {
+			if (state.kind === "online") {
+				presence.reset();
+			}
+		});
+		cleanups.push(() => {
+			subscription.dispose();
+			presence.stop();
+			host.dispose();
+		});
+		presence.changed();
+		return presence;
+	}
+
+	async function pair(): Promise<{ window: Side; phone: Side }> {
+		const window = await side("vscode");
+		const phone = await side("mobile");
+		await window.directory.endorse(phone.keys.identity);
+		await until(() => phone.directory.current?.selfState === "trusted", "phone trusted");
+		await phone.directory.endorse(window.keys.identity);
+		await until(() => window.directory.trusts(phone.keys.identity) && phone.directory.trusts(window.keys.identity), "mutual trust");
+		return { window, phone };
+	}
+
+	function account(phone: Side): RemoteAccountView {
+		const view = new RemoteAccountView({ connection: phone.connection, directory: phone.directory, endpoint: phone.endpoint, keys: phone.keys });
+		cleanups.push(() => view.dispose());
+		return view;
+	}
+
+	function watch(view: RemoteChatView): { versions: string[]; states: RemoteChatViewState[] } {
+		const seen = { versions: [] as string[], states: [] as RemoteChatViewState[] };
+		view.onHost(message => {
+			if (message.type === "init") {
+				seen.versions.push((message as unknown as { version: string }).version);
+			}
+		});
+		view.onState(state => seen.states.push(state));
+		cleanups.push(() => view.close());
+		return seen;
+	}
+
+	test("descriptors are checked before they are shown", () => {
+		assert.strictEqual(parsePresenceDescriptor("not json"), undefined);
+		assert.strictEqual(parsePresenceDescriptor(JSON.stringify({ projectKey: "p" })), undefined);
+		const parsed = parsePresenceDescriptor(JSON.stringify({
+			projectKey: "p", project: "Project", machine: "m", app: "vscode/2.2.0", protocol: 1, acceptTasks: "ask", taskModels: [],
+			chats: [{ id: "a", title: "ok", state: "idle", updatedAt: 1 }, { id: "b", title: "bad state", state: "hacked", updatedAt: 1 }, "junk"],
+		}));
+		assert.deepStrictEqual(parsed?.chats.map(chat => chat.id), ["a"]);
+	});
+
+	test("a phone lists the machine's project online, opens a chat and sends commands", async () => {
+		const { window, phone } = await pair();
+		const chats = new FakeChats();
+		serve(window, chats);
+		const view = account(phone);
+		await until(() => view.machines[0]?.projects[0]?.online === true, "online project");
+		const machine = view.machines[0];
+		assert.strictEqual(machine.deviceId, window.keys.identity.deviceId);
+		const project = machine.projects[0];
+		assert.strictEqual(project.ref, `${window.keys.identity.deviceId}/project-1`);
+		assert.strictEqual(project.project, "ai-agent-bridge");
+		assert.ok(project.compatible);
+		assert.deepStrictEqual(project.chats.map(chat => chat.title), ["Fix the build"]);
+
+		const chat = view.openChat(project.ref, CHAT);
+		const seen = watch(chat);
+		await until(() => chat.state === "online" && seen.versions.length === 1, "live chat");
+		assert.ok(await chat.command({ type: "send", text: "from the phone" }));
+		await until(() => chats.handled.length === 1, "command at the window");
+		assert.deepStrictEqual(chats.handled, [{ type: "send", text: "from the phone" }]);
+
+		const missing = view.openChat(project.ref, "33333333-3333-4333-8333-333333333333");
+		watch(missing);
+		await until(() => missing.state === "closed", "refused chat");
+		assert.match(missing.reason ?? "", /not shared/);
+
+		const created = view.newChat(project.ref);
+		watch(created);
+		await until(() => created.state === "online", "new chat");
+		assert.strictEqual(created.chatId, "22222222-2222-4222-8222-222222222222");
+	});
+
+	test("a closed window leaves its snapshot read-only, and the chat goes live again when the window returns", async () => {
+		const { window, phone } = await pair();
+		const chats = new FakeChats();
+		const presence = serve(window, chats);
+		const view = account(phone);
+		await until(() => view.machines[0]?.projects[0]?.online === true, "online project");
+		await presence.flush();
+		const ref = view.machines[0].projects[0].ref;
+
+		window.connection.stop();
+		await until(() => view.machines[0]?.projects[0]?.online === false, "project offline");
+		assert.deepStrictEqual(view.machines[0].projects[0].chats.map(chat => chat.id), [CHAT], "the directory blob keeps the chats");
+
+		const chat = view.openChat(ref, CHAT);
+		const seen = watch(chat);
+		await until(() => chat.state === "offline" && seen.versions.length === 1, "snapshot");
+		assert.strictEqual(await chat.command({ type: "send", text: "lost" }), false);
+
+		chats.version = "v2";
+		window.connection.start();
+		await until(() => chat.state === "online" && seen.versions.at(-1) === "v2", "live again", 15_000);
+		assert.ok(await chat.command({ type: "stop" }));
+		await until(() => chats.handled.length === 1, "command after return");
+	});
+
+	test("the phone's own reconnect reattaches an open chat", async () => {
+		const { window, phone } = await pair();
+		const chats = new FakeChats();
+		serve(window, chats);
+		const view = account(phone);
+		await until(() => view.machines[0]?.projects[0]?.online === true, "online project");
+		const chat = view.openChat(view.machines[0].projects[0].ref, CHAT);
+		const seen = watch(chat);
+		await until(() => chat.state === "online", "live chat");
+		phone.connection.reconnectNow();
+		await until(() => seen.states.includes("offline") || seen.states.filter(state => state === "connecting").length > 1, "noticed the reconnect");
+		await until(() => chat.state === "online" && seen.versions.length >= 2, "live after reconnect", 15_000);
+		assert.ok(await chat.command({ type: "stop" }));
+		await until(() => chats.handled.length === 1, "command after reconnect");
+	});
+});

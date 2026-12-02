@@ -25,6 +25,7 @@
 		"out",
 		".vscode-test",
 		"subprojects",
-		"src/chat/webview"
+		"src/chat/webview",
+		"src/remote-web"
 	]
 }

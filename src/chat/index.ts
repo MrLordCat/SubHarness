@@ -2,6 +2,8 @@ import * as path from "node:path";
 import * as os from "node:os";
 import * as vscode from "vscode";
 import { CocoTerminalManager, shellPrepareCommand } from "../coco/terminal-manager";
+import { RemoteService } from "../remote/service";
+import { createRemoteSetting } from "../remote/settings";
 import { CONFIG_SECTION, EXTENSION_ID } from "../constants";
 import { createOsNotifier, vscodeToastAppId } from "../os-notification";
 import { resolveProviderSwitchContextTokens } from "../context/provider-handoff";
@@ -33,6 +35,16 @@ function subagentModelOptions(): SubagentModelOption[] {
 	return availableSubagentModelProfiles().map(profile => ({ id: profile.id, label: profile.label, useWhen: profile.useWhen }));
 }
 
+/** The subagent catalog as other projects' windows see it: exhausted models carry when they are back. */
+function remoteTaskModels(): RemoteTaskModel[] {
+	const now = Date.now();
+	return [
+		...subagentModelOptions().map(model => ({ id: model.id.slice(0, 200), label: model.label.slice(0, 200), ...(model.useWhen ? { useWhen: model.useWhen.slice(0, 300) } : {}) })),
+		// Without a reset time, a quarter of an hour: the list is published again long before.
+		...unavailableSubagentModelProfiles().map(unavailableSubagentModel).map(model => ({ id: model.id.slice(0, 200), label: model.label.slice(0, 200), limitedUntil: model.until ?? now + 15 * 60_000 })),
+	].slice(0, 100);
+}
+
 function unavailableSubagentModel(profile: SubagentModelProfile): UnavailableSubagentModel {
 	const until = profile.unavailableUntil ? Date.parse(profile.unavailableUntil) : Number.NaN;
 	return {
@@ -46,6 +58,8 @@ import { createCoreTools } from "./tools/core-tools";
 import { createChangesDiffTool } from "./tools/changes-tools";
 import { createAskQuestionsTool, createTodoTool } from "./tools/interaction-tools";
 import { createCloseSubagentTool, createSubagentTool, createWaitSubagentsTool } from "./tools/subagent-tool";
+import { createRemoteProjectsTool } from "../remote/projects-tool";
+import type { RemoteTaskModel } from "../remote/protocol";
 import { createSymbolTools } from "./tools/symbol-tools";
 import { configuredDangerousCommandRules } from "./tools/danger";
 import { createChatTerminalTools } from "./tools/terminal-tools";
@@ -162,7 +176,7 @@ export async function revealChatOnce(
 }
 
 /** Wires the chat webview to a controller that runs agent turns through the composite provider. */
-export function registerChatWindow(context: vscode.ExtensionContext, deps: ChatWindowDeps): void {
+export function registerChatWindow(context: vscode.ExtensionContext, deps: ChatWindowDeps): { remote: RemoteService } {
 	const storage = context.storageUri?.fsPath ?? context.globalStorageUri.fsPath;
 	const root = path.join(storage, "chat-sessions");
 	const folders = () => (vscode.workspace.workspaceFolders ?? [])
@@ -237,12 +251,14 @@ export function registerChatWindow(context: vscode.ExtensionContext, deps: ChatW
 			}),
 			createWaitSubagentsTool({ models: subagentModelOptions }),
 			createCloseSubagentTool({ models: subagentModelOptions }),
+			createRemoteProjectsTool({ enabled: () => remoteSetting.enabled(), describe: (): Promise<string> => remote.describeProjects() }),
 		],
 		state: context.globalState,
 	});
 	const attachments = new ChatAttachmentSource({ log: deps.log, pasteDir: vscode.Uri.file(path.join(storage, "chat-attachments")) });
 	const contextSettings = createChatContextSettingsSource();
 	const alwaysAllow = createAlwaysAllowStore();
+	const remoteSetting = createRemoteSetting();
 	/** Lists what runs without an approval card and takes the picked kinds off the list. */
 	const manageAlwaysAllowed = async (): Promise<void> => {
 		const keys = alwaysAllow.keys();
@@ -328,6 +344,12 @@ export function registerChatWindow(context: vscode.ExtensionContext, deps: ChatW
 			return profile ? unavailableSubagentModel(profile) : undefined;
 		},
 		subagentModels: subagentModelOptions,
+		remote: remoteSetting,
+		// The service exists once the controller does; calls come only from chat turns, later.
+		remoteTasks: {
+			run: (request, hooks, token): Promise<string> => remote.tasks.run(request, hooks, token),
+			close: (subagentId): Promise<string> => remote.tasks.close(subagentId),
+		},
 		abandonConversation: async id => { await deps.composite.abandonConversation?.(id); },
 		confirm: async (message, action) => (await vscode.window.showWarningMessage(message, { modal: true }, action)) === action,
 		notify: async (message, action) => {
@@ -358,17 +380,23 @@ export function registerChatWindow(context: vscode.ExtensionContext, deps: ChatW
 		},
 	});
 	const host = registerChatView(context, controller);
+	const remote: RemoteService = new RemoteService({ context, chats: controller, version: String(context.extension.packageJSON.version), taskModels: remoteTaskModels, log: deps.log });
 	const focusChat = async (): Promise<void> => {
 		await Promise.resolve(vscode.commands.executeCommand("llamacpp.chat.focus")).catch(() => undefined);
 	};
 	void revealChatOnce(context.globalState);
 	context.subscriptions.push(
 		terminals,
+		remote,
 		controller,
+		remoteSetting,
 		alwaysAllow,
 		contextSettings,
 		vscode.window.registerUriHandler({
 			handleUri: async uri => {
+				if (await remote.handleUri(uri)) {
+					return;
+				}
 				const sessionId = chatSessionFromUri(uri);
 				if (!sessionId) {
 					return;
@@ -402,4 +430,5 @@ export function registerChatWindow(context: vscode.ExtensionContext, deps: ChatW
 			await focusChat();
 		}),
 	);
+	return { remote };
 }

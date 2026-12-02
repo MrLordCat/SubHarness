@@ -283,7 +283,7 @@ export class ChatSessionStore {
 		});
 	}
 
-	async updateMeta(sessionId: string, patch: { title?: string; modelId?: string; customTitle?: boolean; autoContinue?: ChatSessionMeta["autoContinue"] | null }): Promise<ChatSessionMeta | undefined> {
+	async updateMeta(sessionId: string, patch: { title?: string; modelId?: string; customTitle?: boolean; remote?: boolean; autoContinue?: ChatSessionMeta["autoContinue"] | null; delegatedFrom?: ChatSessionMeta["delegatedFrom"] }): Promise<ChatSessionMeta | undefined> {
 		assertSessionId(sessionId);
 		return this._enqueue(async () => {
 			await this._ensureIndex();
@@ -305,6 +305,19 @@ export class ChatSessionStore {
 				changed = true;
 			}
 			const updateTimestamp = changed;
+			// Sharing does not change the chat itself, so it keeps its place in the history.
+			if (patch.remote !== undefined && patch.remote !== (meta.remote === true)) {
+				if (patch.remote) {
+					meta.remote = true;
+				} else {
+					delete meta.remote;
+				}
+				changed = true;
+			}
+			if (patch.delegatedFrom !== undefined) {
+				meta.delegatedFrom = { project: patch.delegatedFrom.project, machine: patch.delegatedFrom.machine };
+				changed = true;
+			}
 			if (patch.autoContinue !== undefined) {
 				if (patch.autoContinue === null) {
 					delete meta.autoContinue;
@@ -626,6 +639,13 @@ function asSessionMeta(value: unknown): ChatSessionMeta | undefined {
 	const meta: ChatSessionMeta = { id: value.id, title: value.title, createdAt: value.createdAt, updatedAt: value.updatedAt, messageCount: value.messageCount };
 	if (typeof value.customTitle === "boolean") {
 		meta.customTitle = value.customTitle;
+	}
+	if (value.remote === true) {
+		meta.remote = true;
+	}
+	const from = value.delegatedFrom;
+	if (isRecord(from) && typeof from.project === "string" && typeof from.machine === "string") {
+		meta.delegatedFrom = { project: from.project.slice(0, 200), machine: from.machine.slice(0, 200) };
 	}
 	if (typeof value.modelId === "string") {
 		meta.modelId = value.modelId;

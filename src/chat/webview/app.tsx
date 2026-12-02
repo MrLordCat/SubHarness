@@ -91,7 +91,10 @@ export function App({ store }: { store: ChatStore }) {
 					onRename={(sessionId, title) => postMessage({ type: "renameSession", sessionId, title })}
 					onExport={sessionId => postMessage({ type: "exportSession", sessionId })}
 					onNewChat={onNewChat}
+					remoteEnabled={store.remoteEnabled}
+					onSetRemote={(sessionId, remote) => postMessage({ type: "setSessionRemote", sessionId, remote })}
 				/>
+				{store.session?.remote ? <span class="chat-remote-chip" title="This chat is shared with your other devices">remote</span> : null}
 				<MemoryPanel memory={store.memory} onList={onListMemory} />
 				<ActivityBadge activity={store.activity} onClick={onShowActivity} />
 			</header>

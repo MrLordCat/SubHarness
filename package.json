@@ -32,6 +32,12 @@
 		"onUri"
 	],
 	"contributes": {
+		"authentication": [
+			{
+				"id": "nodividin",
+				"label": "nodividin"
+			}
+		],
 		"viewsContainers": {
 			"activitybar": [
 				{
@@ -120,6 +126,40 @@
 					"default": [],
 					"scope": "application",
 					"markdownDescription": "Kinds of actions the SubHarness chat runs without an approval card, in every workspace. **Always allow** on a card adds its kinds; the Tools list shows them under **Always allowed** and revokes them. `write-outside-workspace` covers creating, editing, renaming in and deleting files outside the open folders, `delete-folder` deleting a whole folder, and `command:<rule>` every command one rule of `#llamacpp.chat.dangerousCommands#` holds (for example `command:git-restore`; a rule you added is named by its pattern). A command that matches several rules runs without asking only when all of them are allowed. Only the user setting counts, so a workspace cannot allow itself."
+				},
+				"llamacpp.remote.enabled": {
+					"type": "boolean",
+					"default": false,
+					"scope": "application",
+					"markdownDescription": "Connect this VS Code profile to the SubHarness Remote relay, so your other devices can open chats marked **Remote**. While it is off the extension opens no connection and sends nothing. Only the user setting counts, so a workspace cannot turn it on."
+				},
+				"llamacpp.remote.serverUrl": {
+					"type": "string",
+					"default": "https://remote.nodividin.ee",
+					"scope": "application",
+					"markdownDescription": "Base URL of the SubHarness Remote relay. Change it only for a development relay, for example `http://127.0.0.1:8098`."
+				},
+				"llamacpp.remote.acceptTasks": {
+					"type": "string",
+					"enum": [
+						"ask",
+						"allow",
+						"off"
+					],
+					"enumDescriptions": [
+						"Show a notification to accept or decline each task.",
+						"Start tasks from your other windows at once.",
+						"Decline every task."
+					],
+					"default": "ask",
+					"scope": "window",
+					"markdownDescription": "Whether agents in your other VS Code windows may hand tasks to this project with SubHarness Remote. A task runs as a new chat here, with this window's subagent models and tools. A workspace value of `allow` counts only in a trusted workspace."
+				},
+				"llamacpp.remote.push": {
+					"type": "boolean",
+					"default": true,
+					"scope": "application",
+					"markdownDescription": "Send push notifications to your linked phones and browsers when a Remote chat finishes its turn, waits for an approval or an answer, or hits a limit. The content is end-to-end encrypted; the relay sees only the kind of notification."
 				},
 				"llamacpp.serverUrl": {
 					"type": "string",
@@ -1012,6 +1052,42 @@
 				"title": "SubHarness: Manage Always Allowed Actions"
 			},
 			{
+				"command": "llamacpp.remote.menu",
+				"title": "SubHarness: Show Remote Actions"
+			},
+			{
+				"command": "llamacpp.remote.toggle",
+				"title": "SubHarness: Turn Remote On or Off"
+			},
+			{
+				"command": "llamacpp.remote.signIn",
+				"title": "SubHarness: Sign In to nodividin for Remote"
+			},
+			{
+				"command": "llamacpp.remote.signOut",
+				"title": "SubHarness: Sign Out of nodividin"
+			},
+			{
+				"command": "llamacpp.remote.linkThisDevice",
+				"title": "SubHarness: Link This Device to Remote"
+			},
+			{
+				"command": "llamacpp.remote.linkDevice",
+				"title": "SubHarness: Link Another Device to Remote"
+			},
+			{
+				"command": "llamacpp.remote.devices",
+				"title": "SubHarness: Show Remote Devices"
+			},
+			{
+				"command": "llamacpp.remote.disconnectAll",
+				"title": "SubHarness: Disconnect All Remote Viewers"
+			},
+			{
+				"command": "llamacpp.remote.reconnect",
+				"title": "SubHarness: Reconnect Remote"
+			},
+			{
 				"command": "llamacpp.chat.addSelection",
 				"title": "SubHarness: Add Selection to Chat"
 			},
@@ -1360,7 +1436,8 @@
 		"vscode:prepublish": "npm run clean && npm run compile && node scripts/build-extension.mjs",
 		"clean": "node -e \"require('node:fs').rmSync('out', { recursive: true, force: true })\"",
 		"update-vscode-api": "dts main && node ./scripts/move-vscode-api.mjs",
-		"compile": "tsc -p ./ && tsc -p src/chat/webview && node scripts/build-webview.mjs",
+		"compile": "tsc -p ./ && tsc -p src/chat/webview && tsc -p src/remote-web && node scripts/build-webview.mjs",
+		"build:remote-web": "node scripts/build-remote-web.mjs",
 		"lint": "eslint",
 		"check": "npm run lint && npm test",
 		"check:metadata": "node --test scripts/check-repository.test.mjs scripts/prune-releases.test.mjs && node scripts/check-repository.mjs",

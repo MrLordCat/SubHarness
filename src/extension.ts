@@ -763,7 +763,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 		...[...codexProviders.values()].map(provider => provider.onDidChangeStatus(() => quotaChanges.fire())),
 		apiProviderService.onDidChangeBalance(() => quotaChanges.fire()),
 	);
-	registerChatWindow(context, {
+	const chatWindow = registerChatWindow(context, {
 		composite: compositeProvider,
 		getCompactionDeepSeekApiKey: () => llamaProvider.getCompactionDeepSeekApiKey(),
 		log: (event, data) => logService.log(event, data),
@@ -864,8 +864,10 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 			new Map([...runtimeMetrics, ["codex", activeCodex().runtimeMetrics ?? {}], ["claude", activeClaude().runtimeMetrics ?? {}], ["coco", cocoProvider.runtimeMetrics ?? {}]]),
 			new Map([["codex", activeCodex().accountSummary], ["claude", activeClaude().accountSummary]])),
 		getUpdateStatus: () => updater.status,
+		getRemoteStatus: () => chatWindow.remote.status(),
 	});
 	context.subscriptions.push(updater.onDidChange(() => quickActionsProvider.refresh()));
+	context.subscriptions.push(chatWindow.remote.onDidChange(() => quickActionsProvider.refresh()));
 	context.subscriptions.push(vscode.workspace.onDidChangeConfiguration(event => { if (event.affectsConfiguration(`${CONFIG_SECTION}.autoUpdate`)) { quickActionsProvider.refresh(); } }));
 	const quickActionsView = vscode.window.createTreeView("llamacpp-quick-actions", { treeDataProvider: quickActionsProvider });
 	context.subscriptions.push(quickActionsView);

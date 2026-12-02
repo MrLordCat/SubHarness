@@ -1,0 +1,280 @@
+/* The client's own screens; the chat screen is the chat UI's chat.css. */
+
+.remote-root {
+	display: flex;
+	flex-direction: column;
+	height: 100%;
+	box-sizing: border-box;
+	padding-top: env(safe-area-inset-top);
+	padding-bottom: env(safe-area-inset-bottom);
+}
+
+.remote-root * {
+	box-sizing: border-box;
+}
+
+.remote-header {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	min-height: 44px;
+	padding: 6px 12px;
+	border-bottom: 1px solid var(--vscode-widget-border, transparent);
+	background: var(--vscode-sideBar-background);
+}
+
+.remote-title {
+	flex: 1;
+	min-width: 0;
+	overflow: hidden;
+	font-weight: 600;
+	white-space: nowrap;
+	text-overflow: ellipsis;
+}
+
+.remote-back {
+	min-width: 36px;
+	min-height: 36px;
+	border: 0;
+	background: transparent;
+	color: var(--vscode-foreground);
+	font-size: 26px;
+	line-height: 1;
+	cursor: pointer;
+}
+
+.remote-main {
+	flex: 1;
+	overflow-y: auto;
+	-webkit-overflow-scrolling: touch;
+	padding: 12px;
+}
+
+.remote-note {
+	padding: 16px;
+	color: var(--vscode-descriptionForeground);
+}
+
+.remote-muted {
+	color: var(--vscode-descriptionForeground);
+	font-size: 0.92em;
+}
+
+.remote-error {
+	color: var(--aab-error-text, var(--vscode-errorForeground));
+}
+
+.remote-card {
+	max-width: 560px;
+	margin: 0 auto 12px;
+	padding: 14px 16px;
+	border: 1px solid var(--vscode-widget-border, transparent);
+	border-radius: 8px;
+	background: var(--vscode-sideBar-background);
+}
+
+.remote-card h2 {
+	margin: 0 0 8px;
+	font-size: 1.1em;
+}
+
+.remote-row {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 8px;
+	margin-top: 8px;
+}
+
+.remote-toolbar {
+	margin: 0 0 12px;
+}
+
+.remote-button {
+	min-height: 36px;
+	padding: 6px 14px;
+	border: 1px solid var(--vscode-button-border, transparent);
+	border-radius: 6px;
+	background: var(--vscode-button-background);
+	color: var(--vscode-button-foreground);
+	font: inherit;
+	cursor: pointer;
+}
+
+.remote-button:disabled {
+	opacity: 0.5;
+	cursor: default;
+}
+
+.remote-button-secondary {
+	background: var(--vscode-button-secondaryBackground, var(--vscode-input-background));
+	color: var(--vscode-button-secondaryForeground, var(--vscode-foreground));
+}
+
+.remote-button-small {
+	min-height: 28px;
+	padding: 2px 10px;
+}
+
+.remote-input {
+	width: 100%;
+	min-height: 40px;
+	padding: 6px 10px;
+	border: 1px solid var(--vscode-input-border, transparent);
+	border-radius: 6px;
+	background: var(--vscode-input-background);
+	color: var(--vscode-input-foreground);
+	font: inherit;
+	font-size: 1.2em;
+	letter-spacing: 0.08em;
+	text-transform: uppercase;
+}
+
+.remote-code {
+	margin: 12px 0;
+	font-family: var(--vscode-editor-font-family, monospace);
+	font-size: 2em;
+	letter-spacing: 0.12em;
+	text-align: center;
+	user-select: all;
+}
+
+.remote-code-small {
+	font-family: var(--vscode-editor-font-family, monospace);
+	letter-spacing: 0.08em;
+}
+
+.remote-badge {
+	padding: 1px 8px;
+	border-radius: 10px;
+	font-size: 0.85em;
+	color: var(--vscode-descriptionForeground);
+}
+
+.remote-badge-online {
+	color: var(--vscode-testing-iconPassed, #73c991);
+}
+
+.remote-machine {
+	max-width: 720px;
+	margin: 0 auto 16px;
+}
+
+.remote-machine-name {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	margin: 0 0 6px;
+	font-size: 1em;
+}
+
+.remote-dot {
+	width: 8px;
+	height: 8px;
+	border-radius: 50%;
+	background: var(--vscode-descriptionForeground);
+	opacity: 0.6;
+}
+
+.remote-dot-online {
+	background: var(--vscode-testing-iconPassed, #73c991);
+	opacity: 1;
+}
+
+.remote-project {
+	margin-bottom: 10px;
+	border: 1px solid var(--vscode-widget-border, transparent);
+	border-radius: 8px;
+	background: var(--vscode-sideBar-background);
+	overflow: hidden;
+}
+
+.remote-project-head {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	padding: 8px 12px;
+}
+
+.remote-project-name {
+	flex: 1;
+	min-width: 0;
+	overflow: hidden;
+	font-weight: 600;
+	white-space: nowrap;
+	text-overflow: ellipsis;
+}
+
+.remote-chats {
+	margin: 0;
+	padding: 0;
+	list-style: none;
+}
+
+.remote-chat {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	width: 100%;
+	min-height: 44px;
+	padding: 8px 12px;
+	border: 0;
+	border-top: 1px solid var(--vscode-widget-border, transparent);
+	background: transparent;
+	color: var(--vscode-foreground);
+	font: inherit;
+	text-align: left;
+	cursor: pointer;
+}
+
+.remote-chat:hover:not(:disabled) {
+	background: var(--vscode-list-hoverBackground, rgba(128, 128, 128, 0.12));
+}
+
+.remote-chat-title {
+	flex: 1;
+	min-width: 0;
+	overflow: hidden;
+	white-space: nowrap;
+	text-overflow: ellipsis;
+}
+
+.remote-chat-time {
+	flex: none;
+}
+
+.remote-state {
+	flex: none;
+	padding: 1px 8px;
+	border-radius: 10px;
+	font-size: 0.82em;
+	background: var(--vscode-badge-background, rgba(128, 128, 128, 0.25));
+	color: var(--vscode-badge-foreground, var(--vscode-foreground));
+}
+
+.remote-state-approval,
+.remote-state-question {
+	background: var(--vscode-editorWarning-foreground, #cca700);
+	color: #000;
+}
+
+.remote-banner {
+	padding: 6px 12px;
+	font-size: 0.92em;
+	background: var(--vscode-inputValidation-infoBackground, rgba(128, 128, 128, 0.15));
+}
+
+.remote-banner-closed {
+	background: var(--vscode-inputValidation-errorBackground, rgba(248, 81, 73, 0.15));
+}
+
+.remote-chat-host {
+	flex: 1;
+	min-height: 0;
+}
+
+/* Read-only: the composer stays visible for context but takes no input. */
+.remote-chat-readonly .chat-composer,
+.remote-chat-readonly form {
+	opacity: 0.5;
+	pointer-events: none;
+}

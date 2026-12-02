@@ -1,0 +1,111 @@
+{
+	"about": "Ed25519 over the UTF-8 bytes of signedText = 'subharness-remote/v1/' + context + '\\n' + text. For records, text is record.data. Keys: devices.json identity signPub (raw 32 bytes, base64url).",
+	"hello": {
+		"nonce": "HPflwSVmzkZ_ILdpJ6gZNpfBFHGHGYCDFrgAxjjmaW0",
+		"protocol": 1,
+		"deviceId": "47449af8-88f2-4220-8298-8a2a8acfa980",
+		"sig": "LBYUFJcIGVaNJN3yJZRwbgN-kd8y2P1VMHn-NC2sBYGfJYDOE9b-kwCRDfPCCUEM9ucXjzu_oTzyUo5Ds5PqDw",
+		"signedText": "subharness-remote/v1/hello\nHPflwSVmzkZ_ILdpJ6gZNpfBFHGHGYCDFrgAxjjmaW0\n47449af8-88f2-4220-8298-8a2a8acfa980\n1",
+		"valid": true
+	},
+	"helloWrongProtocol": {
+		"nonce": "HPflwSVmzkZ_ILdpJ6gZNpfBFHGHGYCDFrgAxjjmaW0",
+		"protocol": 2,
+		"deviceId": "47449af8-88f2-4220-8298-8a2a8acfa980",
+		"sig": "LBYUFJcIGVaNJN3yJZRwbgN-kd8y2P1VMHn-NC2sBYGfJYDOE9b-kwCRDfPCCUEM9ucXjzu_oTzyUo5Ds5PqDw",
+		"signedText": "subharness-remote/v1/hello\nHPflwSVmzkZ_ILdpJ6gZNpfBFHGHGYCDFrgAxjjmaW0\n47449af8-88f2-4220-8298-8a2a8acfa980\n2",
+		"valid": false
+	},
+	"cases": [
+		{
+			"name": "identity a",
+			"context": "identity",
+			"signer": "a",
+			"record": {
+				"data": "{\"v\":1,\"deviceId\":\"47449af8-88f2-4220-8298-8a2a8acfa980\",\"kind\":\"vscode\",\"signPub\":\"sWMfF9ULlkzQ3A0tRRvbSAHzWDmLlIf5xtuHm3H07jQ\",\"dhPub\":\"i1bdrRy7LyQKVaTMvtDkQMfm5_x5wTcP-X5kR53pdxg\",\"createdAt\":1796083200000}",
+				"sig": "4DXNLcn95mWU6tYyrWIWTEfkuwJWEB1yRa6hRg7ZApKvbuAr5u3hW4q4ISQQEX1ecGeDsxzYj-ULsoHdKVcbAw"
+			},
+			"valid": true
+		},
+		{
+			"name": "identity b",
+			"context": "identity",
+			"signer": "b",
+			"record": {
+				"data": "{\"v\":1,\"deviceId\":\"95cf0760-2f82-45f5-a7f4-a600382626c0\",\"kind\":\"mobile\",\"signPub\":\"iozkOxVsrahIaXS-wpQyzG3bSthG9q1LuTy_2whuxtk\",\"dhPub\":\"5__hZoXQneyNpZNhm6XBQTQ3Kse3YaF-l0AHHnN7t3E\",\"createdAt\":1796083200001}",
+				"sig": "7dhFULXAhuhPs9b_IDsUcEsisGJzMO3JwC977l8tJMCjGoJ7Rd22Z6_07hQGxKBNnnpFXigrpZTb1OZlutPhBQ"
+			},
+			"valid": true
+		},
+		{
+			"name": "self-endorsement of the first device",
+			"context": "endorsement",
+			"signer": "a",
+			"record": {
+				"data": "{\"v\":1,\"deviceId\":\"47449af8-88f2-4220-8298-8a2a8acfa980\",\"signPub\":\"sWMfF9ULlkzQ3A0tRRvbSAHzWDmLlIf5xtuHm3H07jQ\",\"dhPub\":\"i1bdrRy7LyQKVaTMvtDkQMfm5_x5wTcP-X5kR53pdxg\",\"by\":\"47449af8-88f2-4220-8298-8a2a8acfa980\",\"at\":1796083200010}",
+				"sig": "_q4HfFY4Jq5VKQvAJiFwI0Y5thROBwA-wjlnfMiQ3YoTD-3DVVlTA0UVVDZ1ErujXoQ_ec3OzfbIJXr0OA6TAg"
+			},
+			"valid": true
+		},
+		{
+			"name": "a endorses b",
+			"context": "endorsement",
+			"signer": "a",
+			"record": {
+				"data": "{\"v\":1,\"deviceId\":\"95cf0760-2f82-45f5-a7f4-a600382626c0\",\"signPub\":\"iozkOxVsrahIaXS-wpQyzG3bSthG9q1LuTy_2whuxtk\",\"dhPub\":\"5__hZoXQneyNpZNhm6XBQTQ3Kse3YaF-l0AHHnN7t3E\",\"by\":\"47449af8-88f2-4220-8298-8a2a8acfa980\",\"at\":1796083200020}",
+				"sig": "FhnB6mIKplwDYuznXwZXA-BwntyZbuvgSSnPeGW3Rs1zdMec0hprZ2ITOk_3OOPD_jDJX0A3Lt1iaEqahMFoCQ"
+			},
+			"valid": true
+		},
+		{
+			"name": "b endorses a (linking is mutual)",
+			"context": "endorsement",
+			"signer": "b",
+			"record": {
+				"data": "{\"v\":1,\"deviceId\":\"47449af8-88f2-4220-8298-8a2a8acfa980\",\"signPub\":\"sWMfF9ULlkzQ3A0tRRvbSAHzWDmLlIf5xtuHm3H07jQ\",\"dhPub\":\"i1bdrRy7LyQKVaTMvtDkQMfm5_x5wTcP-X5kR53pdxg\",\"by\":\"95cf0760-2f82-45f5-a7f4-a600382626c0\",\"at\":1796083200021}",
+				"sig": "yykUq9UvHGBoXQym0C33n_PMEcdIul3wtRZLAls9itifj0MNg6wAZHvCrk3w12J2AGFGTRwZfBX1Q9eRO3uqAw"
+			},
+			"valid": true
+		},
+		{
+			"name": "a revokes b",
+			"context": "revocation",
+			"signer": "a",
+			"record": {
+				"data": "{\"v\":1,\"revoke\":\"95cf0760-2f82-45f5-a7f4-a600382626c0\",\"by\":\"47449af8-88f2-4220-8298-8a2a8acfa980\",\"at\":1796083200030}",
+				"sig": "sZ4HKH_japfkPZlNuTn-6P-6MpjwP7myT1EowMUX5L2c0_7bcIAcrDgLVxLzKwbC5DZcwHxpSvNS8_uZlAvoAw"
+			},
+			"valid": true
+		},
+		{
+			"name": "altered data",
+			"context": "endorsement",
+			"signer": "a",
+			"record": {
+				"data": "{\"v\":1,\"deviceId\":\"95cf0760-2f82-45f5-a7f4-a600382626c0\",\"signPub\":\"iozkOxVsrahIaXS-wpQyzG3bSthG9q1LuTy_2whuxtk\",\"dhPub\":\"5__hZoXQneyNpZNhm6XBQTQ3Kse3YaF-l0AHHnN7t3E\",\"by\":\"47449af8-88f2-4220-8298-8a2a8acfa980\",\"at\":1796083200021}",
+				"sig": "FhnB6mIKplwDYuznXwZXA-BwntyZbuvgSSnPeGW3Rs1zdMec0hprZ2ITOk_3OOPD_jDJX0A3Lt1iaEqahMFoCQ"
+			},
+			"valid": false
+		},
+		{
+			"name": "signature of another context",
+			"context": "revocation",
+			"signer": "a",
+			"record": {
+				"data": "{\"v\":1,\"deviceId\":\"95cf0760-2f82-45f5-a7f4-a600382626c0\",\"signPub\":\"iozkOxVsrahIaXS-wpQyzG3bSthG9q1LuTy_2whuxtk\",\"dhPub\":\"5__hZoXQneyNpZNhm6XBQTQ3Kse3YaF-l0AHHnN7t3E\",\"by\":\"47449af8-88f2-4220-8298-8a2a8acfa980\",\"at\":1796083200020}",
+				"sig": "FhnB6mIKplwDYuznXwZXA-BwntyZbuvgSSnPeGW3Rs1zdMec0hprZ2ITOk_3OOPD_jDJX0A3Lt1iaEqahMFoCQ"
+			},
+			"valid": false
+		},
+		{
+			"name": "wrong signer",
+			"context": "endorsement",
+			"signer": "b",
+			"record": {
+				"data": "{\"v\":1,\"deviceId\":\"95cf0760-2f82-45f5-a7f4-a600382626c0\",\"signPub\":\"iozkOxVsrahIaXS-wpQyzG3bSthG9q1LuTy_2whuxtk\",\"dhPub\":\"5__hZoXQneyNpZNhm6XBQTQ3Kse3YaF-l0AHHnN7t3E\",\"by\":\"47449af8-88f2-4220-8298-8a2a8acfa980\",\"at\":1796083200020}",
+				"sig": "FhnB6mIKplwDYuznXwZXA-BwntyZbuvgSSnPeGW3Rs1zdMec0hprZ2ITOk_3OOPD_jDJX0A3Lt1iaEqahMFoCQ"
+			},
+			"valid": false
+		}
+	]
+}

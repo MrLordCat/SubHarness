@@ -1,0 +1,59 @@
+{
+	"about": "Two devices with their private keys (JWK, test only). identity.data is the exact signed JSON text; deviceId is a random UUID.",
+	"a": {
+		"v": 1,
+		"identity": {
+			"data": "{\"v\":1,\"deviceId\":\"47449af8-88f2-4220-8298-8a2a8acfa980\",\"kind\":\"vscode\",\"signPub\":\"sWMfF9ULlkzQ3A0tRRvbSAHzWDmLlIf5xtuHm3H07jQ\",\"dhPub\":\"i1bdrRy7LyQKVaTMvtDkQMfm5_x5wTcP-X5kR53pdxg\",\"createdAt\":1796083200000}",
+			"sig": "4DXNLcn95mWU6tYyrWIWTEfkuwJWEB1yRa6hRg7ZApKvbuAr5u3hW4q4ISQQEX1ecGeDsxzYj-ULsoHdKVcbAw"
+		},
+		"sign": {
+			"key_ops": [
+				"sign"
+			],
+			"ext": true,
+			"alg": "Ed25519",
+			"crv": "Ed25519",
+			"d": "xMuy6x6BaNH8E0Gag0jaNAn8E0c2R0lc7V-R5LpYFok",
+			"x": "sWMfF9ULlkzQ3A0tRRvbSAHzWDmLlIf5xtuHm3H07jQ",
+			"kty": "OKP"
+		},
+		"dh": {
+			"key_ops": [
+				"deriveBits"
+			],
+			"ext": true,
+			"crv": "X25519",
+			"d": "kD21JSRLjwpfIruNDbU81gEtKDkplpafSpBznAidKGs",
+			"x": "i1bdrRy7LyQKVaTMvtDkQMfm5_x5wTcP-X5kR53pdxg",
+			"kty": "OKP"
+		}
+	},
+	"b": {
+		"v": 1,
+		"identity": {
+			"data": "{\"v\":1,\"deviceId\":\"95cf0760-2f82-45f5-a7f4-a600382626c0\",\"kind\":\"mobile\",\"signPub\":\"iozkOxVsrahIaXS-wpQyzG3bSthG9q1LuTy_2whuxtk\",\"dhPub\":\"5__hZoXQneyNpZNhm6XBQTQ3Kse3YaF-l0AHHnN7t3E\",\"createdAt\":1796083200001}",
+			"sig": "7dhFULXAhuhPs9b_IDsUcEsisGJzMO3JwC977l8tJMCjGoJ7Rd22Z6_07hQGxKBNnnpFXigrpZTb1OZlutPhBQ"
+		},
+		"sign": {
+			"key_ops": [
+				"sign"
+			],
+			"ext": true,
+			"alg": "Ed25519",
+			"crv": "Ed25519",
+			"d": "rztCWrs-PkH2m4TSUkkbY_623m3b9PaFNMp1DotW3pI",
+			"x": "iozkOxVsrahIaXS-wpQyzG3bSthG9q1LuTy_2whuxtk",
+			"kty": "OKP"
+		},
+		"dh": {
+			"key_ops": [
+				"deriveBits"
+			],
+			"ext": true,
+			"crv": "X25519",
+			"d": "CFRmbz3FhvlblqbMFYIT1moC1RGO9qnXAf6vG-KGNno",
+			"x": "5__hZoXQneyNpZNhm6XBQTQ3Kse3YaF-l0AHHnN7t3E",
+			"kty": "OKP"
+		}
+	}
+}

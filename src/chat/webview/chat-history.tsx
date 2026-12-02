@@ -16,6 +16,9 @@ interface ChatHistoryProps {
 	onRename: (sessionId: string, title: string) => void;
 	onExport: (sessionId: string) => void;
 	onNewChat: () => void;
+	/** Remote access is on, so chats can be shared; a shared chat can be unshared either way. */
+	remoteEnabled?: boolean;
+	onSetRemote?: (sessionId: string, remote: boolean) => void;
 }
 
 interface HistoryEntry {
@@ -42,7 +45,7 @@ const STATUS_GLYPHS: Record<ChatSessionActivityState, string> = {
 
 const GROUP_ORDER: SessionGroup[] = ["Today", "Yesterday", "Last 7 days", "Older"];
 
-export function ChatHistory({ title, sessions, activeId, activity, activeRunning, openRequest, onList, onOpen, onDelete, onRename, onExport, onNewChat }: ChatHistoryProps) {
+export function ChatHistory({ title, sessions, activeId, activity, activeRunning, openRequest, onList, onOpen, onDelete, onRename, onExport, onNewChat, remoteEnabled, onSetRemote }: ChatHistoryProps) {
 	const instanceId = useId();
 	const [open, setOpen] = useState(false);
 	const [query, setQuery] = useState("");
@@ -299,8 +302,21 @@ export function ChatHistory({ title, sessions, activeId, activity, activeRunning
 														<span class="history-status" aria-hidden="true" />
 													)}
 													<span class="history-row-title">{entry.session.title}</span>
+													{entry.session.remote ? <span class="history-remote" title="Shared with your other devices">remote</span> : null}
 													<span class="history-row-age">{formatAge(entry.session.updatedAt, now)}</span>
 												</button>}
+												{onSetRemote && (remoteEnabled || entry.session.remote) ? (
+													<button
+														type="button"
+														class={`history-share${entry.session.remote ? " history-share-on" : ""}`}
+														aria-pressed={entry.session.remote === true}
+														aria-label={entry.session.remote ? `Stop sharing chat "${entry.session.title}"` : `Share chat "${entry.session.title}" with your devices`}
+														title={entry.session.remote ? "Stop sharing with your devices" : "Share with your devices"}
+														onClick={() => onSetRemote(entry.session.id, entry.session.remote !== true)}
+													>
+														⇅
+													</button>
+												) : null}
 												<button
 													type="button"
 													class="history-rename"

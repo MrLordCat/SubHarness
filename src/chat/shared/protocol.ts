@@ -258,6 +258,10 @@ export interface ChatSessionMeta {
 	modelId?: string;
 	messageCount: number;
 	customTitle?: boolean;
+	/** Shared with the user's other devices through remote access; remote viewers see only such chats. */
+	remote?: boolean;
+	/** A task another project's agent handed to this window; such a chat cannot hand tasks on (depth 1). */
+	delegatedFrom?: { project: string; machine: string };
 	/** Pending automatic continuation after a subscription limit. */
 	autoContinue?: {
 		/** Assistant message to continue. */
@@ -499,8 +503,12 @@ export type HostMessage =
 		subagents?: ChatOpenSubagent[];
 		/** Kinds of actions that run without an approval card. */
 		alwaysAllowed?: ChatApprovalKind[];
+		/** Remote access is on, so chats can be shared with other devices. */
+		remoteEnabled?: boolean;
 	}
 	| { type: "changes"; changes: ChatChangeSet }
+	/** Remote access was turned on or off. */
+	| { type: "remoteAvailability"; enabled: boolean }
 	| { type: "contextSettings"; settings: ChatContextSettings }
 	| { type: "models"; models: ChatModelGroup[]; selectedModelId?: string; selectedThinking?: string; signIn?: ChatSignInOffer[]; favoriteModels?: string[] }
 	| { type: "quota"; quota: ChatProviderQuota[] }
@@ -604,6 +612,8 @@ export type WebviewMessage =
 	| { type: "openSession"; sessionId: string }
 	| { type: "deleteSession"; sessionId: string }
 	| { type: "renameSession"; sessionId: string; title: string }
+	/** Shares a chat with the user's other devices, or stops sharing it. */
+	| { type: "setSessionRemote"; sessionId: string; remote: boolean }
 	| { type: "exportSession"; sessionId: string }
 	| { type: "loadToolResult"; messageId: string; callId: string }
 	| { type: "loadPartText"; messageId: string; index: number }
