@@ -237,4 +237,24 @@ suite("Remote client session", () => {
 		assert.ok(await chat.command({ type: "stop" }));
 		await until(() => chats.handled.length === 1, "command after reconnect");
 	});
+
+	test("an online project lists although the relay refuses directory blobs", async () => {
+		await relay!.close();
+		relay = await startDevRelay({ unavailable: { blobs: true } });
+		const { window, phone } = await pair();
+		serve(window, new FakeChats());
+		const logs: Array<{ event: string; data: Record<string, unknown> }> = [];
+		const view = new RemoteAccountView({
+			connection: phone.connection, directory: phone.directory, endpoint: phone.endpoint, keys: phone.keys,
+			log: (event, data) => logs.push({ event, data }),
+		});
+		cleanups.push(() => view.dispose());
+
+		await until(() => view.machines[0]?.projects[0]?.online === true, "online project without blobs");
+		assert.strictEqual(view.machines[0].projects[0].project, "ai-agent-bridge");
+		const unavailable = logs.filter(entry => entry.event === "remote.client.directory_unavailable");
+		assert.ok(unavailable.length >= 1, "the refused directory load is logged");
+		// The log names only the code: the message repeats on every presence change.
+		assert.deepStrictEqual(unavailable[0].data, { code: "forbidden" });
+	});
 });

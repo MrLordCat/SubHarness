@@ -1,7 +1,7 @@
 /** Everything the client runs on: the relay connection, the device list, channels and the account's lists. */
 import { ChannelEndpoint } from "../remote/channel";
 import { RemoteAccountView } from "../remote/client-session";
-import { RemoteConnection } from "../remote/connection";
+import { RemoteConnection, RemoteRequestError } from "../remote/connection";
 import { formatLinkCode, newLinkCode, parseLinkSecret, type DeviceKeys } from "../remote/crypto";
 import { DeviceDirectory } from "../remote/devices";
 import { runLink, type LinkResult } from "../remote/linking";
@@ -78,6 +78,12 @@ export class RemoteClient {
 			}
 			this.pushRegisteredOn = state.endpointId;
 		} catch (error) {
+			if (error instanceof RemoteRequestError && error.code === "forbidden") {
+				// The relay has no push yet: keep this endpoint handled so it is not retried on every change.
+				this.pushRegisteredOn = state.endpointId;
+				console.info("SubHarness Remote: push is not available on this relay yet.");
+				return;
+			}
 			console.warn("SubHarness Remote: push registration failed:", error instanceof Error ? error.message : String(error));
 		} finally {
 			this.pushRegistering = false;

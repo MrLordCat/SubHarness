@@ -26,6 +26,10 @@ export interface DevRelayOptions {
 	log?: (event: string, data: Record<string, unknown>) => void;
 	/** Messages an endpoint may send per second before it is closed with 4429 (default 200). */
 	messagesPerSecond?: number;
+	/** Sign-in fields of GET /v1/config; without them the dev relay advertises no sign-in. */
+	config?: { issuer?: string; clientId?: string };
+	/** Answers blob.* (or push.*) with forbidden, like a relay that has not shipped them yet. */
+	unavailable?: { blobs?: boolean; push?: boolean };
 }
 
 interface Device {
@@ -80,6 +84,8 @@ export interface DevRelayPush {
 
 const encoder = new TextEncoder();
 const CHUNK_CHARS = 900_000;
+/** Where a relay publishes its sign-in configuration. */
+const CONFIG_PATH = "/v1/config";
 
 export class DevRelay {
 	private readonly accounts = new Map<string, Account>();
@@ -190,6 +196,12 @@ export class DevRelay {
 			|| frame.t.startsWith("link.");
 		if (device.state !== "trusted" && !pendingAllowed) {
 			this.fail(endpoint, rid, "pending_device", "This device must be linked by a trusted device first.");
+			return;
+		}
+		// The production relay ships live chats first; offline blobs and push come later.
+		if ((frame.t.startsWith("blob.") && this.options.unavailable?.blobs)
+			|| (frame.t.startsWith("push.") && this.options.unavailable?.push)) {
+			this.fail(endpoint, rid, "forbidden", "not available on this relay yet");
 			return;
 		}
 		switch (frame.t) {
@@ -559,6 +571,27 @@ export async function startDevRelay(options: DevRelayOptions & { port?: number; 
 		// Any protocol version is accepted at the WebSocket level; hello answers a mismatch with 4426.
 		selectProtocol: offered => offered.find(protocol => protocol === `subharness-remote.${REMOTE_PROTOCOL_VERSION}`)
 			?? offered.find(protocol => protocol.startsWith("subharness-remote.")),
+		// The sign-in configuration of protocol v1; the dev relay has no sign-in unless configured.
+		httpRequest: (request, response) => {
+			if (request.method !== "GET" || (request.url ?? "").split("?")[0] !== CONFIG_PATH) {
+				return false;
+			}
+			const text = JSON.stringify({
+				service: "nodividin-remote",
+				...(options.config?.issuer ? { issuer: options.config.issuer } : {}),
+				...(options.config?.clientId ? { clientId: options.config.clientId } : {}),
+				scopes: ["openid", "profile", "offline_access"],
+				protocol: REMOTE_PROTOCOL_VERSION,
+				minProtocol: REMOTE_MIN_PROTOCOL_VERSION,
+			});
+			response.writeHead(200, {
+				"Content-Type": "application/json",
+				"Cache-Control": "public, max-age=300",
+				"Content-Length": Buffer.byteLength(text),
+			});
+			response.end(text);
+			return true;
+		},
 		onConnection: connection => {
 			const handlers = relay.connect({ send: text => connection.send(text), close: (code, reason) => connection.close(code, reason) }, connection.offeredProtocols);
 			connection.onMessage(text => handlers.message(text));

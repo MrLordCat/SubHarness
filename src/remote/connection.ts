@@ -38,7 +38,8 @@ export type RemoteConnectionState =
 	/** No credential: the user has to sign in. */
 	| { kind: "signedOut" }
 	/** The relay refused this device or this version; reconnecting will not help until something changes. */
-	| { kind: "stopped"; reason: "forbidden" | "update"; message: string; need?: RemoteUpdateNeed };
+	/** code: the relay's error code before it closed, e.g. "conflict" for keys known under another account. */
+	| { kind: "stopped"; reason: "forbidden" | "update"; message: string; need?: RemoteUpdateNeed; code?: string };
 
 export interface RemoteConnectionOptions {
 	/** Relay base URL (`https://…`, `http://127.0.0.1:8098`) or the full `ws(s)://…/v1/ws` URL. */
@@ -395,7 +396,10 @@ export class RemoteConnection {
 				void this.reauthorize();
 				return;
 			case REMOTE_CLOSE.forbidden:
-				this.setState({ kind: "stopped", reason: "forbidden", message: this.lastError?.message ?? (reason || "The relay refused this device.") });
+				this.setState({
+					kind: "stopped", reason: "forbidden", message: this.lastError?.message ?? (reason || "The relay refused this device."),
+					...(this.lastError?.code ? { code: this.lastError.code } : {}),
+				});
 				return;
 			case REMOTE_CLOSE.unsupportedProtocol: {
 				const need = this.lastError?.need ?? (isNeed(reason) ? reason : undefined);

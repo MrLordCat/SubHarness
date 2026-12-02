@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { createServer, type IncomingMessage } from "node:http";
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { Socket } from "node:net";
 
 const WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
@@ -32,6 +32,8 @@ export interface WsServerOptions {
 	maxMessageBytes?: number;
 	/** Picks one of the offered subprotocols; undefined means none is echoed. Default: undefined. */
 	selectProtocol?: (offered: readonly string[]) => string | undefined;
+	/** Handles a plain HTTP request before the built-in answers; true when it wrote the response. */
+	httpRequest?: (request: IncomingMessage, response: ServerResponse) => boolean;
 	onConnection(connection: WsConnection, request: IncomingMessage): void;
 }
 
@@ -445,6 +447,9 @@ export function startWsServer(options: WsServerOptions): Promise<WsServer> {
 	let closing: Promise<void> | undefined;
 
 	const server = createServer((request, response) => {
+		if (options.httpRequest?.(request, response)) {
+			return;
+		}
 		if (pathname(request.url) === path) {
 			response.writeHead(426, { Connection: "Upgrade", Upgrade: "websocket" });
 			response.end("Upgrade Required");

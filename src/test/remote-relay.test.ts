@@ -1,7 +1,7 @@
 import * as assert from "node:assert";
 import { createDeviceKeys, endorseDevice, revokeDevice, seal, signHello, type DeviceKeys } from "../remote/crypto";
 import { DevRelay, startDevRelay } from "../remote/dev-relay";
-import { parseRelayFrame, REMOTE_LIMITS, REMOTE_SUBPROTOCOL, type RelayFrame } from "../remote/protocol";
+import { parseRelayFrame, REMOTE_LIMITS, REMOTE_MIN_PROTOCOL_VERSION, REMOTE_PROTOCOL_VERSION, REMOTE_SUBPROTOCOL, type RelayFrame } from "../remote/protocol";
 
 type FrameOf<T extends RelayFrame["t"]> = Extract<RelayFrame, { t: T }>;
 
@@ -294,6 +294,34 @@ suite("Remote dev relay", () => {
 		now += REMOTE_LIMITS.idleTimeoutMs;
 		relay.sweep();
 		assert.strictEqual((await quiet.waitClosed()).code, 1001);
+	});
+
+	test("GET /v1/config advertises the protocol and only the configured sign-in fields", async () => {
+		const plain = await startDevRelay();
+		try {
+			const response = await fetch(`http://127.0.0.1:${plain.port}/v1/config`);
+			assert.strictEqual(response.status, 200);
+			assert.strictEqual(response.headers.get("content-type"), "application/json");
+			assert.strictEqual(response.headers.get("cache-control"), "public, max-age=300");
+			assert.deepStrictEqual(await response.json(), {
+				service: "nodividin-remote", scopes: ["openid", "profile", "offline_access"],
+				protocol: REMOTE_PROTOCOL_VERSION, minProtocol: REMOTE_MIN_PROTOCOL_VERSION,
+			});
+		} finally {
+			await plain.close();
+		}
+
+		const configured = await startDevRelay({ config: { issuer: "https://id.example", clientId: "4101" } });
+		try {
+			const response = await fetch(`http://127.0.0.1:${configured.port}/v1/config`);
+			assert.strictEqual(response.status, 200);
+			assert.deepStrictEqual(await response.json(), {
+				service: "nodividin-remote", issuer: "https://id.example", clientId: "4101",
+				scopes: ["openid", "profile", "offline_access"], protocol: REMOTE_PROTOCOL_VERSION, minProtocol: REMOTE_MIN_PROTOCOL_VERSION,
+			});
+		} finally {
+			await configured.close();
+		}
 	});
 
 	test("the dev relay serves the protocol over WebSocket", async () => {

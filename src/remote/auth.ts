@@ -1,7 +1,9 @@
 /**
  * Sign-in to the nodividin account (OIDC authorization code + PKCE, public native client) as a VS Code
  * authentication provider. The relay accepts the access token; nothing here touches the network until the
- * user signs in or the remote connection asks for a token.
+ * user signs in or the remote connection asks for a token. The relay's `GET /v1/config` names the issuer and
+ * the client id (ZITADEL generates the id), and the stored session keeps both, so a refresh or a sign-out
+ * works while the relay is unreachable.
  */
 import { createHash, randomBytes } from "node:crypto";
 import * as http from "node:http";
@@ -11,8 +13,9 @@ import * as vscode from "vscode";
 export const NODIVIDIN_AUTH_ID = "nodividin";
 export const NODIVIDIN_AUTH_LABEL = "nodividin";
 export const DEFAULT_NODIVIDIN_ISSUER = "https://id.nodividin.ee";
-export const NODIVIDIN_CLIENT_ID = "subharness-vscode";
 export const NODIVIDIN_SCOPES: readonly string[] = ["openid", "profile", "offline_access"];
+/** `service` of a nodividin Remote relay in its `/v1/config`. */
+export const NODIVIDIN_RELAY_SERVICE = "nodividin-remote";
 /** Path of the vscode:// redirect the identity server sends the browser back to. */
 export const REMOTE_CALLBACK_PATH = "/remote/callback";
 /** Secret with the signed-in session, shared by every window of the profile. */
@@ -27,19 +30,24 @@ const DEFAULT_SIGN_IN_TIMEOUT_MS = 5 * 60_000;
 const CALLBACK_MAX_AGE_MS = 10 * 60_000;
 const EXPIRY_MARGIN_MS = 60_000;
 const DEFAULT_EXPIRES_IN_S = 3600;
+/** The relay serves /v1/config with `Cache-Control: max-age=300`. */
+const RELAY_CONFIG_TTL_MS = 5 * 60_000;
 
-/** Issuer base URL without a trailing slash: SUBHARNESS_REMOTE_ISSUER for development, else the production issuer. */
-export function nodividinIssuer(): string {
+/** SUBHARNESS_REMOTE_ISSUER: a development issuer that wins over the relay's; undefined when unset. */
+export function nodividinIssuerOverride(): string | undefined {
 	const value = process.env.SUBHARNESS_REMOTE_ISSUER?.trim();
-	return (value || DEFAULT_NODIVIDIN_ISSUER).replace(/\/+$/, "");
+	return value ? value.replace(/\/+$/, "") : undefined;
 }
 
 /** What the provider needs from VS Code and the network; everything is injectable for tests. */
 export interface NodividinAuthDeps {
 	/** Profile-wide secret storage; its onDidChange fires in every window. */
 	secrets: Pick<vscode.SecretStorage, "get" | "store" | "delete" | "onDidChange">;
-	/** Issuer base URL without a trailing slash. */
-	issuer(): string;
+	/** Relay base URL (llamacpp.remote.serverUrl); its `/v1/config` names the issuer and the client id. */
+	relayUrl(): string;
+	/** A development issuer (SUBHARNESS_REMOTE_ISSUER) that wins over the relay's; undefined for the relay's. */
+	issuer?(): string | undefined;
+	/** Tests: a client id that wins over the relay's. */
 	clientId?: string;
 	fetch?: typeof fetch;
 	openExternal(uri: string): Thenable<boolean>;
@@ -61,9 +69,19 @@ interface Discovery {
 	endSessionEndpoint?: string;
 }
 
+/** What the relay's `/v1/config` says about signing in; both are optional there. */
+export interface RelaySignInConfig {
+	issuer?: string;
+	clientId?: string;
+}
+
 interface StoredSession {
-	v: 1;
+	v: 2;
+	/** The relay the session was made for; another relay URL does not see it. */
+	relay: string;
 	issuer: string;
+	/** The client id the tokens were issued to; refresh and revocation send it. */
+	clientId: string;
 	sub: string;
 	label: string;
 	accessToken: string;
@@ -109,6 +127,14 @@ class TokenRequestError extends Error {
 	}
 }
 
+/** The relay's sign-in configuration could not be read or does not allow signing in. */
+class RelayConfigError extends Error {
+	constructor(readonly reason: "unreachable" | "unavailable" | "invalid", message: string) {
+		super(message);
+		this.name = "RelayConfigError";
+	}
+}
+
 class SignInTimeoutError extends Error {
 	constructor() {
 		super("Signing in to nodividin timed out.");
@@ -147,6 +173,28 @@ function checkUrl(value: unknown, name: string): string {
 
 function optionalUrl(value: unknown, name: string): string | undefined {
 	return value === undefined || value === null ? undefined : checkUrl(value, name);
+}
+
+/** Checks the body of the relay's `/v1/config`; throws a message the user can act on. */
+export function parseRelayConfig(body: unknown, relay: string): RelaySignInConfig {
+	if (!isRecord(body) || body.service !== NODIVIDIN_RELAY_SERVICE) {
+		throw new RelayConfigError("invalid", `${relay} is not a SubHarness Remote server: its /v1/config does not name the ${NODIVIDIN_RELAY_SERVICE} service. Check the llamacpp.remote.serverUrl setting.`);
+	}
+	const config: RelaySignInConfig = {};
+	if (body.issuer !== undefined && body.issuer !== null) {
+		try {
+			config.issuer = checkUrl(body.issuer, "issuer").replace(/\/+$/, "");
+		} catch (error) {
+			throw new RelayConfigError("invalid", `The sign-in configuration of ${relay} is invalid: ${error instanceof Error ? error.message : String(error)}`);
+		}
+	}
+	if (body.clientId !== undefined && body.clientId !== null) {
+		if (typeof body.clientId !== "string" || !/^\S{1,200}$/.test(body.clientId)) {
+			throw new RelayConfigError("invalid", `The sign-in configuration of ${relay} has an invalid client id.`);
+		}
+		config.clientId = body.clientId;
+	}
+	return config;
 }
 
 /** Server text for a message: a bounded single line. */
@@ -214,7 +262,8 @@ function readIdentity(idToken: string, nonce: string | undefined): { sub: string
 	return { sub, label: label ?? sub };
 }
 
-function parseStored(text: string | undefined, issuer: string): StoredSession | undefined {
+/** The stored session for this relay (and the development issuer, when one is set); older formats are dropped. */
+function parseStored(text: string | undefined, relay: string, issuerOverride: string | undefined): StoredSession | undefined {
 	if (!text) {
 		return undefined;
 	}
@@ -224,16 +273,21 @@ function parseStored(text: string | undefined, issuer: string): StoredSession | 
 	} catch {
 		return undefined;
 	}
-	if (!isRecord(value) || value.v !== 1 || value.issuer !== issuer) {
+	if (!isRecord(value) || value.v !== 2 || value.relay !== relay) {
 		return undefined;
 	}
-	const { sub, label, accessToken, refreshToken, expiresAt, scopes } = value;
+	const { issuer, clientId, sub, label, accessToken, refreshToken, expiresAt, scopes } = value;
+	if (typeof issuer !== "string" || !issuer || (issuerOverride !== undefined && issuer !== issuerOverride) || typeof clientId !== "string" || !clientId) {
+		return undefined;
+	}
 	if (typeof sub !== "string" || !sub || typeof accessToken !== "string" || !accessToken || typeof expiresAt !== "number" || !Number.isFinite(expiresAt)) {
 		return undefined;
 	}
 	return {
-		v: 1,
+		v: 2,
+		relay,
 		issuer,
+		clientId,
 		sub,
 		label: typeof label === "string" && label ? label : sub,
 		accessToken,
@@ -254,6 +308,9 @@ function failureReason(error: unknown): string {
 	if (error instanceof SignInTimeoutError) {
 		return "timeout";
 	}
+	if (error instanceof RelayConfigError) {
+		return `config:${error.reason}`;
+	}
 	if (error instanceof TokenRequestError) {
 		return error.code ? `token:${error.code}` : `token:http_${error.status}`;
 	}
@@ -273,6 +330,8 @@ export class NodividinAuthProvider implements vscode.AuthenticationProvider, vsc
 	private readonly changeEmitter = new vscode.EventEmitter<vscode.AuthenticationProviderAuthenticationSessionsChangeEvent>();
 	readonly onDidChangeSessions = this.changeEmitter.event;
 	private readonly discoveries = new Map<string, Promise<Discovery>>();
+	/** relay → its sign-in configuration, kept as long as the relay allows caching it. */
+	private readonly relayConfigs = new Map<string, { at: number; config: Promise<RelaySignInConfig> }>();
 	private readonly pending = new Map<string, (params: CallbackParams) => void>();
 	private readonly signIns = new Set<(error: Error) => void>();
 	private readonly servers = new Set<http.Server>();
@@ -311,17 +370,18 @@ export class NodividinAuthProvider implements vscode.AuthenticationProvider, vsc
 
 	/** Signs in through the browser and stores the session for every window. */
 	async createSession(scopes: readonly string[]): Promise<vscode.AuthenticationSession> {
-		const issuer = this.deps.issuer();
+		const relay = this.relay();
 		const wanted = [...new Set([...NODIVIDIN_SCOPES, ...scopes])];
 		this.log("remote.auth.signin.start", { scopes: wanted.length });
 		try {
+			const { issuer, clientId } = await this.signInTarget(relay);
 			const discovery = await this.discover(issuer);
-			const { code, flow } = await this.authorize(discovery, wanted);
+			const { code, flow } = await this.authorize(discovery, wanted, clientId);
 			const tokens = await this.requestToken(discovery, {
 				grant_type: "authorization_code",
 				code,
 				redirect_uri: flow.redirectUri,
-				client_id: this.clientId(),
+				client_id: clientId,
 				code_verifier: flow.verifier,
 			});
 			if (!tokens.idToken) {
@@ -329,8 +389,10 @@ export class NodividinAuthProvider implements vscode.AuthenticationProvider, vsc
 			}
 			const identity = readIdentity(tokens.idToken, flow.nonce);
 			const stored: StoredSession = {
-				v: 1,
+				v: 2,
+				relay,
 				issuer,
+				clientId,
 				sub: identity.sub,
 				label: identity.label,
 				accessToken: tokens.accessToken,
@@ -414,6 +476,11 @@ export class NodividinAuthProvider implements vscode.AuthenticationProvider, vsc
 		return this.refreshOnce(true);
 	}
 
+	/** The relay URL changed: each relay has its own session, so this window's view of it changes too. */
+	async relayChanged(): Promise<void> {
+		await this.syncFromStorage();
+	}
+
 	dispose(): void {
 		if (this.disposed) {
 			return;
@@ -432,8 +499,77 @@ export class NodividinAuthProvider implements vscode.AuthenticationProvider, vsc
 		}
 	}
 
-	private clientId(): string {
-		return this.deps.clientId ?? NODIVIDIN_CLIENT_ID;
+	/** Relay base URL without a trailing slash; sessions are kept per relay. */
+	private relay(): string {
+		return this.deps.relayUrl().trim().replace(/\/+$/, "");
+	}
+
+	private issuerOverride(): string | undefined {
+		const value = this.deps.issuer?.()?.trim();
+		return value ? value.replace(/\/+$/, "") : undefined;
+	}
+
+	/** The issuer and client id of a new sign-in: the overrides first, then the relay's `/v1/config`. */
+	private async signInTarget(relay: string): Promise<{ issuer: string; clientId: string }> {
+		const override = this.issuerOverride();
+		if (override && this.deps.clientId) {
+			return { issuer: override, clientId: this.deps.clientId };
+		}
+		const config = await this.relayConfig(relay);
+		const clientId = this.deps.clientId ?? config.clientId;
+		if (!clientId) {
+			let loopback = false;
+			try {
+				loopback = isLoopbackHost(new URL(relay).hostname);
+			} catch {
+				// checked in relayConfig already
+			}
+			throw new RelayConfigError("unavailable", `Sign-in is not configured on this server (${relay}).${loopback ? " A development relay signs in through the SUBHARNESS_REMOTE_DEV_ACCOUNT environment variable instead." : ""}`);
+		}
+		return { issuer: override ?? config.issuer ?? DEFAULT_NODIVIDIN_ISSUER, clientId };
+	}
+
+	private relayConfig(relay: string): Promise<RelaySignInConfig> {
+		const cached = this.relayConfigs.get(relay);
+		if (cached && this.now() - cached.at < RELAY_CONFIG_TTL_MS) {
+			return cached.config;
+		}
+		const config = this.fetchRelayConfig(relay);
+		const entry = { at: this.now(), config };
+		this.relayConfigs.set(relay, entry);
+		config.catch(() => {
+			if (this.relayConfigs.get(relay) === entry) {
+				this.relayConfigs.delete(relay);
+			}
+		});
+		return config;
+	}
+
+	private async fetchRelayConfig(relay: string): Promise<RelaySignInConfig> {
+		try {
+			checkUrl(relay, "relay URL");
+		} catch (error) {
+			throw new RelayConfigError("invalid", `${error instanceof Error ? error.message : String(error)} Check the llamacpp.remote.serverUrl setting.`);
+		}
+		let response: Response;
+		try {
+			response = await this.request(`${relay}/v1/config`, { headers: { Accept: "application/json" } });
+		} catch (error) {
+			this.log("remote.auth.config.failed", { reason: failureReason(error) });
+			throw new RelayConfigError("unreachable", `Could not reach the Remote server ${relay} to sign in. Check the connection and the llamacpp.remote.serverUrl setting.`);
+		}
+		const body: unknown = await response.json().catch(() => undefined);
+		if (response.status === 503) {
+			this.log("remote.auth.config.failed", { reason: "unavailable" });
+			throw new RelayConfigError("unavailable", `Sign-in is not configured on this server (${relay}).`);
+		}
+		if (!response.ok) {
+			this.log("remote.auth.config.failed", { reason: `http_${response.status}` });
+			throw new RelayConfigError("unreachable", `Could not read the sign-in configuration of ${relay}: HTTP ${response.status}.`);
+		}
+		const config = parseRelayConfig(body, relay);
+		this.log("remote.auth.config", { issuer: config.issuer !== undefined, clientId: config.clientId !== undefined });
+		return config;
 	}
 
 	private now(): number {
@@ -478,7 +614,7 @@ export class NodividinAuthProvider implements vscode.AuthenticationProvider, vsc
 	}
 
 	/** Runs the browser part of the sign-in and resolves with the authorization code and the flow it belongs to. */
-	private authorize(discovery: Discovery, scopes: string[]): Promise<{ code: string; flow: FlowParams }> {
+	private authorize(discovery: Discovery, scopes: string[], clientId: string): Promise<{ code: string; flow: FlowParams }> {
 		return new Promise<{ code: string; flow: FlowParams }>((resolve, reject) => {
 			let finished = false;
 			let loopbackStarted = false;
@@ -524,7 +660,7 @@ export class NodividinAuthProvider implements vscode.AuthenticationProvider, vsc
 				};
 				cleanups.push(forget);
 				this.log("remote.auth.browser", { flow: flow.kind });
-				await this.deps.openExternal(this.authorizationUrl(discovery, flow, scopes));
+				await this.deps.openExternal(this.authorizationUrl(discovery, flow, scopes, clientId));
 				return forget;
 			};
 			const newFlow = (kind: FlowParams["kind"], redirectUri: string, state = randomToken(16)): FlowParams => ({
@@ -593,12 +729,12 @@ export class NodividinAuthProvider implements vscode.AuthenticationProvider, vsc
 		});
 	}
 
-	private authorizationUrl(discovery: Discovery, flow: FlowParams, scopes: string[]): string {
+	private authorizationUrl(discovery: Discovery, flow: FlowParams, scopes: string[], clientId: string): string {
 		const url = new URL(discovery.authorizationEndpoint);
 		const challenge = createHash("sha256").update(flow.verifier).digest("base64url");
 		const params: Record<string, string> = {
 			response_type: "code",
-			client_id: this.clientId(),
+			client_id: clientId,
 			redirect_uri: flow.redirectUri,
 			scope: scopes.join(" "),
 			state: flow.state,
@@ -705,7 +841,8 @@ export class NodividinAuthProvider implements vscode.AuthenticationProvider, vsc
 		const discovery = await this.discover(stored.issuer);
 		let tokens: TokenResponse;
 		try {
-			tokens = await this.requestToken(discovery, { grant_type: "refresh_token", refresh_token: stored.refreshToken, client_id: this.clientId() });
+			// The client id the tokens were issued to: the relay need not be reachable for a refresh.
+			tokens = await this.requestToken(discovery, { grant_type: "refresh_token", refresh_token: stored.refreshToken, client_id: stored.clientId });
 		} catch (error) {
 			if (!(error instanceof TokenRequestError && error.status === 400 && error.code === "invalid_grant")) {
 				this.log("remote.auth.refresh.failed", { reason: failureReason(error) });
@@ -778,7 +915,7 @@ export class NodividinAuthProvider implements vscode.AuthenticationProvider, vsc
 				body: new URLSearchParams({
 					token,
 					token_type_hint: stored.refreshToken ? "refresh_token" : "access_token",
-					client_id: this.clientId(),
+					client_id: stored.clientId,
 				}).toString(),
 			}, REVOKE_TIMEOUT_MS);
 			this.log("remote.auth.revoke", { status: response.status });
@@ -788,7 +925,7 @@ export class NodividinAuthProvider implements vscode.AuthenticationProvider, vsc
 	}
 
 	private async readStored(): Promise<StoredSession | undefined> {
-		return parseStored(await this.deps.secrets.get(NODIVIDIN_SESSION_SECRET), this.deps.issuer());
+		return parseStored(await this.deps.secrets.get(NODIVIDIN_SESSION_SECRET), this.relay(), this.issuerOverride());
 	}
 
 	private async writeStored(stored: StoredSession | undefined): Promise<void> {

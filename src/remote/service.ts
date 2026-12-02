@@ -14,7 +14,7 @@ import type { RemoteTaskDecision } from "./chat-host";
 import type { RemoteTaskRequest } from "./chat-protocol";
 import { PushSender } from "./push";
 import { RemoteTaskRunner } from "./tasks";
-import { nodividinIssuer, REMOTE_CALLBACK_PATH, registerNodividinAuth, type NodividinAuthProvider } from "./auth";
+import { nodividinIssuerOverride, REMOTE_CALLBACK_PATH, registerNodividinAuth, type NodividinAuthProvider } from "./auth";
 import { ChannelEndpoint } from "./channel";
 import { ChatChannelHost } from "./chat-host";
 import { RemoteConnection, type RemoteConnectionState } from "./connection";
@@ -28,6 +28,8 @@ import {
 } from "./settings";
 
 const PROJECT_KEY = "llamacpp.remote.projectKey";
+/** relay URL → the account this profile's device keys joined under there. */
+const DEVICE_ACCOUNTS_KEY = "llamacpp.remote.deviceAccounts";
 /** How long a task request waits for the user's answer; the sender waits a little longer. */
 const TASK_DECISION_MS = 10 * 60_000;
 /** Development only: with a loopback relay, connect as this account without signing in. */
@@ -126,7 +128,8 @@ export class RemoteService implements vscode.Disposable {
 		});
 		const registered = registerNodividinAuth({
 			secrets: context.secrets,
-			issuer: nodividinIssuer,
+			relayUrl: remoteServerUrl,
+			issuer: nodividinIssuerOverride,
 			openExternal: uri => vscode.env.openExternal(vscode.Uri.parse(uri)),
 			uriScheme: () => vscode.env.uriScheme,
 			log: (event, data) => this.log(event, data),
@@ -141,12 +144,13 @@ export class RemoteService implements vscode.Disposable {
 			this.changed,
 			this.auth.onDidChangeSessions(() => {
 				void this.refreshAccount();
-				// A sign-in elsewhere lets a signed-out connection try again.
-				if (this.live?.connection.state.kind === "signedOut") {
-					this.live.connection.reconnectNow();
-				}
+				void this.sessionChanged();
 			}),
 			vscode.workspace.onDidChangeConfiguration(event => {
+				if (event.affectsConfiguration(REMOTE_SERVER_URL_SETTING)) {
+					// Sessions are kept per relay.
+					void this.auth.relayChanged().then(() => this.refreshAccount());
+				}
 				if (event.affectsConfiguration(REMOTE_ENABLED_SETTING) || event.affectsConfiguration(REMOTE_SERVER_URL_SETTING)) {
 					void this.apply(true);
 				} else if (event.affectsConfiguration(REMOTE_ACCEPT_TASKS_SETTING)) {
@@ -267,8 +271,74 @@ export class RemoteService implements vscode.Disposable {
 		return key;
 	}
 
+	/** The account the connection signs in as on the current relay; undefined while signed out. */
+	private async currentAccount(): Promise<string | undefined> {
+		const dev = devAccount();
+		if (dev) {
+			return `dev:${dev}`;
+		}
+		const sessions = await this.auth.getSessions().catch(() => []);
+		return sessions[0] ? `nodividin:${sessions[0].account.id}` : undefined;
+	}
+
+	private deviceAccounts(): Record<string, string> {
+		const stored = this.deps.context.globalState.get<unknown>(DEVICE_ACCOUNTS_KEY);
+		return typeof stored === "object" && stored !== null && !Array.isArray(stored)
+			? Object.fromEntries(Object.entries(stored).filter((entry): entry is [string, string] => typeof entry[1] === "string"))
+			: {};
+	}
+
+	/**
+	 * A device id is unique on the relay: keys that joined under one nodividin account are refused (conflict,
+	 * 4403) under another. After a switch of accounts this profile gets new keys and is linked in the new account.
+	 */
+	private async ensureDeviceAccount(): Promise<void> {
+		const account = await this.currentAccount();
+		const bound = this.deviceAccounts()[remoteServerUrl()];
+		if (!account || bound === undefined || bound === account) {
+			return;
+		}
+		this.log("remote.devices.account_changed", {});
+		await this.resetDeviceKeys();
+		void vscode.window.showInformationMessage("SubHarness Remote: you are signed in to another nodividin account, so this VS Code gets new device keys. Link it from a device of that account.");
+	}
+
+	/** New keys on the next start; no relay knows them yet. */
+	private async resetDeviceKeys(): Promise<void> {
+		await forgetDeviceKeys(this.keyStore());
+		await this.deps.context.globalState.update(DEVICE_ACCOUNTS_KEY, undefined);
+	}
+
+	/** The relay accepted the keys under the current account. */
+	private async bindDeviceAccount(): Promise<void> {
+		const account = await this.currentAccount();
+		const relay = remoteServerUrl();
+		const accounts = this.deviceAccounts();
+		if (account && accounts[relay] !== account) {
+			await this.deps.context.globalState.update(DEVICE_ACCOUNTS_KEY, { ...accounts, [relay]: account });
+		}
+	}
+
+	/** A sign-in, sign-out or token refresh: another account needs other keys, a signed-out connection may go on. */
+	private async sessionChanged(): Promise<void> {
+		const live = this.live;
+		if (!live) {
+			return;
+		}
+		const account = await this.currentAccount();
+		const bound = this.deviceAccounts()[remoteServerUrl()];
+		if (account && bound !== undefined && account !== bound) {
+			await this.apply(true);
+			return;
+		}
+		if (this.live?.connection.state.kind === "signedOut") {
+			this.live.connection.reconnectNow();
+		}
+	}
+
 	private async startLive(): Promise<void> {
 		const log = (event: string, data: Record<string, unknown>): void => this.log(event, data);
+		await this.ensureDeviceAccount();
 		const keys = await loadDeviceKeys(this.keyStore(), "vscode", { log });
 		if (this.disposed || !isRemoteEnabled()) {
 			return;
@@ -421,6 +491,7 @@ export class RemoteService implements vscode.Disposable {
 			return;
 		}
 		if (state.kind === "online") {
+			void this.bindDeviceAccount().catch(() => undefined);
 			void live.directory.bootstrap().then(() => {
 				live.presence.reset();
 			}, error => this.log("remote.devices.bootstrap_failed", { message: error instanceof Error ? error.message : String(error) }));
@@ -429,7 +500,23 @@ export class RemoteService implements vscode.Disposable {
 			const side = state.need === "update-server" ? "The relay is older than this version of SubHarness." : "Update SubHarness to keep using Remote.";
 			void vscode.window.showWarningMessage(`SubHarness Remote: ${side}`);
 		}
+		if (state.kind === "stopped" && state.reason === "forbidden" && state.code === "conflict") {
+			void this.keysOfAnotherAccount();
+		}
 		this.update();
+	}
+
+	/** The relay knows these keys under another account (signed in elsewhere with the same profile, or before this check existed). */
+	private async keysOfAnotherAccount(): Promise<void> {
+		this.log("remote.devices.conflict", {});
+		const choice = await vscode.window.showWarningMessage(
+			"SubHarness Remote: this VS Code's device keys belong to another nodividin account. Create new device keys for the account you are signed in to?",
+			"Use New Keys",
+		);
+		if (choice === "Use New Keys") {
+			await this.resetDeviceKeys();
+			await this.apply(true);
+		}
 	}
 
 	private onDirectory(live: Live, snapshot: DeviceDirectorySnapshot): void {
@@ -437,7 +524,8 @@ export class RemoteService implements vscode.Disposable {
 			return;
 		}
 		live.endpoint.dropUntrusted();
-		if (snapshot.trust.selfRevoked) {
+		// The relay reports a device the account blocked as revoked, without a signed revocation.
+		if (snapshot.trust.selfRevoked || snapshot.selfState === "revoked") {
 			void this.revokedHere();
 			return;
 		}
@@ -457,9 +545,9 @@ export class RemoteService implements vscode.Disposable {
 		this.log("remote.service.revoked", {});
 		this.stopLive();
 		this.update();
-		const choice = await vscode.window.showWarningMessage("This VS Code was removed from your Remote devices. Link it again to use Remote here.", "Link Again", "Turn Off Remote");
+		const choice = await vscode.window.showWarningMessage("This VS Code was removed or blocked in your Remote devices. Link it again to use Remote here.", "Link Again", "Turn Off Remote");
 		if (choice === "Link Again") {
-			await forgetDeviceKeys(this.keyStore());
+			await this.resetDeviceKeys();
 			await this.apply(true);
 			await this.linkThisDevice();
 		} else if (choice === "Turn Off Remote") {

@@ -4,7 +4,7 @@
  * `chat` blobs: the init message a viewer would get, written after changes and deleted when a chat stops being
  * shared. Imports nothing from VS Code.
  */
-import type { RemoteConnection } from "./connection";
+import { RemoteRequestError, type RemoteConnection } from "./connection";
 import { seal, sealedSize, type DeviceKeys } from "./crypto";
 import type { DeviceDirectory } from "./devices";
 import { REMOTE_LIMITS, REMOTE_PROTOCOL_VERSION, type BlobKind, type PresenceDescriptor, type RemoteChatSummary, type SealedBlob } from "./protocol";
@@ -112,6 +112,8 @@ export class PresencePublisher {
 	/** chatId → what the stored blob was made from. */
 	private readonly stored = new Map<string, string>();
 	private syncedBlobs = false;
+	/** A relay may ship live chats before offline blobs; until reset() it gets no blob work. */
+	private blobsUnavailable = false;
 	private running: Promise<void> | undefined;
 	private stopped = false;
 
@@ -141,6 +143,7 @@ export class PresencePublisher {
 		this.lastReaders = "";
 		this.stored.clear();
 		this.syncedBlobs = false;
+		this.blobsUnavailable = false;
 		this.changed();
 	}
 
@@ -199,7 +202,16 @@ export class PresencePublisher {
 			this.log("remote.presence.published", { chats: descriptor.chats.length });
 		}
 		// The directory blob carries the same content for when this window is closed.
-		await putBlob(this.options.connection, "directory", this.directoryKey(), await seal(this.options.keys, { kind: "directory", key: this.directoryKey() }, text, this.options.directory.trustedIdentities()));
+		if (this.blobsUnavailable) {
+			return;
+		}
+		try {
+			await putBlob(this.options.connection, "directory", this.directoryKey(), await seal(this.options.keys, { kind: "directory", key: this.directoryKey() }, text, this.options.directory.trustedIdentities()));
+		} catch (error) {
+			if (!this.blobRefused(error)) {
+				throw error;
+			}
+		}
 	}
 
 	private directoryKey(): string {
@@ -217,7 +229,7 @@ export class PresencePublisher {
 	}
 
 	private async writeSnapshots(): Promise<void> {
-		if (!this.ready()) {
+		if (!this.ready() || this.blobsUnavailable) {
 			return;
 		}
 		const chats = await this.options.source.chats();
@@ -225,24 +237,38 @@ export class PresencePublisher {
 		const readers = this.readersKey();
 		if (!this.syncedBlobs) {
 			// Blobs of chats that stopped being shared while this window was closed.
-			const listed = await this.options.connection.request({ t: "blob.list", kind: "chat", prefix: `${this.directoryKey()}/` });
-			if (listed.t === "blobs") {
-				for (const item of listed.items) {
-					const chatId = item.key.split("/")[2];
-					if (chatId && !shared.has(chatId)) {
-						await this.options.connection.request({ t: "blob.delete", kind: "chat", key: item.key });
+			try {
+				const listed = await this.options.connection.request({ t: "blob.list", kind: "chat", prefix: `${this.directoryKey()}/` });
+				if (listed.t === "blobs") {
+					for (const item of listed.items) {
+						const chatId = item.key.split("/")[2];
+						if (chatId && !shared.has(chatId)) {
+							await this.options.connection.request({ t: "blob.delete", kind: "chat", key: item.key });
+						}
 					}
 				}
+				this.syncedBlobs = true;
+			} catch (error) {
+				if (this.blobRefused(error)) {
+					return;
+				}
+				throw error;
 			}
-			this.syncedBlobs = true;
 		}
 		for (const chatId of [...this.stored.keys()]) {
 			if (!shared.has(chatId)) {
 				const key = this.chatKey(chatId);
 				this.stored.delete(chatId);
 				if (key) {
-					await this.options.connection.request({ t: "blob.delete", kind: "chat", key }).catch(() => undefined);
-					this.log("remote.snapshots.deleted", {});
+					try {
+						await this.options.connection.request({ t: "blob.delete", kind: "chat", key });
+						this.log("remote.snapshots.deleted", {});
+					} catch (error) {
+						if (this.blobRefused(error)) {
+							return;
+						}
+						// A failed delete is not worth stopping the other snapshots for.
+					}
 				}
 			}
 		}
@@ -262,10 +288,29 @@ export class PresencePublisher {
 				this.stored.set(chat.id, made);
 				continue;
 			}
-			await putBlob(this.options.connection, "chat", key, sealed);
-			this.stored.set(chat.id, made);
-			this.log("remote.snapshots.written", { size: sealedSize(sealed) });
+			try {
+				await putBlob(this.options.connection, "chat", key, sealed);
+				this.stored.set(chat.id, made);
+				this.log("remote.snapshots.written", { size: sealedSize(sealed) });
+			} catch (error) {
+				if (this.blobRefused(error)) {
+					return;
+				}
+				throw error;
+			}
 		}
+	}
+
+	/** True when the relay refused blob work: remember it so this connection skips blobs until reset(). */
+	private blobRefused(error: unknown): boolean {
+		if (!(error instanceof RemoteRequestError && error.code === "forbidden")) {
+			return false;
+		}
+		if (!this.blobsUnavailable) {
+			this.blobsUnavailable = true;
+			this.log("remote.blobs.unavailable", {});
+		}
+		return true;
 	}
 
 	private log(event: string, data: Record<string, unknown>): void {

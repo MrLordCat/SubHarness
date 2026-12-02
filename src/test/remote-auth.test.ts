@@ -7,6 +7,7 @@ import {
 	NODIVIDIN_CALLBACK_SECRET,
 	NODIVIDIN_SESSION_SECRET,
 	NodividinAuthProvider,
+	parseRelayConfig,
 	REMOTE_CALLBACK_PATH,
 	type NodividinAuthDeps,
 } from "../remote/auth";
@@ -49,6 +50,9 @@ interface TokenCheck {
 }
 
 interface StoredSession {
+	relay: string;
+	issuer: string;
+	clientId: string;
 	sub: string;
 	label: string;
 	accessToken: string;
@@ -67,13 +71,22 @@ function unsignedJwt(payload: Record<string, unknown>): string {
 	return `${encode({ alg: "none", typ: "JWT" })}.${encode(payload)}.sig`;
 }
 
-/** A fake OpenID provider: discovery, authorization code with PKCE, rotating refresh tokens and revocation. */
+/**
+ * A fake relay config endpoint and OpenID provider in one server: `/v1/config`, discovery, authorization code
+ * with PKCE, rotating refresh tokens and revocation.
+ */
 class FakeOidcServer {
 	readonly codes = new Map<string, IssuedCode>();
 	readonly refreshTokens = new Set<string>();
 	readonly revoked: string[] = [];
 	readonly checks: TokenCheck[] = [];
-	readonly requests = { discovery: 0, token: 0, revoke: 0 };
+	readonly requests = { config: 0, discovery: 0, token: 0, revoke: 0 };
+	/** client_id of every token and revocation request. */
+	readonly clientIds: string[] = [];
+	/** ZITADEL generates numeric client ids; the relay publishes this one. */
+	clientId = "312345678901234567";
+	/** Replaces the relay's answer to /v1/config. */
+	config: { status: number; body: unknown } | undefined;
 	username = "alice@example.test";
 	subject = "user-1";
 	/** Leaves the nonce out of the ID token. */
@@ -112,6 +125,7 @@ class FakeOidcServer {
 	}
 
 	resetRequests(): void {
+		this.requests.config = 0;
 		this.requests.discovery = 0;
 		this.requests.token = 0;
 		this.requests.revoke = 0;
@@ -129,6 +143,16 @@ class FakeOidcServer {
 
 	private async handle(request: http.IncomingMessage, response: http.ServerResponse): Promise<void> {
 		const url = new URL(request.url ?? "/", "http://127.0.0.1");
+		if (request.method === "GET" && url.pathname === "/v1/config") {
+			this.requests.config += 1;
+			const answer = this.config ?? {
+				status: 200,
+				body: { service: "nodividin-remote", issuer: this.origin, clientId: this.clientId, scopes: ["openid", "profile", "offline_access"], protocol: 1, minProtocol: 1 },
+			};
+			response.writeHead(answer.status, { "Content-Type": "application/json", "Cache-Control": "public, max-age=300" });
+			response.end(JSON.stringify(answer.body));
+			return;
+		}
 		if (request.method === "GET" && url.pathname === "/.well-known/openid-configuration") {
 			this.requests.discovery += 1;
 			this.json(response, 200, {
@@ -147,6 +171,7 @@ class FakeOidcServer {
 		if (request.method === "POST" && url.pathname === "/revoke") {
 			this.requests.revoke += 1;
 			const form = new URLSearchParams(await readBody(request));
+			this.clientIds.push(form.get("client_id") ?? "");
 			const token = form.get("token");
 			if (token) {
 				this.revoked.push(token);
@@ -159,6 +184,7 @@ class FakeOidcServer {
 
 	private async token(request: http.IncomingMessage, response: http.ServerResponse): Promise<void> {
 		const form = new URLSearchParams(await readBody(request));
+		this.clientIds.push(form.get("client_id") ?? "");
 		const grant = form.get("grant_type");
 		if (grant === "authorization_code") {
 			const code = form.get("code") ?? "";
@@ -260,12 +286,15 @@ suite("Remote auth", () => {
 	});
 
 	/** One provider with its own browser and log, sharing the suite's secret storage. */
-	function harness(waiting: () => Promise<Answer> = keepWaiting, options: { now?: () => number; timeoutMs?: number } = {}): Harness {
+	function harness(waiting: () => Promise<Answer> = keepWaiting, options: { now?: () => number; timeoutMs?: number; relay?: string; issuer?: string; fetch?: typeof fetch } = {}): Harness {
 		const opened: string[] = [];
 		const logs: Array<[string, Record<string, unknown>]> = [];
 		const deps: NodividinAuthDeps = {
 			secrets,
-			issuer: () => server.origin,
+			// The fake serves the relay's /v1/config as well as the identity provider.
+			relayUrl: () => options.relay ?? server.origin,
+			issuer: () => options.issuer,
+			...(options.fetch ? { fetch: options.fetch } : {}),
 			openExternal: async uri => {
 				opened.push(uri);
 				return true;
@@ -307,7 +336,7 @@ suite("Remote auth", () => {
 		assert.strictEqual(`${authorization.origin}${authorization.pathname}`, `${server.origin}/authorize`);
 		const params = authorization.searchParams;
 		assert.strictEqual(params.get("response_type"), "code");
-		assert.strictEqual(params.get("client_id"), "subharness-vscode");
+		assert.strictEqual(params.get("client_id"), server.clientId, "the client id the relay publishes");
 		assert.strictEqual(params.get("redirect_uri"), "vscode://mrlordcat.llama-vscode-chat/remote/callback");
 		assert.strictEqual(params.get("code_challenge_method"), "S256");
 		assert.strictEqual(params.get("scope"), "openid profile offline_access");
@@ -324,9 +353,87 @@ suite("Remote auth", () => {
 		assert.strictEqual(session.account.label, "alice@example.test");
 		assert.strictEqual(server.requests.token, 1);
 		assert.deepStrictEqual(server.checks, [{ pkce: true, redirectUri: true }]);
-		assert.strictEqual(storedSession(await secrets.get(NODIVIDIN_SESSION_SECRET)).accessToken, session.accessToken);
+		assert.deepStrictEqual(server.clientIds, [server.clientId]);
+		const stored = storedSession(await secrets.get(NODIVIDIN_SESSION_SECRET));
+		assert.strictEqual(stored.accessToken, session.accessToken);
+		assert.deepStrictEqual({ relay: stored.relay, issuer: stored.issuer, clientId: stored.clientId }, { relay: server.origin, issuer: server.origin, clientId: server.clientId });
 		const sessions = await provider.getSessions();
 		assert.deepStrictEqual(sessions.map(value => value.accessToken), [session.accessToken]);
+	});
+
+	test("reads the relay's sign-in configuration once per five minutes", async () => {
+		const clock = { now: 1_700_000_000_000 };
+		const { provider, opened } = harness(keepWaiting, { now: () => clock.now });
+		await signIn(provider, opened);
+		await signIn(provider, opened);
+		assert.strictEqual(server.requests.config, 1);
+		clock.now += 5 * 60_000;
+		server.clientId = "999";
+		await signIn(provider, opened);
+		assert.strictEqual(server.requests.config, 2);
+		assert.strictEqual(new URL(opened.at(-1)!).searchParams.get("client_id"), "999");
+		assert.strictEqual(storedSession(await secrets.get(NODIVIDIN_SESSION_SECRET)).clientId, "999");
+	});
+
+	test("a relay without sign-in, a foreign server and an unreachable relay fail the sign-in clearly", async () => {
+		const cases: Array<{ answer: { status: number; body: unknown } | "unreachable"; error: RegExp }> = [
+			{ answer: { status: 503, body: { error: { code: "CONFIG_UNAVAILABLE", message: "sign-in is not configured on this relay" } } }, error: /Sign-in is not configured on this server/ },
+			// The dev relay publishes no client id: it signs in through SUBHARNESS_REMOTE_DEV_ACCOUNT.
+			{ answer: { status: 200, body: { service: "nodividin-remote", protocol: 1, minProtocol: 1 } }, error: /Sign-in is not configured on this server.*SUBHARNESS_REMOTE_DEV_ACCOUNT/ },
+			{ answer: { status: 200, body: { service: "something-else", clientId: "1" } }, error: /is not a SubHarness Remote server/ },
+			{ answer: { status: 200, body: { service: "nodividin-remote", clientId: "has space" } }, error: /invalid client id/ },
+			{ answer: { status: 500, body: {} }, error: /HTTP 500/ },
+			{ answer: "unreachable", error: /Could not reach the Remote server/ },
+		];
+		for (const { answer, error } of cases) {
+			server.config = answer === "unreachable" ? undefined : answer;
+			const offline = (() => Promise.reject(new TypeError("fetch failed"))) as typeof fetch;
+			const { provider, opened, logs } = harness(keepWaiting, answer === "unreachable" ? { fetch: offline } : {});
+			await assert.rejects(provider.createSession([]), error);
+			assert.strictEqual(opened.length, 0, "no browser opens");
+			assert.ok(logs.some(([event, data]) => event === "remote.auth.signin.failed" && String(data.reason).startsWith("config:")), JSON.stringify(logs));
+		}
+		assert.strictEqual(server.requests.discovery, 0);
+	});
+
+	test("parses the relay's configuration strictly", () => {
+		assert.deepStrictEqual(parseRelayConfig({ service: "nodividin-remote", issuer: "https://id.example/", clientId: "42", protocol: 1 }, "https://relay"), { issuer: "https://id.example", clientId: "42" });
+		assert.deepStrictEqual(parseRelayConfig({ service: "nodividin-remote" }, "https://relay"), {});
+		assert.throws(() => parseRelayConfig({ service: "nodividin-remote", issuer: "http://id.example" }, "https://relay"), /must use https/);
+		assert.throws(() => parseRelayConfig({ service: "nodividin-remote", clientId: "" }, "https://relay"), /invalid client id/);
+		assert.throws(() => parseRelayConfig({ service: "nodividin-remote", clientId: 42 }, "https://relay"), /invalid client id/);
+		assert.throws(() => parseRelayConfig([], "https://relay"), /not a SubHarness Remote server/);
+	});
+
+	test("refresh and sign-out use the stored client id while the relay's configuration is unavailable", async () => {
+		const clock = { now: 1_700_000_000_000 };
+		const { provider, opened } = harness(keepWaiting, { now: () => clock.now });
+		const { session } = await signIn(provider, opened);
+		const issued = server.clientId;
+		server.config = { status: 503, body: { error: { code: "CONFIG_UNAVAILABLE" } } };
+		server.clientId = "changed-later";
+		server.resetRequests();
+		clock.now += 3600_000;
+		const refreshed = await provider.accessToken();
+		assert.ok(refreshed && refreshed !== session.accessToken, "a refreshed token");
+		await provider.removeSession(session.id);
+		assert.strictEqual(server.requests.config, 0, "the relay was not asked");
+		assert.deepStrictEqual(server.clientIds.slice(-2), [issued, issued]);
+		assert.strictEqual(server.requests.revoke, 1);
+	});
+
+	test("the development issuer wins over the relay's, and each relay keeps its own session", async () => {
+		server.config = { status: 200, body: { service: "nodividin-remote", issuer: "https://id.elsewhere.example", clientId: "7" } };
+		const { provider, opened } = harness(keepWaiting, { issuer: `${server.origin}/` });
+		const { session } = await signIn(provider, opened);
+		assert.strictEqual(server.requests.discovery, 1, "discovery at the development issuer");
+		assert.strictEqual(new URL(opened[0]).searchParams.get("client_id"), "7");
+		assert.strictEqual(storedSession(await secrets.get(NODIVIDIN_SESSION_SECRET)).issuer, server.origin);
+		assert.deepStrictEqual((await provider.getSessions()).map(value => value.id), [session.id]);
+		const otherRelay = harness(keepWaiting, { issuer: server.origin, relay: "https://relay.other.example" });
+		assert.deepStrictEqual(await otherRelay.provider.getSessions(), [], "another relay does not see the session");
+		const otherIssuer = harness(keepWaiting, { issuer: "https://id.other.example" });
+		assert.deepStrictEqual(await otherIssuer.provider.getSessions(), [], "another development issuer does not see it");
 	});
 
 	test("hands a callback from another window to the window that is signing in", async () => {
@@ -464,7 +571,7 @@ suite("Remote auth", () => {
 		const sessions = await provider.getSessions();
 		assert.deepStrictEqual(sessions.map(value => value.id), [session.id]);
 		assert.strictEqual(sessions[0].accessToken, session.accessToken);
-		assert.deepStrictEqual(server.requests, { discovery: 0, token: 0, revoke: 0 });
+		assert.deepStrictEqual(server.requests, { config: 0, discovery: 0, token: 0, revoke: 0 });
 	});
 
 	test("refreshes an expiring token once and announces the change", async () => {

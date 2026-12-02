@@ -6,7 +6,7 @@
 import type { HostMessage, WebviewMessage } from "../chat/shared/protocol";
 import type { ChannelEndpoint } from "./channel";
 import { RemoteChatClient } from "./chat-client";
-import type { RelayEvent, RemoteConnection } from "./connection";
+import { RemoteRequestError, type RelayEvent, type RemoteConnection } from "./connection";
 import { openSealed, type DeviceKeys } from "./crypto";
 import type { DeviceDirectory } from "./devices";
 import { getBlob } from "./presence";
@@ -74,6 +74,15 @@ export function parsePresenceDescriptor(text: string): PresenceDescriptor | unde
 		projectKey: value.projectKey, project: value.project, machine: value.machine, app: value.app, protocol: value.protocol,
 		chats, acceptTasks: value.acceptTasks, taskModels,
 	};
+}
+
+/** The relay refused this request; a relay without blobs answers every blob.* like this. */
+function isForbidden(error: unknown): boolean {
+	return error instanceof RemoteRequestError && error.code === "forbidden";
+}
+
+function errorCode(error: unknown): string {
+	return error instanceof RemoteRequestError ? error.code : "unknown";
 }
 
 export interface RemoteAccountOptions {
@@ -220,35 +229,44 @@ export class RemoteAccountView {
 				await this.addOnline(entry);
 			}
 		}
-		const blobs = await connection.request({ t: "blob.list", kind: "directory", prefix: "" });
-		if (blobs.t === "blobs") {
-			const seen = new Set<string>();
-			for (const item of blobs.items) {
-				seen.add(item.key);
-				const known = this.offline.get(item.key);
-				if (known && known.updatedAt >= item.updatedAt) {
-					continue;
-				}
-				const writer = this.writer(item.writer);
-				if (!writer || !item.key.startsWith(`${item.writer}/`)) {
-					continue;
-				}
-				try {
-					const sealed = JSON.parse(await getBlob(connection, "directory", item.key)) as SealedBlob;
-					const descriptor = parsePresenceDescriptor((await openSealed(this.options.keys, sealed, writer, { kind: "directory", key: item.key })).text);
-					if (descriptor && `${item.writer}/${descriptor.projectKey}` === item.key) {
-						this.offline.set(item.key, { descriptor, updatedAt: item.updatedAt });
+		// Directory blobs are best effort: a relay without them still lists the online projects.
+		try {
+			const blobs = await connection.request({ t: "blob.list", kind: "directory", prefix: "" });
+			if (blobs.t === "blobs") {
+				const seen = new Set<string>();
+				for (const item of blobs.items) {
+					seen.add(item.key);
+					const known = this.offline.get(item.key);
+					if (known && known.updatedAt >= item.updatedAt) {
+						continue;
 					}
-				} catch (error) {
-					// Written before this device was linked; the window shares it again when it next connects.
-					this.log("remote.client.directory_unreadable", { message: error instanceof Error ? error.message : String(error) });
+					const writer = this.writer(item.writer);
+					if (!writer || !item.key.startsWith(`${item.writer}/`)) {
+						continue;
+					}
+					try {
+						const sealed = JSON.parse(await getBlob(connection, "directory", item.key)) as SealedBlob;
+						const descriptor = parsePresenceDescriptor((await openSealed(this.options.keys, sealed, writer, { kind: "directory", key: item.key })).text);
+						if (descriptor && `${item.writer}/${descriptor.projectKey}` === item.key) {
+							this.offline.set(item.key, { descriptor, updatedAt: item.updatedAt });
+						}
+					} catch (error) {
+						if (isForbidden(error)) {
+							throw error;
+						}
+						// Written before this device was linked; the window shares it again when it next connects.
+						this.log("remote.client.directory_unreadable", { message: error instanceof Error ? error.message : String(error) });
+					}
+				}
+				for (const key of [...this.offline.keys()]) {
+					if (!seen.has(key)) {
+						this.offline.delete(key);
+					}
 				}
 			}
-			for (const key of [...this.offline.keys()]) {
-				if (!seen.has(key)) {
-					this.offline.delete(key);
-				}
-			}
+		} catch (error) {
+			// Once per load, and only the code: this repeats on every presence change.
+			this.log("remote.client.directory_unavailable", { code: errorCode(error) });
 		}
 		this.publish();
 	}

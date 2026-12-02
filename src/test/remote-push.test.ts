@@ -172,4 +172,36 @@ suite("remote push sender", () => {
 		const forged = await seal(stranger, { kind: "push", key: "" }, JSON.stringify(payload), [phone.keys.identity]);
 		assert.strictEqual(await openPushPayload(phone.keys, phone.directory, { sealed: forged }), undefined);
 	});
+
+	test("a relay that refuses push pauses sends for 15 minutes and is tried again after that", async () => {
+		await relay!.close();
+		const unavailable: { blobs?: boolean; push?: boolean } = { push: true };
+		relay = await startDevRelay({ unavailable });
+		const { window } = await pair();
+		const logs: Array<{ event: string; data: Record<string, unknown> }> = [];
+		let clock = 10_000_000;
+		const push = new PushSender({
+			connection: window.connection, keys: window.keys, directory: window.directory,
+			ref: () => `${window.keys.identity.deviceId}/project-1`,
+			watching: () => new Set<string>(),
+			enabled: () => true,
+			now: () => clock,
+			log: (event, data) => logs.push({ event, data }),
+		});
+
+		assert.strictEqual(await push.send(notice), 0);
+		assert.strictEqual(relay!.relay.pushes.length, 0);
+		assert.strictEqual(logs.filter(entry => entry.event === "remote.push.unavailable").length, 1);
+
+		// Inside the pause nothing is sent, and the refusal is not logged again.
+		clock += 15 * 60_000 - 1;
+		assert.strictEqual(await push.send(notice), 0);
+		assert.strictEqual(logs.filter(entry => entry.event === "remote.push.unavailable").length, 1);
+
+		// After the pause the relay is asked again; this one now accepts push.
+		clock += 1;
+		unavailable.push = false;
+		assert.strictEqual(await push.send(notice), 1);
+		assert.strictEqual(relay!.relay.pushes.length, 1);
+	});
 });

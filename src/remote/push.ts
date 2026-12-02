@@ -3,7 +3,7 @@
  * to the relay, which delivers it through the push provider without being able to read it. Imports nothing
  * from Node or VS Code, so the remote client opens payloads with the same code.
  */
-import type { RemoteConnection } from "./connection";
+import { RemoteRequestError, type RemoteConnection } from "./connection";
 import { openSealed, seal, sealedSize, type DeviceKeys } from "./crypto";
 import type { DeviceDirectory } from "./devices";
 import {
@@ -53,6 +53,8 @@ const TITLE_CHARS = 100;
 const TEXT_CHARS = 500;
 /** The same event is announced once per this window. */
 const DEDUPE_MS = 15_000;
+/** After the relay refuses a push, do not ask again for this long. */
+const UNAVAILABLE_MS = 15 * 60_000;
 /** Bound of the dedupe map even when the clock does not move (tests, a stuck clock). */
 const DEDUPE_ENTRIES = 64;
 /** Bounds openPushPayload accepts; they are wider than what send() writes. */
@@ -63,6 +65,8 @@ const MAX_SEALED_TEXT = 256 * 1024;
 export class PushSender {
 	/** Dedupe key → when it was sent; small, old entries are dropped on each send. */
 	private readonly recent = new Map<string, number>();
+	/** A relay without push refuses every send; no send is attempted before this time. */
+	private pausedUntil = 0;
 
 	constructor(private readonly options: PushSenderOptions) {}
 
@@ -80,6 +84,10 @@ export class PushSender {
 		if (!this.options.enabled() || !this.options.connection.online) {
 			return 0;
 		}
+		const now = this.now();
+		if (now < this.pausedUntil) {
+			return 0;
+		}
 		const watching = this.options.watching();
 		const self = this.options.keys.identity.deviceId;
 		// Windows show the chat themselves; watching devices have it open live.
@@ -88,7 +96,6 @@ export class PushSender {
 		if (targets.length === 0) {
 			return 0;
 		}
-		const now = this.now();
 		if (!this.remember(`${notice.category}\n${notice.chatId ?? ""}\n${notice.taskId ?? ""}`, now)) {
 			return 0;
 		}
@@ -109,6 +116,12 @@ export class PushSender {
 				await this.options.connection.request({ t: "push.send", toDevice: target.deviceId, category: notice.category, sealed });
 				sent += 1;
 			} catch (error) {
+				if (error instanceof RemoteRequestError && error.code === "forbidden") {
+					// The relay has no push yet: stop asking and log once per pause.
+					this.pausedUntil = this.now() + UNAVAILABLE_MS;
+					this.log("remote.push.unavailable", {});
+					return sent;
+				}
 				// One unreachable phone does not stop the others; the log never carries the notice itself.
 				this.log("remote.push.failed", { category: notice.category, reason: messageOf(error) });
 			}
