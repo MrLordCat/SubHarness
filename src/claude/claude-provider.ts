@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import * as vscode from "vscode";
 import { modelInformation } from "../providers/model-descriptor";
-import { isHistoryReset, isProviderSwitch } from "../providers/provider-switch";
+import { isHistoryReset, isProviderSwitch, isSubagentRun } from "../providers/provider-switch";
 
 import type { SDKUserMessage } from "@anthropic-ai/claude-agent-sdk" with { "resolution-mode": "import" };
 import { buildCacheDiagnostics, promptCacheUsageFromCacheReads } from "../context/cache-diagnostics";
@@ -1438,6 +1438,8 @@ export class ClaudeChatModelProvider implements vscode.LanguageModelChatProvider
 		}
 
 		const conversationId = normalizeConversationId(options.modelOptions?._conversationId);
+		// The chat cannot resume a subagent's session after a reload, so it is not saved where Claude Code lists sessions.
+		const subagentRun = isSubagentRun(options.modelOptions);
 		const copilotTurnIndex = normalizeTurnIndex(
 			options.modelOptions?._turnIndex
 		);
@@ -1486,6 +1488,7 @@ export class ClaudeChatModelProvider implements vscode.LanguageModelChatProvider
 						contextTarget,
 						runtimeKey,
 						conversationId,
+						ephemeral: subagentRun,
 						copilotTurnIndex,
 						userSignatures,
 						cwd,
@@ -1537,6 +1540,7 @@ export class ClaudeChatModelProvider implements vscode.LanguageModelChatProvider
 						contextTarget,
 						runtimeKey,
 						conversationId,
+						ephemeral: subagentRun,
 						copilotTurnIndex,
 						userSignatures,
 						cwd,
@@ -1612,6 +1616,7 @@ export class ClaudeChatModelProvider implements vscode.LanguageModelChatProvider
 				contextTarget,
 				runtimeKey,
 				conversationId,
+				ephemeral: subagentRun,
 				copilotTurnIndex,
 				userSignatures,
 				cwd,
@@ -1743,6 +1748,7 @@ export class ClaudeChatModelProvider implements vscode.LanguageModelChatProvider
 				contextTarget,
 				runtimeKey,
 				conversationId,
+				ephemeral: subagentRun,
 				copilotTurnIndex,
 				userSignatures,
 				cwd,
@@ -1980,6 +1986,7 @@ export class ClaudeChatModelProvider implements vscode.LanguageModelChatProvider
 						contextTarget,
 						runtimeKey,
 						conversationId,
+						ephemeral: subagentRun,
 						copilotTurnIndex,
 						userSignatures,
 						cwd,
@@ -2113,6 +2120,8 @@ export class ClaudeChatModelProvider implements vscode.LanguageModelChatProvider
 		contextTarget: number;
 		runtimeKey: string;
 		conversationId?: string;
+		/** A subagent run: its SDK session is never written to disk, so it stays out of Claude Code's history. */
+		ephemeral?: boolean;
 		copilotTurnIndex?: number;
 		userSignatures: string[];
 		cwd: string;
@@ -2150,7 +2159,7 @@ export class ClaudeChatModelProvider implements vscode.LanguageModelChatProvider
 			effort: value.effort,
 			...(value.safety.maxAgentTurns > 0 ? { maxTurns: value.safety.maxAgentTurns } : {}),
 			maxCumulativeInputTokens: value.safety.maxCumulativeInputTokens,
-			persistSession: this.durableSessionsEnabled(),
+			persistSession: this.durableSessionsEnabled() && value.ephemeral !== true,
 			resumeSessionId: value.resumeSessionId,
 			resumeSessionAt: value.resumeSessionAt,
 			logSink: this.logSink,

@@ -4,7 +4,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import * as vscode from "vscode";
 import { prepareSharedHandoff, resolveProviderSwitchContextTokens, resolveSharedContextLimit, setFollowedCodexContext, sharedContextBudget } from "../context/provider-handoff";
-import { isHistoryReset, isProviderSwitch } from "../providers/provider-switch";
+import { isHistoryReset, isProviderSwitch, isSubagentRun } from "../providers/provider-switch";
 
 import { buildCacheDiagnostics } from "../context/cache-diagnostics";
 import { calculatePromptCacheUsage } from "../context/usage";
@@ -402,6 +402,11 @@ export function resolveCodexSessionPersistence(value: {
 		persistProviderSessionsOverride,
 		codexEphemeralThreadsOverride,
 	};
+}
+
+/** A subagent's thread is never resumed after a reload; an ephemeral one stays out of Codex's history. */
+export function codexThreadIsEphemeral(persistence: { useEphemeralThreads: boolean }, modelOptions: Readonly<Record<string, unknown>> | undefined): boolean {
+	return persistence.useEphemeralThreads || isSubagentRun(modelOptions);
 }
 
 export function assertCodexThreadPersistence(requestedEphemeral: boolean, returnedEphemeral: unknown): boolean {
@@ -1238,7 +1243,7 @@ export class CodexChatModelProvider implements vscode.LanguageModelChatProvider,
 			persistProviderSessions: config.inspect<boolean>("persistProviderSessions"),
 			codexEphemeralThreads: config.inspect<boolean>("codexEphemeralThreads"),
 		});
-		const useEphemeralThreads = persistence.useEphemeralThreads;
+		const useEphemeralThreads = codexThreadIsEphemeral(persistence, options.modelOptions);
 		const dynamicToolSet = buildCodexDynamicTools(options.tools ?? [], {
 			deferNonCoreTools: config.get<boolean>("codexDeferNonCoreTools", true) !== false,
 		});

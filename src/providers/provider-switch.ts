@@ -19,3 +19,15 @@ export function isProviderSwitch(modelOptions: Readonly<Record<string, unknown>>
 export function isHistoryReset(modelOptions: Readonly<Record<string, unknown>> | undefined): boolean {
 	return modelOptions?.[HISTORY_RESET_OPTION] === true;
 }
+
+/** Set by the chat on every request of a subagent run, which the composite keeps apart from the parent chat. */
+export const SUBAGENT_INVOCATION_OPTION = "_subagentInvocationId";
+
+/**
+ * A subagent run: nothing resumes its native session after a reload, so providers keep it in memory only and
+ * it does not show up in the history of Codex or Claude Code.
+ */
+export function isSubagentRun(modelOptions: Readonly<Record<string, unknown>> | undefined): boolean {
+	const value = modelOptions?.[SUBAGENT_INVOCATION_OPTION];
+	return typeof value === "string" && value.trim() !== "";
+}

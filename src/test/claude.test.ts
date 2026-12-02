@@ -1417,7 +1417,7 @@ function claudeChatFixture(account?: ClaudeAccountIdentity, memento = new FakeCl
 	provider: ClaudeChatModelProvider;
 	clients: FakeClaudeToolSession[];
 	events: string[];
-	send(messages: readonly vscode.LanguageModelChatRequestMessage[], tools: readonly vscode.LanguageModelChatTool[], strict?: boolean): Promise<void>;
+	send(messages: readonly vscode.LanguageModelChatRequestMessage[], tools: readonly vscode.LanguageModelChatTool[], strict?: boolean, modelOptions?: Record<string, unknown>): Promise<void>;
 } {
 	const clients: FakeClaudeToolSession[] = [];
 	const events: string[] = [];
@@ -1450,11 +1450,11 @@ function claudeChatFixture(account?: ClaudeAccountIdentity, memento = new FakeCl
 		provider,
 		clients,
 		events,
-		send: async (messages, tools, strict = false) => {
+		send: async (messages, tools, strict = false, modelOptions) => {
 			await provider.provideLanguageModelChatResponse(model, messages, {
 				toolMode: vscode.LanguageModelChatToolMode.Auto,
 				tools,
-				modelOptions: {
+				modelOptions: modelOptions ?? {
 					_conversationId: "claude-tools-chat",
 					...(strict ? { _aabStrictTools: true } : {}),
 				},
@@ -1509,6 +1509,20 @@ suite("Claude tool catalog growth", () => {
 			assert.ok(names.every(name => name.endsWith("(Claude 2)")), names.join(", "));
 		} finally {
 			setSubagentModelProfiles("claude", []);
+			fixture.provider.dispose();
+		}
+	});
+
+	test("a subagent run's SDK session is never written to disk, while the chat's own session is", async () => {
+		const fixture = claudeChatFixture();
+		try {
+			await fixture.send([claudeUser("FIRST")], [claudeTool("read_file")]);
+			assert.strictEqual(fixture.clients[0].options.persistSession, true);
+			// The composite drops the parent's conversation id from a subagent's requests.
+			await fixture.send([claudeUser("SUBTASK")], [claudeTool("read_file")], true, { _subagentInvocationId: "chat-subagent-call-1", _aabStrictTools: true });
+			assert.strictEqual(fixture.clients.length, 2);
+			assert.strictEqual(fixture.clients[1].options.persistSession, false);
+		} finally {
 			fixture.provider.dispose();
 		}
 	});

@@ -27,6 +27,7 @@ import {
 	mergeCodexTurnSteps,
 	normalizeCodexRuntimeCwd,
 	resolveCodexSessionPersistence,
+	codexThreadIsEphemeral,
 	shouldRecoverCodexFailedToolTurn,
 	shouldRecoverCodexToolTurnException,
 } from "../codex/codex-provider";
@@ -1881,6 +1882,13 @@ suite("Codex subscription provider", () => {
 			persistProviderSessionsOverride: true,
 			codexEphemeralThreadsOverride: false,
 		});
+	});
+
+	test("a subagent run gets an ephemeral Codex thread even with durable sessions on", () => {
+		const durable = { useEphemeralThreads: false };
+		assert.strictEqual(codexThreadIsEphemeral(durable, { _conversationId: "chat-1" }), false);
+		assert.strictEqual(codexThreadIsEphemeral(durable, { _subagentInvocationId: "chat-subagent-call-1" }), true);
+		assert.strictEqual(codexThreadIsEphemeral({ useEphemeralThreads: true }, undefined), true);
 	});
 
 	test("resolves the contributed VS Code defaults to durable Codex threads", () => {

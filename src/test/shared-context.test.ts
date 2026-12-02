@@ -8,7 +8,7 @@ import { ConversationHistory, mergeConversationHistory } from "../providers/conv
 import { prepareSharedHandoff, resolveProviderSwitchContextTokens, sharedContextBudget, sharedImageName } from "../context/provider-handoff";
 import { cocoUserAnchors, CocoSessionStore } from "../coco/session-store";
 import { conversationUserAnchors } from "../providers/conversation-anchors";
-import { PROVIDER_SWITCH_OPTION } from "../providers/provider-switch";
+import { isSubagentRun, PROVIDER_SWITCH_OPTION, SUBAGENT_INVOCATION_OPTION } from "../providers/provider-switch";
 import { CursorSessionStore } from "../cursor/session-store";
 
 const user = vscode.LanguageModelChatMessage.User, assistant = vscode.LanguageModelChatMessage.Assistant;
@@ -35,6 +35,14 @@ suite("Shared provider context", () => {
 			assert.deepStrictEqual(loads, ["existing-native-id"]); assert.strictEqual(restored.fresh, false); assert.strictEqual(restored.deltaStart, 2);
 		} finally { store.dispose(); await fs.rm(root, { recursive: true, force: true }); }
 	});
+	test("a subagent run is told apart by its invocation id, so providers keep its native session in memory only", () => {
+		assert.strictEqual(SUBAGENT_INVOCATION_OPTION, "_subagentInvocationId");
+		assert.strictEqual(isSubagentRun({ _subagentInvocationId: "chat-subagent-call-1" }), true);
+		assert.strictEqual(isSubagentRun({ _conversationId: "chat-1" }), false);
+		assert.strictEqual(isSubagentRun({ _subagentInvocationId: "  " }), false);
+		assert.strictEqual(isSubagentRun(undefined), false);
+	});
+
 	test("Coco anchors ignore host-only updates and text-part boundaries", () => {
 		const a = [user("RULE <context>old terminal</context>"), assistant("DONE"), user("NEXT")];
 		const b = [user([new vscode.LanguageModelTextPart("RULE "), new vscode.LanguageModelTextPart("<context>new terminal</context>")]), assistant("DONE"), user("NEXT")];
