@@ -47,6 +47,8 @@ const SCENARIOS = [
 	{ name: "sidebar-320-models", width: 320, height: 800, params: { count: "8" }, actions: [{ click: ".composer .picker-trigger" }] },
 	{ name: "sidebar-320-history", width: 320, height: 800, params: { count: "8" }, actions: [{ click: ".history-trigger" }] },
 	{ name: "sidebar-320-changes", width: 320, height: 800, params: { count: "8" }, actions: [{ click: ".changes-panel summary, .changes-toggle" }] },
+	{ name: "context-popup-summary", width: 420, height: 900, params: { count: "8", summaryModel: "deepseek-flash" }, actions: [{ click: ".context-trigger" }, { wait: 300 }] },
+	{ name: "context-popup-summary-light-320", width: 320, height: 800, params: { theme: "light", count: "8", summaryModel: "opencode::gone" }, actions: [{ click: ".context-trigger" }, { wait: 300 }] },
 	// A message with "danger" makes the fake host hold a call; Always allow then lists its kind in the Tools picker.
 	{ name: "approval-always-allow", width: 420, height: 900, params: { count: "2" }, actions: [{ focus: ".composer textarea" }, { type: "run the danger command" }, { key: "Enter" }, { wait: 500 }, { scrollTo: ".approval-card" }] },
 	{ name: "tools-always-allowed", width: 420, height: 900, params: { count: "2" }, actions: [{ focus: ".composer textarea" }, { type: "run the danger command" }, { key: "Enter" }, { wait: 500 }, { click: ".approval-always" }, { wait: 400 }, { click: ".tool-picker .picker-trigger" }, { wait: 300 }, { type: "always" }, { wait: 300 }] },

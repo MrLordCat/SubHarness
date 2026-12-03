@@ -82,12 +82,29 @@ export interface ChatSummaryWriter {
 	write(prompt: CompactionSummaryPrompt, token: vscode.CancellationToken): Promise<string>;
 }
 
+export interface ChatSummaryOptions {
+	/** False when the user picked the summary model: DeepSeek's API is then not tried first. */
+	deepSeek?: boolean;
+}
+
 export type ChatSummarizer = (
 	plan: ChatCompactionPlan,
 	token: vscode.CancellationToken,
 	/** Writers tried in order; a single writer is a list of one. */
 	writer?: ChatSummaryWriter | readonly ChatSummaryWriter[],
+	options?: ChatSummaryOptions,
 ) => Promise<ChatCompactionSummary>;
+
+/** `llamacpp.chat.compactionModel`: empty for the automatic order, this for the model taking the chat over, else a model id. */
+export const COMPACTION_MODEL_CHAT = "chat";
+/** The setting, relative to the `llamacpp` section. */
+export const COMPACTION_MODEL_SETTING = "chat.compactionModel";
+
+/** Who writes the compaction summary, as the setting holds it: "" automatic, "chat", or a model id. */
+export function compactionModelSetting(config: { get<T>(key: string): T | undefined }): string {
+	const value = config.get<unknown>(COMPACTION_MODEL_SETTING);
+	return typeof value === "string" ? value.trim() : "";
+}
 
 export function estimateTextTokens(text: string): number {
 	return estimateSharedMessageTokens(vscode.LanguageModelChatMessage.User(text));
@@ -447,14 +464,14 @@ function writerList(writers: ChatSummaryWriter | readonly ChatSummaryWriter[] | 
  * DeepSeek writes the summary when a key is set. When it cannot (no key, an error, an empty balance), the writers
  * tried next in order (a local llama.cpp model, then the chat model taking the chat over); the extractive summary
  * is the last resort. An empty DeepSeek balance is remembered for 30 minutes instead of retried every compaction.
- * The result says why.
+ * With `deepSeek: false` (the user picked the summary model) the writers go first. The result says why.
  */
 export function createChatSummarizer(deps: ChatSummarizerDeps): ChatSummarizer {
 	const request = deps.request ?? requestDeepSeekCompactionSummary;
 	const now = deps.now ?? Date.now;
 	/** Per API key: until when its empty balance is not asked again. */
 	const balanceSkips = new Map<string, number>();
-	return async (plan, token, writers) => {
+	return async (plan, token, writers, options) => {
 		const dropped = toOpenAIMessages(plan.dropped);
 		const input: DeepSeekCompactionRequestInput = {
 			previousSummary: plan.previousSummary,
@@ -464,8 +481,11 @@ export function createChatSummarizer(deps: ChatSummarizerDeps): ChatSummarizer {
 			maxOutputTokens: CHAT_COMPACTION_OUTPUT_TOKENS,
 		};
 		const failures: string[] = [];
-		const apiKey = await deps.apiKey().catch(() => undefined);
-		if (apiKey) {
+		// A summary model the user picked replaces DeepSeek's API, which then needs neither a key nor a balance.
+		const apiKey = options?.deepSeek === false ? undefined : await deps.apiKey().catch(() => undefined);
+		if (options?.deepSeek === false) {
+			// Nothing to report: the user's choice, not a failure.
+		} else if (apiKey) {
 			const until = balanceSkips.get(apiKey);
 			if (until !== undefined && now() < until) {
 				const reason = `DeepSeek balance is empty; skipped until ${clockTime(until)}.`;
@@ -498,7 +518,7 @@ export function createChatSummarizer(deps: ChatSummarizerDeps): ChatSummarizer {
 					throw new vscode.CancellationError();
 				}
 				const summary = validateCompactionSummary(text, CHAT_COMPACTION_SUMMARY_MAX_CHARS, writer.name);
-				return { summary, method: "model", summaryModel: writer.name, fallbackReason: failures.join(" ") };
+				return { summary, method: "model", summaryModel: writer.name, fallbackReason: failures.join(" ") || undefined };
 			} catch (error) {
 				// Only Stop ends the compaction; a writer whose provider cancelled on its own is one more failure.
 				if (token.isCancellationRequested) {
@@ -520,6 +540,8 @@ export interface CompactChatOptions {
 	plan?: ChatCompactionPlan;
 	/** Writers tried in order when DeepSeek cannot; a single writer is a list of one. */
 	writer?: ChatSummaryWriter | readonly ChatSummaryWriter[];
+	/** False skips DeepSeek's API: the user picked the summary model. */
+	deepSeek?: boolean;
 	/** The chat log the summary names, so the model can look up details it left out. */
 	transcriptPath?: string;
 	/** Call ids whose results stay stubbed; the active compaction's when absent. */
@@ -534,7 +556,7 @@ export async function compactChatHistory(history: readonly ChatMessage[], option
 	if (!plan) {
 		return undefined;
 	}
-	const result = await options.summarize(plan, options.token, options.writer);
+	const result = await options.summarize(plan, options.token, options.writer, options.deepSeek === false ? { deepSeek: false } : undefined);
 	if (options.token.isCancellationRequested) {
 		throw new vscode.CancellationError();
 	}

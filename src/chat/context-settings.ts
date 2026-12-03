@@ -10,8 +10,9 @@ import {
 	SHARED_CONTEXT_MIN,
 } from "../context/provider-handoff";
 import type { ChatContextSettingsSource } from "./chat-controller";
+import { compactionModelSetting, COMPACTION_MODEL_SETTING } from "./compaction";
 
-const WATCHED = ["sharedContextLength", "sharedContextFollowCodex", "codexWorkingContextTarget", "providerSwitchContextTokens"];
+const WATCHED = ["sharedContextLength", "sharedContextFollowCodex", "codexWorkingContextTarget", "providerSwitchContextTokens", COMPACTION_MODEL_SETTING];
 
 function clamp(value: number, minimum: number, maximum: number): number {
 	return Math.floor(Math.min(maximum, Math.max(minimum, value)));
@@ -44,6 +45,7 @@ export function createChatContextSettingsSource(): ChatContextSettingsSource & v
 				switchTokens: resolveProviderSwitchContextTokens(config),
 				switchMin: SHARED_CONTEXT_MIN,
 				switchMax: SHARED_CONTEXT_MAX,
+				compactionModel: compactionModelSetting(config),
 			};
 		},
 		update: async change => {
@@ -53,6 +55,8 @@ export function createChatContextSettingsSource(): ChatContextSettingsSource & v
 				...(change.shared === undefined ? [] : [config.update("sharedContextLength", clamp(change.shared, CODEX_WORKING_CONTEXT_MIN, SHARED_CONTEXT_MAX), global)]),
 				...(change.followCodex === undefined ? [] : [config.update("sharedContextFollowCodex", change.followCodex, global)]),
 				...(change.switchTokens === undefined ? [] : [config.update("providerSwitchContextTokens", clamp(change.switchTokens, SHARED_CONTEXT_MIN, SHARED_CONTEXT_MAX), global)]),
+				// The default is stored as no value, so the setting does not show as changed.
+				...(change.compactionModel === undefined ? [] : [config.update(COMPACTION_MODEL_SETTING, change.compactionModel.trim() || undefined, global)]),
 			]);
 		},
 		onDidChange: changes.event,

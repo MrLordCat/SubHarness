@@ -3365,7 +3365,7 @@ suite("chat controller", () => {
 	test("sends the context settings with init and saves only valid changes from the popup", async () => {
 		let settings: ChatContextSettings = {
 			shared: 258_400, sharedMin: 131_072, sharedMax: 1_048_576, followCodex: false,
-			switchTokens: 250_000, switchMin: 32_768, switchMax: 1_048_576,
+			switchTokens: 250_000, switchMin: 32_768, switchMax: 1_048_576, compactionModel: "",
 		};
 		const updates: ChatContextSettingsChange[] = [];
 		const changed = new vscode.EventEmitter<void>();
@@ -3389,9 +3389,9 @@ suite("chat controller", () => {
 		assert.deepStrictEqual(updates, [{ shared: 400_000, followCodex: true }]);
 		assert.deepStrictEqual(current.webview.ofType("contextSettings")[0].settings, { ...settings, shared: 400_000, followCodex: true });
 
-		current.webview.receive({ type: "saveContextSettings", change: { shared: -5, switchTokens: 1.5 } });
+		current.webview.receive({ type: "saveContextSettings", change: { shared: -5, switchTokens: 1.5, compactionModel: 7 } });
 		await waitFor(() => current.webview.ofType("contextSettings").length === 2, "ignored values");
-		assert.deepStrictEqual(updates.at(-1), {}, "negative and fractional token counts are dropped");
+		assert.deepStrictEqual(updates.at(-1), {}, "negative and fractional token counts and a non-text model are dropped");
 		current.webview.receive({ type: "saveContextSettings" });
 
 		settings = { ...settings, codexModel: "gpt-5.5", codexWindow: 475_000 };
@@ -3399,6 +3399,11 @@ suite("chat controller", () => {
 		await waitFor(() => current.webview.ofType("contextSettings").length === 3, "followed window");
 		assert.strictEqual(current.webview.ofType("contextSettings")[2].settings.codexWindow, 475_000);
 		assert.strictEqual(updates.length, 2, "a message without a change is not parsed");
+
+		current.webview.receive({ type: "saveContextSettings", change: { compactionModel: "opencode::flash" } });
+		await waitFor(() => current.webview.ofType("contextSettings").length === 4, "summary model");
+		assert.deepStrictEqual(updates.at(-1), { compactionModel: "opencode::flash" });
+		assert.strictEqual(current.webview.ofType("contextSettings")[3].settings.compactionModel, "opencode::flash");
 		changed.dispose();
 	});
 
@@ -3541,6 +3546,77 @@ suite("chat controller", () => {
 		const summaryText = messageText(backend.requests[2].messages[0]);
 		assert.ok(summaryText.includes(JSON.stringify(current.store.logPath(sessionId))), "the summary names the chat log");
 		assert.match(summaryText, /verbatim[^\n]*\n\[1\] First question/);
+	});
+
+	/** Two turns, the second on Claude after a long first answer, with the summary model the setting names. */
+	async function compactWithSummaryModel(summaryModel: string, writerReply: string, dir = root) {
+		const written = [
+			"## Objective", "Answer both questions.", "## Completed", "- Answered the first question.", "## Decisions", "(none)",
+			"## Files and symbols", "(none)", "## Verification", "(none)", "## Failed approaches", "(none)", "## Constraints", "(none)",
+			"## Open work", "- Answer the second question.",
+		].join("\n");
+		const reply = (text: string): Round => progress => progress.report(new vscode.LanguageModelTextPart(text));
+		// A failing writer's reply comes first, then the model taking over writes the summary.
+		const summaries = writerReply ? [reply(writerReply), reply(written)] : [reply(written)];
+		const backend = new FakeBackend([reply("x".repeat(2_000)), ...summaries, reply("second reply")]);
+		let deepSeekCalls = 0;
+		const current = createHarness(dir, backend, undefined, undefined, {
+			compaction: {
+				summarize: createChatSummarizer({
+					apiKey: async () => "sk-test",
+					userAgent: "test-agent",
+					request: async () => { deepSeekCalls += 1; throw new Error("DeepSeek must not be asked"); },
+				}),
+				limits: () => ({ triggerTokens: 50, targetTokens: 100 }),
+				summaryModel: () => summaryModel,
+			},
+		});
+		harness = current;
+		const finished = (): number => current.webview.ofType("run").filter(message => !message.run.running).length;
+		current.webview.receive({ type: "send", text: "First question" });
+		await waitFor(() => finished() === 1, "first turn");
+		current.webview.receive({ type: "selectModel", modelId: "claude::smart" });
+		await waitFor(() => current.webview.ofType("models").some(message => message.selectedModelId === "claude::smart"), "model selection");
+		current.webview.receive({ type: "send", text: "Second question" });
+		await waitFor(() => finished() === 2, "second turn");
+		const assistant2 = current.webview.ofType("messageAdded").map(message => message.message).find(message => message.role === "assistant" && message.turn === 2);
+		assert.ok(assistant2);
+		const compaction = current.webview.ofType("partAdded").filter(message => message.messageId === assistant2.id).map(message => message.part)[0];
+		if (compaction?.kind !== "compaction") {
+			throw new Error("expected a compaction part");
+		}
+		return { backend, compaction, deepSeekCalls };
+	}
+
+	test("the summary model the user picked writes the summary instead of DeepSeek", async () => {
+		const { backend, compaction, deepSeekCalls } = await compactWithSummaryModel("codex::fast", "");
+
+		assert.strictEqual(deepSeekCalls, 0, "a picked model replaces DeepSeek even with a key set");
+		assert.deepStrictEqual(backend.requests.map(request => request.modelId), ["codex::fast", "codex::fast", "claude::smart"]);
+		assert.strictEqual(compaction.method, "model");
+		assert.strictEqual(compaction.summaryModel, "Fast (Codex)");
+		assert.strictEqual(compaction.fallbackReason, undefined);
+	});
+
+	test("a picked summary model that fails or is gone falls back to the model taking over", async () => {
+		const failing = await compactWithSummaryModel("codex::fast", "not a summary");
+		assert.strictEqual(failing.deepSeekCalls, 0);
+		assert.deepStrictEqual(failing.backend.requests.map(request => request.modelId), ["codex::fast", "codex::fast", "claude::smart", "claude::smart"]);
+		assert.strictEqual(failing.compaction.summaryModel, "Smart (Claude)");
+		assert.match(failing.compaction.fallbackReason ?? "", /^Fast \(Codex\): /);
+		harness?.controller.dispose();
+		harness?.webview.dispose();
+		await harness?.store.flush();
+		harness = undefined;
+
+		// A fresh store, so the second chat does not open the first.
+		const second = path.join(root, "second");
+		await fs.mkdir(second);
+		const gone = await compactWithSummaryModel("opencode::flash", "", second);
+		assert.strictEqual(gone.deepSeekCalls, 0);
+		assert.deepStrictEqual(gone.backend.requests.map(request => request.modelId), ["codex::fast", "claude::smart", "claude::smart"]);
+		assert.strictEqual(gone.compaction.summaryModel, "Smart (Claude)");
+		assert.match(gone.compaction.fallbackReason ?? "", /^opencode::flash: the chosen summary model is not available/);
 	});
 
 	test("does not compact when the same model continues", async () => {

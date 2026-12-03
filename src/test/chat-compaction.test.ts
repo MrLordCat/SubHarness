@@ -16,6 +16,7 @@ import {
 	withSummaryTimeout,
 	type ChatCompactionLimits,
 	type ChatCompactionPlan,
+	type ChatSummarizer,
 	type ChatSummarizerDeps,
 	type ChatSummaryWriter,
 } from "../chat/compaction";
@@ -544,6 +545,44 @@ suite("chat compaction", () => {
 		assert.deepStrictEqual(calls, ["Local", "Chat"]);
 		assert.strictEqual(result.summaryModel, "Chat");
 		assert.strictEqual(result.fallbackReason, "No DeepSeek API key is set. Local: local model crashed");
+	});
+
+	test("createChatSummarizer leaves DeepSeek out when the user picked the summary model", async () => {
+		const calls: string[] = [];
+		let keyAsked = false;
+		const source = new vscode.CancellationTokenSource();
+		const summarize = createChatSummarizer({
+			apiKey: async () => { keyAsked = true; return "sk-test"; },
+			userAgent: "test-agent",
+			request: async () => { calls.push("DeepSeek"); return { content: VALID_SUMMARY, inputChars: 0 }; },
+		});
+		const result = await summarize(planForSummarizer(), source.token, [
+			summaryWriter("OpenCode", async () => { calls.push("OpenCode"); return VALID_SUMMARY; }),
+		], { deepSeek: false });
+		source.dispose();
+
+		assert.deepStrictEqual(calls, ["OpenCode"]);
+		assert.strictEqual(keyAsked, false, "no key is read for an API that is not used");
+		assert.strictEqual(result.method, "model");
+		assert.strictEqual(result.summaryModel, "OpenCode");
+		assert.strictEqual(result.fallbackReason, undefined, "the user's choice is not a fallback");
+	});
+
+	test("compactChatHistory passes the user's summary choice to the summarizer", async () => {
+		const seen: unknown[] = [];
+		const source = new vscode.CancellationTokenSource();
+		const summarize: ChatSummarizer = async (_plan, _token, _writer, options) => {
+			seen.push(options);
+			return { summary: "CHAT SUMMARY", method: "model", summaryModel: "OpenCode" };
+		};
+		const history = equalCostHistory();
+		const total = history.map(estimateChatMessageTokens).reduce((sum, cost) => sum + cost, 0);
+		const limits: ChatCompactionLimits = { triggerTokens: total - 1, targetTokens: 18_200, fixedTokens: 100 };
+		await compactChatHistory(history, { limits, summarize, token: source.token, deepSeek: false });
+		await compactChatHistory(history, { limits, summarize, token: source.token });
+		source.dispose();
+
+		assert.deepStrictEqual(seen, [{ deepSeek: false }, undefined]);
 	});
 
 	test("a local writer that times out is skipped for the chat model", async () => {

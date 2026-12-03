@@ -216,6 +216,8 @@ let contextSettings: ChatContextSettings = {
 	shared: 258_400, sharedMin: 131_072, sharedMax: 1_048_576,
 	followCodex: harnessParams.get("followCodex") !== "0", codexModel: "gpt-6.2-sol", codexWindow: 475_000,
 	switchTokens: 250_000, switchMin: 32_768, switchMax: 1_048_576,
+	// ?summaryModel=deepseek-flash picks the compaction writer; "chat" for the chat model.
+	compactionModel: harnessParams.get("summaryModel") ?? "",
 };
 let nextId = 0;
 let turn = Math.ceil(messages.length / 2);

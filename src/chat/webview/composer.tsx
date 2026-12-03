@@ -448,7 +448,7 @@ export function Composer({
 						<div class="composer-status">
 							<QuotaIndicator quota={quota} provider={selectedGroup?.provider} onRefresh={onRefreshQuota} />
 							{cache ? <span class={`cache-indicator cache-${cache.level}`} title={cache.title}>{cache.text}</span> : null}
-							<ContextIndicator context={context} title={contextTitle} settings={contextSettings} />
+							<ContextIndicator context={context} title={contextTitle} settings={contextSettings} models={models} />
 						</div>
 						<div class="composer-buttons">
 							{run.running && !run.stopping && !onCancel ? (

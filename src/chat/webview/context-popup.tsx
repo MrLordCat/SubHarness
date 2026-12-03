@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "preact/hooks";
-import type { ChatContextSettings, ChatContextSettingsChange } from "../shared/protocol";
+import type { ChatContextSettings, ChatContextSettingsChange, ChatModelGroup } from "../shared/protocol";
 import { postMessage } from "./api";
 import { formatTokens } from "./format";
 import { popupPlacement, useDismiss, useKeepInView } from "./popup";
@@ -10,12 +10,18 @@ interface ContextIndicatorProps {
 	title?: string;
 	/** Absent when the host offers no settings; the indicator is then plain text. */
 	settings: ChatContextSettings | undefined;
+	/** The models that may write the compaction summary. */
+	models?: readonly ChatModelGroup[];
 }
+
+/** Values of `compactionModel` besides a model id; they match COMPACTION_MODEL_CHAT on the host. */
+const SUMMARY_AUTO = "";
+const SUMMARY_CHAT = "chat";
 
 const SLIDER_STEP = 1_024;
 
 /** The context indicator; a click opens the shared-context and model-switch sliders. */
-export function ContextIndicator({ context, settings, title = "Prompt tokens / context window" }: ContextIndicatorProps) {
+export function ContextIndicator({ context, settings, models = [], title = "Prompt tokens / context window" }: ContextIndicatorProps) {
 	const [open, setOpen] = useState(false);
 	const [placement, setPlacement] = useState<"above" | "below">("above");
 	// Values while a slider is dragged; they are saved when it is released.
@@ -43,6 +49,10 @@ export function ContextIndicator({ context, settings, title = "Prompt tokens / c
 	// Until Codex reports a window the slider value applies, so it stays editable.
 	const following = settings.followCodex && settings.codexWindow !== undefined;
 	const sharedShown = following ? settings.codexWindow ?? shared : shared;
+	// A chosen model no longer listed (its provider is off) stays selectable, so the choice is not lost silently.
+	const summaryModel = settings.compactionModel;
+	const summaryListed = summaryModel === SUMMARY_AUTO || summaryModel === SUMMARY_CHAT
+		|| models.some(group => group.models.some(model => model.id === summaryModel));
 	const codexLabel = settings.codexWindow === undefined
 		? "no Codex Sol window known yet"
 		: `${formatTokens(settings.codexWindow)}${settings.codexModel ? `, ${settings.codexModel}` : ""}`;
@@ -118,6 +128,33 @@ export function ContextIndicator({ context, settings, title = "Prompt tokens / c
 							onChange={event => save({ switchTokens: Number(event.currentTarget.value) })}
 						/>
 						<div class="context-hint">A model taking over a longer chat gets it compacted first.</div>
+					</div>
+					<div class="context-setting">
+						<div class="context-setting-head">
+							<span class="context-setting-label">Summary by</span>
+						</div>
+						<select
+							class="context-select"
+							aria-label="Model that writes the compaction summary"
+							value={summaryModel}
+							onChange={event => save({ compactionModel: event.currentTarget.value })}
+						>
+							<option value={SUMMARY_AUTO}>Automatic</option>
+							<option value={SUMMARY_CHAT}>The chat model</option>
+							{summaryListed ? null : <option value={summaryModel}>{`${summaryModel} (not available)`}</option>}
+							{models.map(group => (
+								<optgroup key={group.provider} label={group.provider}>
+									{group.models.map(model => <option key={model.id} value={model.id}>{model.name}</option>)}
+								</optgroup>
+							))}
+						</select>
+						<div class="context-hint">
+							{summaryModel === SUMMARY_AUTO
+								? "DeepSeek's API when a key is set, then a local llama.cpp model, then the chat model."
+								: summaryModel === SUMMARY_CHAT
+									? "The model taking the chat over writes it; DeepSeek's API is not used."
+									: "This model writes it, the chat model when it cannot; DeepSeek's API is not used."}
+						</div>
 					</div>
 				</div>
 			) : null}

@@ -188,6 +188,8 @@ export interface ChatContextSettings {
 	switchTokens: number;
 	switchMin: number;
 	switchMax: number;
+	/** Who writes the compaction summary: "" automatic, "chat" the model taking over, else a model id. */
+	compactionModel: string;
 }
 
 /** A change from the context popup; absent fields stay as they are. */
@@ -195,6 +197,7 @@ export interface ChatContextSettingsChange {
 	shared?: number;
 	followCodex?: boolean;
 	switchTokens?: number;
+	compactionModel?: string;
 }
 
 /** A message sent while the agent works; it is delivered after the current tool round. */

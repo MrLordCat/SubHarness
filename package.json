@@ -342,6 +342,12 @@
 					"maximum": 1048576,
 					"description": "Optional cap on the working context of a SubHarness chat in TOKENS, as the provider counts them. The chat cleans its history when a request would fill 90% of the model's context window, or this value when it is lower; the default leaves the ceiling to the model. A new request is checked before it is sent, and a running turn before each later tool round, so a long turn is cleaned when it reaches the ceiling instead of at the next message. A cleaning brings the history down to about 60% of the ceiling, at most what a new provider session replays (llamacpp.providerSwitchContextTokens): older tool results that are stale (a file read that was edited or read again later, a command or check that ran again, lookups from earlier requests, large results two requests old) become a one-line stub, then older turns are summarized, during a turn also its earlier tool rounds. The next request starts the provider's session again from the cleaned history, so the cache is rebuilt once per cleaning. The full history stays in the chat. Values below 64000 count as 64000; zero turns cleaning off."
 				},
+				"llamacpp.chat.compactionModel": {
+					"type": "string",
+					"default": "",
+					"scope": "application",
+					"description": "Who writes the summary when a SubHarness chat is compacted. Empty: DeepSeek's API when a key is set, then a local llama.cpp model with room for the evidence, then the chat model. \"chat\": the model taking the chat over. A model id (for example an OpenCode model): that model writes it and the chat model takes over when it cannot; DeepSeek's API is not used. The chat's context popup picks it from the model list. The extractive summary stays the last resort."
+				},
 				"llamacpp.journalImageRetention": {
 					"type": "integer",
 					"default": 100,

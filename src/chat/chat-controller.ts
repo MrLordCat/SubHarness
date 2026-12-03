@@ -6,7 +6,7 @@ import { runAgentTurn, type AgentTurnSink, type ChatToolExecutor } from "./agent
 import { renderAttachments, type AttachmentContent } from "./attachments";
 import { interruptedAnswerDigest } from "./retry-digest";
 import type { ChatWebviewBridge } from "./chat-view";
-import { accountlessModelId, compactChatHistory, estimateTextTokens, pickLocalSummaryModel, planChatCompaction, previousModelId, withSummaryTimeout, type ChatCompactionLimits, type ChatSummarizer, type ChatSummaryWriter } from "./compaction";
+import { accountlessModelId, compactChatHistory, COMPACTION_MODEL_CHAT, estimateTextTokens, pickLocalSummaryModel, planChatCompaction, previousModelId, withSummaryTimeout, type ChatCompactionLimits, type ChatSummarizer, type ChatSummaryWriter } from "./compaction";
 import { cleaningPaysOff, CONTEXT_CLEANING_MIN_SAVING_RATIO, CONTEXT_CLEANING_REPLAY_RATIO, estimateRequestTokens, measuredTokenScale, modelCleaningBudget, planContextCleaning, providerTokenScale, staleOnlyCompaction, type ChatCleaningEvent } from "./context-cleaning";
 import { chatRequestBreakdown, type ChatRequestBreakdownEvent } from "./request-breakdown";
 import { activeCompaction, systemMessage, type ChatCompactionPart } from "./lm-messages";
@@ -181,6 +181,8 @@ export interface ChatCompactionDeps {
 	onCleaned?(event: ChatCleaningEvent): void;
 	/** Told what the first request of every turn spends its tokens on, after the cleaning. */
 	onRequestBreakdown?(event: ChatRequestBreakdownEvent): void;
+	/** `llamacpp.chat.compactionModel`: "" for the automatic order, "chat" for the model taking over, else a model id. */
+	summaryModel?(): string;
 }
 
 const ACTIVE_SESSION_KEY = "llamacpp.chat.activeSession";
@@ -623,6 +625,7 @@ export function parseWebviewMessage(value: unknown): WebviewMessage | undefined 
 					...(shared === undefined ? {} : { shared }),
 					...(typeof change.followCodex === "boolean" ? { followCodex: change.followCodex } : {}),
 					...(switchTokens === undefined ? {} : { switchTokens }),
+					...(typeof change.compactionModel === "string" && change.compactionModel.length <= 512 ? { compactionModel: change.compactionModel } : {}),
 				},
 			};
 		}
@@ -2946,7 +2949,7 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 				try {
 					const summary = await compactChatHistory(plan.stubbed, {
 						limits, summarize: compaction.summarize, token, plan: summaryPlan,
-						writer: this._summaryWriters(model),
+						...this._summaryWriters(model),
 						transcriptPath: this._deps.store.logPath(running.sessionId),
 						staleResults: plan.staleResults,
 						staleArguments: plan.staleArguments,
@@ -3078,7 +3081,7 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 		try {
 			const part = await compactChatHistory(history, {
 				limits, summarize: compaction.summarize, token, plan,
-				writer: this._summaryWriters(model),
+				...this._summaryWriters(model),
 				transcriptPath: this._deps.store.logPath(running.sessionId),
 			});
 			if (!part) {
@@ -3113,13 +3116,36 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 		}
 	}
 
-	/** The writers of this chat's summary in order: a local llama.cpp model with room for the evidence, then the model taking the chat over. */
-	private _summaryWriters(model: vscode.LanguageModelChatInformation): ChatSummaryWriter[] {
-		const local = pickLocalSummaryModel(this._models, model.id);
-		return [
-			...(local ? [withSummaryTimeout(this._summaryWriter(local))] : []),
-			this._summaryWriter(model),
-		];
+	/**
+	 * Who writes this chat's summary, in order. Automatic: DeepSeek's API when a key is set, a local llama.cpp model
+	 * with room for the evidence, then the model taking the chat over. A model the user picked (an OpenCode model,
+	 * say) replaces DeepSeek's API and the local model; the model taking over stays the fallback.
+	 */
+	private _summaryWriters(model: vscode.LanguageModelChatInformation): { writer: ChatSummaryWriter[]; deepSeek?: false } {
+		const choice = this._deps.compaction?.summaryModel?.().trim() ?? "";
+		if (!choice) {
+			const local = pickLocalSummaryModel(this._models, model.id);
+			return {
+				writer: [
+					...(local ? [withSummaryTimeout(this._summaryWriter(local))] : []),
+					this._summaryWriter(model),
+				],
+			};
+		}
+		if (choice === COMPACTION_MODEL_CHAT) {
+			return { writer: [this._summaryWriter(model)], deepSeek: false };
+		}
+		// The same model of another account counts too: the setting names the model, not the account.
+		const chosen = this._models.find(candidate => candidate.id === choice)
+			?? this._models.find(candidate => accountlessModelId(candidate.id) === accountlessModelId(choice));
+		if (chosen?.id === model.id) {
+			return { writer: [this._summaryWriter(model)], deepSeek: false };
+		}
+		const first: ChatSummaryWriter = chosen ? this._summaryWriter(chosen) : {
+			name: choice,
+			write: () => Promise.reject(new Error("the chosen summary model is not available (its provider is off or signed out)")),
+		};
+		return { writer: [first, this._summaryWriter(model)], deepSeek: false };
 	}
 
 	/** A model as a summary writer: it gets the compaction prompt, no tools and no history. */
