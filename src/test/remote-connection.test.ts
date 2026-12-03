@@ -1,5 +1,5 @@
 import * as assert from "node:assert";
-import { RemoteConnection, RemoteRequestError, relaySocketUrl, type RemoteConnectionState, type WebSocketLike } from "../remote/connection";
+import { isAccountReset, RemoteConnection, RemoteRequestError, relaySocketUrl, type RemoteConnectionState, type WebSocketLike } from "../remote/connection";
 import { createDeviceKeys, endorseDevice, revokeDevice, verifyHello, type DeviceKeys } from "../remote/crypto";
 import { startDevRelay, type DevRelayOptions } from "../remote/dev-relay";
 import { REMOTE_LIMITS, REMOTE_PROTOCOL_VERSION, REMOTE_SUBPROTOCOL, type ClientFrame } from "../remote/protocol";
@@ -285,6 +285,28 @@ suite("Remote connection timers", () => {
 		socket.deliver({ t: "nonsense" });
 		await until(() => events.length === 1, "error event");
 		assert.deepStrictEqual(events, ["error"]);
+		current.connection.dispose();
+	});
+
+	test("4403 keeps the close reason: an account reset stops without reconnecting", async () => {
+		const current = harness();
+		const socket = await online(current);
+		socket.drop(4403, "account reset");
+		const state = current.connection.state;
+		assert.ok(state.kind === "stopped" && state.reason === "forbidden" && state.closeReason === "account reset");
+		assert.strictEqual(isAccountReset(state), true);
+		assert.deepStrictEqual(current.timers.filter(timer => !timer.cleared).map(timer => timer.ms), [], "no reconnect is scheduled");
+
+		// Only the user reconnects; the same keys then sign in again.
+		current.connection.reconnectNow();
+		await until(() => current.sockets.length === 2, "reconnect on request");
+		current.sockets[1].deliver({ t: "challenge", nonce: "m".repeat(43) });
+		await until(() => current.sockets[1].sent.length === 1, "hello");
+		current.sockets[1].deliver({ t: "error", code: "forbidden", message: "This device is revoked." });
+		current.sockets[1].drop(4403, "device revoked");
+		const revoked = current.connection.state;
+		assert.ok(revoked.kind === "stopped" && revoked.closeReason === "device revoked" && revoked.message === "This device is revoked.");
+		assert.strictEqual(isAccountReset(revoked), false);
 		current.connection.dispose();
 	});
 });

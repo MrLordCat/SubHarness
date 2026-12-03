@@ -9,7 +9,7 @@ import { RemoteChatClient } from "./chat-client";
 import { RemoteRequestError, type RelayEvent, type RemoteConnection } from "./connection";
 import { openSealed, type DeviceKeys } from "./crypto";
 import type { DeviceDirectory } from "./devices";
-import { getBlob } from "./presence";
+import { getBlobPatiently } from "./presence";
 import {
 	isObject, REMOTE_MIN_PROTOCOL_VERSION, REMOTE_PROTOCOL_VERSION,
 	type DeviceIdentity, type PresenceDescriptor, type PresenceEntry, type RemoteChatSummary, type RemoteTaskModel, type SealedBlob,
@@ -201,7 +201,7 @@ export class RemoteAccountView {
 		}
 		const key = `${ref}/${chatId}`;
 		try {
-			const sealed = JSON.parse(await getBlob(this.options.connection, "chat", key)) as SealedBlob;
+			const sealed = JSON.parse(await getBlobPatiently(this.options.connection, "chat", key)) as SealedBlob;
 			const { text } = await openSealed(this.options.keys, sealed, writer, { kind: "chat", key });
 			const message: unknown = JSON.parse(text);
 			return isObject(message) && message.type === "init" ? message as unknown as HostMessage : undefined;
@@ -245,7 +245,7 @@ export class RemoteAccountView {
 						continue;
 					}
 					try {
-						const sealed = JSON.parse(await getBlob(connection, "directory", item.key)) as SealedBlob;
+						const sealed = JSON.parse(await getBlobPatiently(connection, "directory", item.key)) as SealedBlob;
 						const descriptor = parsePresenceDescriptor((await openSealed(this.options.keys, sealed, writer, { kind: "directory", key: item.key })).text);
 						if (descriptor && `${item.writer}/${descriptor.projectKey}` === item.key) {
 							this.offline.set(item.key, { descriptor, updatedAt: item.updatedAt });

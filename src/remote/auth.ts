@@ -18,6 +18,8 @@ export const NODIVIDIN_SCOPES: readonly string[] = ["openid", "profile", "offlin
 export const NODIVIDIN_RELAY_SERVICE = "nodividin-remote";
 /** Path of the vscode:// redirect the identity server sends the browser back to. */
 export const REMOTE_CALLBACK_PATH = "/remote/callback";
+/** The nodividin page a production loopback sign-in sends the browser to instead of a bare local page. */
+export const NODIVIDIN_SIGNED_IN_PAGE = "https://nodividin.ee/remote/signed-in";
 /** Secret with the signed-in session, shared by every window of the profile. */
 export const NODIVIDIN_SESSION_SECRET = "llamacpp.remote.nodividin.session";
 /** Secret through which the window that got the vscode:// callback hands it to the window that signs in. */
@@ -376,7 +378,7 @@ export class NodividinAuthProvider implements vscode.AuthenticationProvider, vsc
 		try {
 			const { issuer, clientId } = await this.signInTarget(relay);
 			const discovery = await this.discover(issuer);
-			const { code, flow } = await this.authorize(discovery, wanted, clientId);
+			const { code, flow } = await this.authorize(discovery, wanted, clientId, issuer);
 			const tokens = await this.requestToken(discovery, {
 				grant_type: "authorization_code",
 				code,
@@ -614,7 +616,7 @@ export class NodividinAuthProvider implements vscode.AuthenticationProvider, vsc
 	}
 
 	/** Runs the browser part of the sign-in and resolves with the authorization code and the flow it belongs to. */
-	private authorize(discovery: Discovery, scopes: string[], clientId: string): Promise<{ code: string; flow: FlowParams }> {
+	private authorize(discovery: Discovery, scopes: string[], clientId: string, issuer: string): Promise<{ code: string; flow: FlowParams }> {
 		return new Promise<{ code: string; flow: FlowParams }>((resolve, reject) => {
 			let finished = false;
 			let loopbackStarted = false;
@@ -672,6 +674,8 @@ export class NodividinAuthProvider implements vscode.AuthenticationProvider, vsc
 			});
 			const startLoopback = async (): Promise<void> => {
 				const state = randomToken(16);
+				/** The production identity server has a sign-in page on nodividin.ee; a development issuer keeps the local one. */
+				const production = issuer === DEFAULT_NODIVIDIN_ISSUER && this.issuerOverride() === undefined;
 				/** Set once the port is known; the server answers 404 before that. */
 				const loopback: { flow?: FlowParams } = {};
 				const server = http.createServer((request, response) => {
@@ -683,8 +687,18 @@ export class NodividinAuthProvider implements vscode.AuthenticationProvider, vsc
 						return;
 					}
 					const params = readCallbackParams(url.searchParams);
-					response.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" });
-					response.end(callbackPage(params), () => this.closeServer(server));
+					if (production) {
+						// The message holds no code, state or token: only what the callback's error said, bounded.
+						const error = callbackError(params);
+						const location = error
+							? `${NODIVIDIN_SIGNED_IN_PAGE}?error=${encodeURIComponent(error.message.slice(0, 200))}`
+							: NODIVIDIN_SIGNED_IN_PAGE;
+						response.writeHead(302, { Location: location, "Cache-Control": "no-store" });
+						response.end(() => this.closeServer(server));
+					} else {
+						response.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" });
+						response.end(callbackPage(params), () => this.closeServer(server));
+					}
 					complete(flow, params);
 				});
 				this.servers.add(server);

@@ -1,7 +1,7 @@
 /** Everything the client runs on: the relay connection, the device list, channels and the account's lists. */
 import { ChannelEndpoint } from "../remote/channel";
 import { RemoteAccountView } from "../remote/client-session";
-import { RemoteConnection, RemoteRequestError } from "../remote/connection";
+import { isAccountReset, RemoteConnection, RemoteRequestError } from "../remote/connection";
 import { formatLinkCode, newLinkCode, parseLinkSecret, type DeviceKeys } from "../remote/crypto";
 import { DeviceDirectory } from "../remote/devices";
 import { runLink, type LinkResult } from "../remote/linking";
@@ -20,6 +20,7 @@ export class RemoteClient {
 	/** The connection the push token was last registered on; every connect registers again (tokens rotate). */
 	private pushRegisteredOn: string | undefined;
 	private pushRegistering = false;
+	private credentialErrorText: string | undefined;
 
 	private constructor(
 		readonly host: SubHarnessHost,
@@ -29,14 +30,16 @@ export class RemoteClient {
 		readonly endpoint: ChannelEndpoint,
 		readonly account: RemoteAccountView,
 	) {
-		const changed = (): void => {
-			for (const listener of [...this.listeners]) {
-				listener();
-			}
-		};
+		const changed = (): void => this.notifyChanged();
 		connection.onState(changed);
 		directory.onDidChange(changed);
 		account.onDidChange(changed);
+		connection.onState(state => {
+			if (isAccountReset(state)) {
+				// The account starts empty: a registration made for the old one must not mask the next connect.
+				this.pushRegisteredOn = undefined;
+			}
+		});
 		connection.onState(() => void this.registerPush());
 		directory.onDidChange(() => void this.registerPush());
 		host.onEvent?.(event => {
@@ -48,6 +51,27 @@ export class RemoteClient {
 				void this.openPush(event.data);
 			}
 		});
+	}
+
+	/** Why getCredential() last failed, bounded; cleared when it succeeds. The signed-out screen shows it. */
+	get credentialError(): string | undefined {
+		return this.credentialErrorText;
+	}
+
+	private notifyChanged(): void {
+		for (const listener of [...this.listeners]) {
+			listener();
+		}
+	}
+
+	private setCredentialError(error: unknown): void {
+		const message = error instanceof Error ? error.message : error === undefined ? "" : String(error);
+		const next = message.trim().slice(0, 300) || undefined;
+		if (next === this.credentialErrorText) {
+			return;
+		}
+		this.credentialErrorText = next;
+		this.notifyChanged();
 	}
 
 	/** Fires when the user taps a push: the shell opens its chat. */
@@ -109,11 +133,15 @@ export class RemoteClient {
 	static async start(host: SubHarnessHost): Promise<RemoteClient> {
 		const keys = await loadKeys(host);
 		const app = `${deviceKind(host)}/${CLIENT_VERSION}`;
+		// Called before every connection attempt and on every 4401: the host hands out a fresh credential each time.
+		// `client` is assigned before start(), and every call here happens after that.
 		const credential = async (): Promise<string | undefined> => {
 			try {
 				const value = await host.getCredential();
+				client.setCredentialError(undefined);
 				return `${value.kind}.${value.value}`;
-			} catch {
+			} catch (error) {
+				client.setCredentialError(error);
 				return undefined;
 			}
 		};

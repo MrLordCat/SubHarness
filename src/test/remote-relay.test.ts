@@ -1,7 +1,9 @@
 import * as assert from "node:assert";
 import { createDeviceKeys, endorseDevice, revokeDevice, seal, signHello, type DeviceKeys } from "../remote/crypto";
 import { DevRelay, startDevRelay } from "../remote/dev-relay";
-import { parseRelayFrame, REMOTE_LIMITS, REMOTE_MIN_PROTOCOL_VERSION, REMOTE_PROTOCOL_VERSION, REMOTE_SUBPROTOCOL, type RelayFrame } from "../remote/protocol";
+import {
+	parseRelayFrame, REMOTE_CLOSE_REASON, REMOTE_LIMITS, REMOTE_MIN_PROTOCOL_VERSION, REMOTE_PROTOCOL_VERSION, REMOTE_SUBPROTOCOL, type RelayFrame,
+} from "../remote/protocol";
 
 type FrameOf<T extends RelayFrame["t"]> = Extract<RelayFrame, { t: T }>;
 
@@ -72,6 +74,11 @@ class Client {
 		const reply = await this.take(candidate => (candidate.t === "ok" || candidate.t === "error") && candidate.rid === rid, `reply to ${frame.t}`);
 		if (reply.t === "error") { throw new Error(`${reply.code}: ${reply.message}`); }
 	}
+
+	/** The ok or error the relay sent for a request id; unlike request() an error is returned, not thrown. */
+	async reply(rid: string): Promise<FrameOf<"ok"> | FrameOf<"error">> {
+		return await this.take(candidate => (candidate.t === "ok" || candidate.t === "error") && candidate.rid === rid, `reply to ${rid}`) as FrameOf<"ok"> | FrameOf<"error">;
+	}
 }
 
 async function hello(relay: DevRelay, keys: DeviceKeys, protocols?: string[], protocol = 1): Promise<{ client: Client; welcome: FrameOf<"welcome"> }> {
@@ -94,6 +101,16 @@ async function linkedDevice(relay: DevRelay, by: Client, kind: "mobile" | "web" 
 	await by.request({ t: "device.endorse", endorsement: await endorseDevice(by.keys, client.keys.identity) });
 	await client.request({ t: "device.endorse", endorsement: await endorseDevice(client.keys, by.keys.identity) });
 	return client;
+}
+
+const utf8 = new TextEncoder();
+
+/** Sends a blob's JSON text in parts of at most `chunk` characters; the last part carries the reply to `rid`. */
+function sendBlob(client: Client, kind: "chat" | "directory", key: string, text: string, rid: string, chunk = 700_000): void {
+	const parts = Math.ceil(text.length / chunk);
+	for (let part = 0; part < parts; part++) {
+		client.send({ t: "blob.put", rid, kind, key, part, parts, data: text.slice(part * chunk, (part + 1) * chunk) });
+	}
 }
 
 suite("Remote dev relay", () => {
@@ -355,5 +372,189 @@ suite("Remote dev relay", () => {
 		} finally {
 			await server.close();
 		}
+	});
+
+	test("an account byte budget fails the last part of an over-limit upload", async () => {
+		const relay = new DevRelay({ blobLimits: { accountBytes: 1_000 } });
+		const a = await firstDevice(relay);
+		const key = `${a.keys.identity.deviceId}/project/chat`;
+		const text = JSON.stringify(await seal(a.keys, { kind: "chat", key }, "x".repeat(2_000), [a.keys.identity]));
+		const parts = Math.ceil(text.length / 2_000);
+		assert.ok(utf8.encode(text).length > 1_000 && parts > 1);
+		a.send({ t: "blob.put", rid: "big", kind: "chat", key, part: 0, parts, data: text.slice(0, 2_000) });
+		a.send({ t: "ping" });
+		await a.next("pong");
+		assert.ok(!a.frames.some(frame => (frame.t === "ok" || frame.t === "error") && frame.rid === "big"), "The first part must not answer.");
+		for (let part = 1; part < parts; part++) {
+			a.send({ t: "blob.put", rid: "big", kind: "chat", key, part, parts, data: text.slice(part * 2_000, (part + 1) * 2_000) });
+		}
+		const reply = await a.reply("big");
+		assert.ok(reply.t === "error");
+		assert.strictEqual(reply.code, "too_large");
+		assert.strictEqual(reply.message, "Remote storage of this account is full.");
+		assert.ok(!a.frames.some(frame => frame.t === "ok" && frame.rid === "big"));
+		await assert.rejects(a.request({ t: "blob.get", kind: "chat", key }), /not_found/);
+	});
+
+	test("an account blob count budget refuses the blob that would exceed it", async () => {
+		const relay = new DevRelay({ blobLimits: { accountBlobs: 1 } });
+		const a = await firstDevice(relay);
+		const id = a.keys.identity.deviceId;
+		const firstKey = `${id}/one/chat`;
+		const secondKey = `${id}/two/chat`;
+		sendBlob(a, "chat", firstKey, JSON.stringify(await seal(a.keys, { kind: "chat", key: firstKey }, "one", [a.keys.identity])), "first");
+		assert.strictEqual((await a.reply("first")).t, "ok");
+		sendBlob(a, "chat", secondKey, JSON.stringify(await seal(a.keys, { kind: "chat", key: secondKey }, "two", [a.keys.identity])), "second");
+		const reply = await a.reply("second");
+		assert.ok(reply.t === "error");
+		assert.strictEqual(reply.code, "too_large");
+		assert.strictEqual(reply.message, "This account stores too many blobs.");
+		a.send({ t: "blob.list", rid: "list", kind: "chat", prefix: id });
+		assert.deepStrictEqual((await a.next("blobs")).items.map(item => item.key), [firstKey]);
+	});
+
+	test("replacing a blob counts by the new size, not by the sum of both", async () => {
+		const keys = await createDeviceKeys("vscode");
+		const key = `${keys.identity.deviceId}/project/chat`;
+		const original = JSON.stringify(await seal(keys, { kind: "chat", key }, "x".repeat(500), [keys.identity]));
+		const size = utf8.encode(original).length;
+		const relay = new DevRelay({ blobLimits: { accountBytes: size } });
+		const { client: a } = await hello(relay, keys);
+		await a.request({ t: "device.endorse", endorsement: await endorseDevice(keys, keys.identity) });
+		sendBlob(a, "chat", key, original, "first");
+		assert.strictEqual((await a.reply("first")).t, "ok");
+		const replacement = JSON.stringify(await seal(keys, { kind: "chat", key }, "x".repeat(500), [keys.identity]));
+		assert.strictEqual(utf8.encode(replacement).length, size);
+		sendBlob(a, "chat", key, replacement, "replace");
+		assert.strictEqual((await a.reply("replace")).t, "ok");
+		const bigger = JSON.stringify(await seal(keys, { kind: "chat", key }, "x".repeat(3_000), [keys.identity]));
+		sendBlob(a, "chat", key, bigger, "bigger");
+		const reply = await a.reply("bigger");
+		assert.ok(reply.t === "error");
+		assert.strictEqual(reply.message, "Remote storage of this account is full.");
+		a.send({ t: "blob.get", rid: "get", kind: "chat", key });
+		const chunk = await a.next("blob", frame => frame.part === 0);
+		assert.strictEqual(chunk.parts, 1);
+		assert.strictEqual(chunk.data, replacement);
+	});
+
+	test("a blob list over its byte budget fails with too_large", async () => {
+		const relay = new DevRelay({ blobLimits: { listBytes: 100 } });
+		const a = await firstDevice(relay);
+		const key = `${a.keys.identity.deviceId}/project/chat`;
+		sendBlob(a, "chat", key, JSON.stringify(await seal(a.keys, { kind: "chat", key }, "x", [a.keys.identity])), "put");
+		assert.strictEqual((await a.reply("put")).t, "ok");
+		a.send({ t: "blob.list", rid: "list", kind: "chat", prefix: a.keys.identity.deviceId });
+		const reply = await a.reply("list");
+		assert.ok(reply.t === "error");
+		assert.strictEqual(reply.code, "too_large");
+		assert.strictEqual(reply.message, "The blob list is over 1 MiB; use a longer prefix.");
+	});
+
+	test("a connection runs at most two uploads and the sweep drops an idle one", async () => {
+		let now = 1_000_000;
+		const relay = new DevRelay({ now: () => now, blobLimits: { uploadIdleMs: 60_000 } });
+		const a = await firstDevice(relay);
+		const id = a.keys.identity.deviceId;
+		const one = `${id}/one/chat`;
+		const two = `${id}/two/chat`;
+		const three = `${id}/three/chat`;
+		const start = (rid: string, key: string): void => a.send({ t: "blob.put", rid, kind: "chat", key, part: 0, parts: 2, data: "{}" });
+		start("u1", one);
+		start("u2", two);
+		start("u3", three);
+		const third = await a.reply("u3");
+		assert.ok(third.t === "error");
+		assert.strictEqual(third.code, "rate_limited");
+		assert.strictEqual(third.message, "Too many uploads at once.");
+
+		now += 60_000;
+		relay.sweep();
+		a.send({ t: "blob.put", rid: "u1", kind: "chat", key: one, part: 1, parts: 2, data: "{}" });
+		const stale = await a.reply("u1");
+		assert.ok(stale.t === "error");
+		assert.strictEqual(stale.code, "bad_frame");
+		start("u4", three);
+		a.send({ t: "ping" });
+		await a.next("pong");
+		assert.ok(!a.frames.some(frame => frame.t === "error" && frame.rid === "u4"), "Both slots must be free after the sweep.");
+	});
+
+	test("blob answers split by UTF-8 bytes at character boundaries", async () => {
+		const relay = new DevRelay();
+		const a = await firstDevice(relay);
+		const key = `${a.keys.identity.deviceId}/project/chat`;
+		const sealed = await seal(a.keys, { kind: "chat", key }, "ж".repeat(500_000), [a.keys.identity]);
+		const text = JSON.stringify(sealed);
+		assert.ok(utf8.encode(text).length > 900_000);
+		sendBlob(a, "chat", key, text, "put");
+		assert.strictEqual((await a.reply("put")).t, "ok");
+		a.send({ t: "blob.get", rid: "get", kind: "chat", key });
+		const chunks: string[] = [];
+		let parts = 1;
+		for (let part = 0; part < parts; part++) {
+			const chunk = await a.next("blob", frame => frame.part === part);
+			parts = chunk.parts;
+			const bytes = utf8.encode(chunk.data).length;
+			assert.ok(bytes <= 900_000, `Part ${part} carries ${bytes} bytes.`);
+			chunks.push(chunk.data);
+		}
+		assert.ok(parts > 1);
+		assert.strictEqual(chunks.join(""), text);
+	});
+
+	test("blockDevice revokes without a revocation record and drops the device's blobs and push", async () => {
+		const relay = new DevRelay();
+		const a = await firstDevice(relay);
+		const b = await linkedDevice(relay, a);
+		const { client: b2 } = await hello(relay, b.keys);
+		const id = b.keys.identity.deviceId;
+		const key = `${id}/project/chat`;
+		sendBlob(b, "chat", key, JSON.stringify(await seal(b.keys, { kind: "chat", key }, "x", [a.keys.identity])), "put");
+		assert.strictEqual((await b.reply("put")).t, "ok");
+		await b.request({ t: "push.register", provider: "expo", token: "ExponentPushToken[abc]" });
+		// A fresh endpoint of the owner's device sees only the change the block causes.
+		const { client: a2 } = await hello(relay, a.keys);
+		relay.blockDevice("alice", id);
+		assert.deepStrictEqual(await b.waitClosed(), { code: 4403, reason: REMOTE_CLOSE_REASON.deviceRevoked });
+		assert.deepStrictEqual(await b2.waitClosed(), { code: 4403, reason: REMOTE_CLOSE_REASON.deviceRevoked });
+		await a2.next("device.changed");
+		assert.strictEqual(relay.deviceState("alice", id), "revoked");
+		a2.send({ t: "device.list", rid: "devices" });
+		const devices = await a2.next("devices", frame => frame.rid === "devices");
+		assert.deepStrictEqual(devices.revocations, []);
+		assert.strictEqual(devices.states.find(state => state.deviceId === id)?.state, "revoked");
+		a2.send({ t: "blob.list", rid: "list", kind: "chat", prefix: id });
+		assert.deepStrictEqual((await a2.next("blobs", frame => frame.rid === "list")).items, []);
+		const again = new Client(relay, b.keys);
+		const challenge = await again.next("challenge");
+		again.send({ t: "hello", protocol: 1, app: "mobile/2.2.0", identity: b.keys.signedIdentity, sig: await signHello(b.keys, challenge.nonce, 1) });
+		assert.strictEqual((await again.waitClosed()).code, 4403);
+	});
+
+	test("resetAccount closes every connection and the same keys return as a pending first device", async () => {
+		const relay = new DevRelay();
+		const a = await firstDevice(relay);
+		const b = await linkedDevice(relay, a);
+		const key = `${a.keys.identity.deviceId}/project/chat`;
+		sendBlob(a, "chat", key, JSON.stringify(await seal(a.keys, { kind: "chat", key }, "x", [a.keys.identity])), "put");
+		assert.strictEqual((await a.reply("put")).t, "ok");
+		relay.resetAccount("alice");
+		assert.deepStrictEqual(await a.waitClosed(), { code: 4403, reason: REMOTE_CLOSE_REASON.accountReset });
+		assert.deepStrictEqual(await b.waitClosed(), { code: 4403, reason: REMOTE_CLOSE_REASON.accountReset });
+		assert.strictEqual(relay.deviceState("alice", a.keys.identity.deviceId), undefined);
+
+		const { client: again, welcome } = await hello(relay, a.keys);
+		assert.strictEqual(welcome.deviceState, "pending");
+		assert.strictEqual(relay.deviceState("alice", a.keys.identity.deviceId), "pending");
+		await again.request({ t: "device.endorse", endorsement: await endorseDevice(a.keys, a.keys.identity) });
+		assert.strictEqual(relay.deviceState("alice", a.keys.identity.deviceId), "trusted");
+		again.send({ t: "blob.list", rid: "list", kind: "chat", prefix: "" });
+		assert.deepStrictEqual((await again.next("blobs")).items, []);
+		again.send({ t: "device.list", rid: "devices" });
+		const devices = await again.next("devices", frame => frame.rid === "devices");
+		assert.strictEqual(devices.identities.length, 1);
+		assert.strictEqual(devices.endorsements.length, 1);
+		assert.deepStrictEqual(devices.revocations, []);
 	});
 });

@@ -5,7 +5,7 @@
  */
 import { signHello, type DeviceKeys } from "./crypto";
 import {
-	parseRelayFrame, REMOTE_CLOSE, REMOTE_LIMITS, REMOTE_PROTOCOL_VERSION, REMOTE_SUBPROTOCOL, REMOTE_WS_PATH,
+	parseRelayFrame, REMOTE_CLOSE, REMOTE_CLOSE_REASON, REMOTE_LIMITS, REMOTE_PROTOCOL_VERSION, REMOTE_SUBPROTOCOL, REMOTE_WS_PATH,
 	type ClientFrame, type DeviceState, type RelayFrame, type RemoteErrorCode, type RemoteUpdateNeed,
 } from "./protocol";
 
@@ -39,7 +39,13 @@ export type RemoteConnectionState =
 	| { kind: "signedOut" }
 	/** The relay refused this device or this version; reconnecting will not help until something changes. */
 	/** code: the relay's error code before it closed, e.g. "conflict" for keys known under another account. */
-	| { kind: "stopped"; reason: "forbidden" | "update"; message: string; need?: RemoteUpdateNeed; code?: string };
+	/** closeReason: the close frame's reason, e.g. REMOTE_CLOSE_REASON.accountReset. */
+	| { kind: "stopped"; reason: "forbidden" | "update"; message: string; need?: RemoteUpdateNeed; code?: string; closeReason?: string };
+
+/** The owner reset Remote on nodividin.ee: the account starts empty, and nothing reconnects without the user. */
+export function isAccountReset(state: RemoteConnectionState): boolean {
+	return state.kind === "stopped" && state.reason === "forbidden" && state.closeReason === REMOTE_CLOSE_REASON.accountReset;
+}
 
 export interface RemoteConnectionOptions {
 	/** Relay base URL (`https://…`, `http://127.0.0.1:8098`) or the full `ws(s)://…/v1/ws` URL. */
@@ -399,6 +405,7 @@ export class RemoteConnection {
 				this.setState({
 					kind: "stopped", reason: "forbidden", message: this.lastError?.message ?? (reason || "The relay refused this device."),
 					...(this.lastError?.code ? { code: this.lastError.code } : {}),
+					...(reason ? { closeReason: reason.slice(0, 123) } : {}),
 				});
 				return;
 			case REMOTE_CLOSE.unsupportedProtocol: {

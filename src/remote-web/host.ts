@@ -20,6 +20,12 @@ export interface SubHarnessHost {
 	openExternal(url: string): void;
 	locale: string;
 	colorScheme: "light" | "dark";
+	/**
+	 * CSS colour overrides the host lays over the client's theme: keys are VS Code theme variable names without
+	 * the `--vscode-` prefix (e.g. "editor-background", "button-background"), or with it; values are CSS values.
+	 * Invalid keys and values are skipped.
+	 */
+	theme?: Record<string, string>;
 	onEvent?(listener: (event: { type: "resume" | "pause" | "push"; data?: string }) => void): void;
 }
 

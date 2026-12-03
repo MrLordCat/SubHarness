@@ -92,6 +92,14 @@ export interface DeviceDirectoryOptions {
 	now?: () => number;
 }
 
+/**
+ * Devices the account's owner blocked on nodividin.ee: the relay reports them revoked, yet no signed revocation
+ * exists, so this device still trusts their keys (access never relies on the relay's state).
+ */
+export function blockedOnServer(snapshot: DeviceDirectorySnapshot): RemoteDevice[] {
+	return snapshot.devices.filter(device => !device.self && device.relayState === "revoked" && !device.revoked && device.trusted);
+}
+
 /** The account's devices as this device sees them; follows `device.changed` while the connection is up. */
 export class DeviceDirectory {
 	private snapshot: DeviceDirectorySnapshot | undefined;
@@ -200,6 +208,12 @@ export class DeviceDirectory {
 		await this.connection.request({ t: "device.revoke", revocation: await revokeDevice(this.keys, deviceId, this.now()) });
 		this.log("remote.devices.revoked", { deviceId });
 		await this.refresh();
+	}
+
+	/** Forgets the account's devices and the trust computed from them, e.g. after the account was reset on the relay. */
+	forget(): void {
+		this.snapshot = undefined;
+		this.ownProfile = undefined;
 	}
 
 	dispose(): void {

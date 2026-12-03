@@ -4,7 +4,7 @@ import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { App } from "../chat/webview/app";
 import { ChatStore } from "../chat/webview/store";
 import type { RemoteChatView, RemoteChatViewState, RemoteMachine, RemoteProject } from "../remote/client-session";
-import type { RemoteConnectionState } from "../remote/connection";
+import { isAccountReset, type RemoteConnectionState } from "../remote/connection";
 import { LinkError } from "../remote/linking";
 import { REMOTE_PROTOCOL_VERSION, type DeviceIdentity, type RemoteChatSummary } from "../remote/protocol";
 import type { RemoteClient } from "./client";
@@ -97,6 +97,7 @@ function Body({ client, state, onOpen }: { client: RemoteClient; state: RemoteCo
 			return (
 				<div class="remote-card">
 					<p>Sign in to your nodividin account to see your chats.</p>
+					{client.credentialError && <p class="remote-muted">{client.credentialError}</p>}
 					<button class="remote-button" onClick={() => client.connection.reconnectNow()}>I have signed in</button>
 				</div>
 			);
@@ -120,6 +121,15 @@ function Stopped({ client, state }: { client: RemoteClient; state: Extract<Remot
 		const text = state.need === "update-server" ? "The relay is older than this client. Try again after the server is updated."
 			: "This client is too old for the relay. Reload the page or update the app.";
 		return <div class="remote-card"><p>{text}</p><button class="remote-button" onClick={() => location.reload()}>Reload</button></div>;
+	}
+	if (isAccountReset(state)) {
+		return (
+			<div class="remote-card">
+				<p>Remote was reset on nodividin.ee. Your devices, links and offline chats were deleted there.</p>
+				<p class="remote-muted">Reconnect to start again; this device then has to be linked again, unless it is the first device of the account.</p>
+				<button class="remote-button" onClick={() => client.connection.reconnectNow()}>Reconnect</button>
+			</div>
+		);
 	}
 	return (
 		<div class="remote-card">

@@ -2,7 +2,7 @@ import * as assert from "node:assert";
 import { RemoteConnection } from "../remote/connection";
 import { createDeviceKeys, formatLinkCode, newLinkCode, parseLinkSecret, type DeviceKeys } from "../remote/crypto";
 import { startDevRelay } from "../remote/dev-relay";
-import { DeviceDirectory, loadDeviceKeys, DEVICE_KEYS_NAME, type KeyStore } from "../remote/devices";
+import { blockedOnServer, DeviceDirectory, loadDeviceKeys, DEVICE_KEYS_NAME, type KeyStore } from "../remote/devices";
 import { LinkError, runLink, type LinkOptions } from "../remote/linking";
 import type { DeviceIdentity, DeviceKind } from "../remote/protocol";
 
@@ -189,5 +189,34 @@ suite("Remote devices and linking", () => {
 		const entry = a.directory.current?.devices.find(candidate => candidate.identity.deviceId === b.keys.identity.deviceId);
 		assert.ok(entry && entry.revoked && !entry.trusted);
 		await assert.rejects(a.directory.revoke(a.keys.identity.deviceId));
+	});
+
+	test("a device blocked on nodividin.ee stays trusted by its keys until a revocation is signed", async () => {
+		const a = await device();
+		const b = await device("mobile");
+		await link(a, b);
+		await until(() => a.directory.trusts(b.keys.identity), "linked");
+		assert.deepStrictEqual(blockedOnServer(a.directory.current!), []);
+
+		relay!.relay.blockDevice("alice", b.keys.identity.deviceId);
+		await until(() => b.connection.state.kind === "stopped", "b disconnected");
+		assert.ok(b.connection.state.kind === "stopped" && b.connection.state.closeReason === "device revoked");
+		await until(() => blockedOnServer(a.directory.current!).length === 1, "a sees the block");
+		assert.ok(a.directory.trusts(b.keys.identity), "no signed revocation yet");
+
+		await a.directory.revoke(b.keys.identity.deviceId);
+		assert.deepStrictEqual(blockedOnServer(a.directory.current!), []);
+		assert.strictEqual(a.directory.trusts(b.keys.identity), false);
+	});
+
+	test("forget() drops the account's devices and trust", async () => {
+		const a = await device();
+		const b = await device("mobile");
+		await link(a, b);
+		await until(() => a.directory.trusts(b.keys.identity), "linked");
+		a.directory.forget();
+		assert.strictEqual(a.directory.current, undefined);
+		assert.strictEqual(a.directory.trusts(b.keys.identity), false);
+		assert.deepStrictEqual(a.directory.trustedIdentities().map(identity => identity.deviceId), [a.keys.identity.deviceId]);
 	});
 });

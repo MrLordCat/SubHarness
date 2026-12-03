@@ -17,12 +17,12 @@ import { RemoteTaskRunner } from "./tasks";
 import { nodividinIssuerOverride, REMOTE_CALLBACK_PATH, registerNodividinAuth, type NodividinAuthProvider } from "./auth";
 import { ChannelEndpoint } from "./channel";
 import { ChatChannelHost } from "./chat-host";
-import { RemoteConnection, type RemoteConnectionState } from "./connection";
+import { isAccountReset, RemoteConnection, type RemoteConnectionState } from "./connection";
 import { formatLinkCode, newLinkCode, parseLinkSecret, type DeviceKeys } from "./crypto";
-import { DeviceDirectory, forgetDeviceKeys, loadDeviceKeys, type DeviceDirectorySnapshot, type KeyStore, type RemoteDevice } from "./devices";
+import { blockedOnServer, DeviceDirectory, forgetDeviceKeys, loadDeviceKeys, type DeviceDirectorySnapshot, type KeyStore, type RemoteDevice } from "./devices";
 import { LinkError, runLink } from "./linking";
 import { PresencePublisher } from "./presence";
-import { REMOTE_PROTOCOL_VERSION, type DeviceIdentity } from "./protocol";
+import { REMOTE_CLOSE_REASON, REMOTE_PROTOCOL_VERSION, type DeviceIdentity } from "./protocol";
 import {
 	isRemoteEnabled, remoteAcceptTasks, remotePushEnabled, remoteServerUrl, REMOTE_ACCEPT_TASKS_SETTING, REMOTE_ENABLED_SETTING, REMOTE_SERVER_URL_SETTING,
 } from "./settings";
@@ -30,6 +30,8 @@ import {
 const PROJECT_KEY = "llamacpp.remote.projectKey";
 /** relay URL → the account this profile's device keys joined under there. */
 const DEVICE_ACCOUNTS_KEY = "llamacpp.remote.deviceAccounts";
+/** Devices blocked on nodividin.ee whose revocation this profile already offered, so every window asks once. */
+const BLOCKED_OFFERED_KEY = "llamacpp.remote.blockedOffered";
 /** How long a task request waits for the user's answer; the sender waits a little longer. */
 const TASK_DECISION_MS = 10 * 60_000;
 /** Development only: with a loopback relay, connect as this account without signing in. */
@@ -78,6 +80,8 @@ interface Live {
 	disposables: Array<{ dispose(): void }>;
 	readers: string;
 	sharedChats: number;
+	/** The user was told once in this session that offline copies are not saved. */
+	storageWarned?: boolean;
 }
 
 function isLoopback(hostname: string): boolean {
@@ -116,6 +120,8 @@ export class RemoteService implements vscode.Disposable {
 	private readonly disposables: vscode.Disposable[] = [];
 	private account: string | undefined;
 	private disposed = false;
+	/** A revocation offer for blocked devices is on screen. */
+	private offeringRevoke = false;
 	/** Runs subagent tasks in other projects' windows; the chat controller and remote_projects use it. */
 	readonly tasks: RemoteTaskRunner;
 
@@ -187,7 +193,7 @@ export class RemoteService implements vscode.Disposable {
 			connecting: "Connecting…",
 			signedOut: "Sign in to nodividin",
 			offline: "Offline, retrying",
-			refused: "Refused by the relay",
+			refused: live && isAccountReset(live.connection.state) ? "Reset on nodividin.ee, reconnect to start again" : "Refused by the relay",
 			update: "Update needed",
 			pending: "Link this device",
 			online: live && live.host.count > 0 ? `Online · ${live.host.count} viewer${live.host.count === 1 ? "" : "s"}` : "Online",
@@ -378,6 +384,7 @@ export class RemoteService implements vscode.Disposable {
 		const chats = this.deps.chats;
 		const presence = new PresencePublisher({
 			connection, directory, keys, log,
+			onStorage: problem => this.storageChanged(problem),
 			source: {
 				projectKey,
 				project: () => vscode.workspace.name ?? "No folder",
@@ -503,7 +510,87 @@ export class RemoteService implements vscode.Disposable {
 		if (state.kind === "stopped" && state.reason === "forbidden" && state.code === "conflict") {
 			void this.keysOfAnotherAccount();
 		}
+		if (isAccountReset(state)) {
+			void this.accountReset(live);
+		} else if (state.kind === "stopped" && state.reason === "forbidden" && state.closeReason === REMOTE_CLOSE_REASON.deviceRevoked) {
+			// Revoked by another device or blocked on nodividin.ee while connected, or refused at hello since then.
+			void this.revokedHere();
+			return;
+		}
 		this.update();
+	}
+
+	/**
+	 * The owner reset Remote on nodividin.ee: the relay deleted the account's devices, records and blobs. What this
+	 * window knew about them goes too, and it reconnects only when the user says so; the same keys then come back
+	 * as a new device of an empty account (the first one links itself).
+	 */
+	private async accountReset(live: Live): Promise<void> {
+		this.log("remote.service.account_reset", {});
+		live.account?.dispose();
+		live.account = undefined;
+		live.directory.forget();
+		live.endpoint.dropUntrusted();
+		live.readers = "";
+		live.presence.reset();
+		await this.deps.context.globalState.update(BLOCKED_OFFERED_KEY, undefined);
+		this.update();
+		const choice = await vscode.window.showWarningMessage(
+			"SubHarness Remote was reset on nodividin.ee: its devices, links and offline chats were deleted there. Reconnect to start again; your other devices then have to be linked again.",
+			"Reconnect", "Turn Off Remote",
+		);
+		if (choice === "Reconnect" && this.live === live) {
+			live.connection.reconnectNow();
+		} else if (choice === "Turn Off Remote") {
+			await vscode.workspace.getConfiguration().update(REMOTE_ENABLED_SETTING, false, vscode.ConfigurationTarget.Global);
+		}
+	}
+
+	/** Offline copies stopped being saved (or work again): the status bar says so, and the first time a message too. */
+	private storageChanged(problem: string | undefined): void {
+		const live = this.live;
+		this.update();
+		if (!problem || !live || live.storageWarned) {
+			return;
+		}
+		live.storageWarned = true;
+		void vscode.window.showWarningMessage(`SubHarness Remote: offline copies of your shared chats are not saved. ${problem} Your devices still open the chats while this window is online.`);
+	}
+
+	/** Devices blocked on nodividin.ee are still trusted by their keys: offer to revoke them, once per device. */
+	private async offerRevokeBlocked(live: Live, snapshot: DeviceDirectorySnapshot): Promise<void> {
+		if (this.offeringRevoke) {
+			return;
+		}
+		const state = this.deps.context.globalState;
+		const offered = state.get<unknown>(BLOCKED_OFFERED_KEY);
+		const known = new Set(Array.isArray(offered) ? offered.filter((id): id is string => typeof id === "string") : []);
+		const blocked = blockedOnServer(snapshot).filter(device => !known.has(device.identity.deviceId));
+		if (blocked.length === 0) {
+			return;
+		}
+		this.offeringRevoke = true;
+		try {
+			// Claimed before asking, so the profile's other windows do not ask as well.
+			await state.update(BLOCKED_OFFERED_KEY, [...known, ...blocked.map(device => device.identity.deviceId)].slice(-200));
+			for (const device of blocked) {
+				const choice = await vscode.window.showWarningMessage(
+					`SubHarness Remote: ${deviceLabel(device)} (${kindLabel(device.identity.kind)}) is blocked on nodividin.ee. The relay no longer lets it in, but your devices still trust its keys. Revoke them?`,
+					"Revoke Keys", "Not Now",
+				);
+				if (choice !== "Revoke Keys" || this.live !== live) {
+					continue;
+				}
+				try {
+					await live.directory.revoke(device.identity.deviceId);
+					live.endpoint.dropUntrusted();
+				} catch (error) {
+					void vscode.window.showWarningMessage(error instanceof Error ? error.message : String(error));
+				}
+			}
+		} finally {
+			this.offeringRevoke = false;
+		}
 	}
 
 	/** The relay knows these keys under another account (signed in elsewhere with the same profile, or before this check existed). */
@@ -537,6 +624,9 @@ export class RemoteService implements vscode.Disposable {
 		const self = snapshot.devices.find(device => device.self);
 		if (snapshot.selfState === "trusted" && self && !self.name) {
 			void live.directory.setName(os.hostname()).catch(error => this.log("remote.devices.name_failed", { message: error instanceof Error ? error.message : String(error) }));
+		}
+		if (snapshot.selfState === "trusted") {
+			void this.offerRevokeBlocked(live, snapshot).catch(error => this.log("remote.devices.blocked_offer_failed", { message: error instanceof Error ? error.message : String(error) }));
 		}
 		this.update();
 	}
@@ -572,6 +662,7 @@ export class RemoteService implements vscode.Disposable {
 				`**SubHarness Remote:** ${status.summary}`,
 				status.account ? `Account: ${status.account}` : undefined,
 				status.state === "online" ? `${status.sharedChats} shared chat${status.sharedChats === 1 ? "" : "s"} · ${status.devices} linked device${status.devices === 1 ? "" : "s"}` : undefined,
+				this.live?.presence.storageProblem ? `$(warning) Offline copies of shared chats are not saved: ${this.live.presence.storageProblem}` : undefined,
 				"Click for Remote actions.",
 			].filter(Boolean).join("\n\n"));
 			this.statusBar.backgroundColor = status.state === "refused" || status.state === "update" ? new vscode.ThemeColor("statusBarItem.warningBackground") : undefined;
@@ -754,7 +845,10 @@ export class RemoteService implements vscode.Disposable {
 		type Item = vscode.QuickPickItem & { device: RemoteDevice };
 		const items: Item[] = snapshot.devices.filter(device => !device.revoked).map(device => ({
 			label: `$(${device.identity.kind === "mobile" ? "device-mobile" : device.identity.kind === "web" ? "globe" : "vm"}) ${deviceLabel(device)}`,
-			description: [kindLabel(device.identity.kind), device.self ? "this device" : undefined, device.trusted ? undefined : "not linked"].filter(Boolean).join(" · "),
+			description: [
+				kindLabel(device.identity.kind), device.self ? "this device" : undefined, device.trusted ? undefined : "not linked",
+				!device.self && device.relayState === "revoked" ? "blocked on nodividin.ee" : undefined,
+			].filter(Boolean).join(" · "),
 			detail: `Fingerprint ${device.fingerprint.slice(0, 16)} · added ${new Date(device.identity.createdAt).toLocaleDateString()}`,
 			device,
 		}));

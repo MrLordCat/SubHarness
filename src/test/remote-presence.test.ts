@@ -1,9 +1,9 @@
 import * as assert from "node:assert";
-import { RemoteConnection, type RelayEvent } from "../remote/connection";
+import { RemoteConnection, RemoteRequestError, type RelayEvent } from "../remote/connection";
 import { createDeviceKeys, openSealed, type DeviceKeys } from "../remote/crypto";
 import { startDevRelay } from "../remote/dev-relay";
 import { DeviceDirectory } from "../remote/devices";
-import { PresencePublisher } from "../remote/presence";
+import { getBlobPatiently, PresencePublisher } from "../remote/presence";
 import type { DeviceKind, PresenceDescriptor, RemoteChatSummary, SealedBlob } from "../remote/protocol";
 
 async function until(condition: () => boolean, what: string, ms = 5_000): Promise<void> {
@@ -179,5 +179,131 @@ suite("Remote presence and snapshots", () => {
 		publisher.reset();
 		await until(() => requests.some(type => type.startsWith("blob.")), "blob work after reset");
 		await until(() => logs.filter(entry => entry.event === "remote.blobs.unavailable").length === 2, "the second refusal is logged");
+	});
+
+	/** A window publishing `chats`; `fail` may answer a blob request with an error instead of the relay. */
+	async function failingWindow(chats: () => RemoteChatSummary[], fail: (frame: { t: string; kind?: string }) => Error | undefined) {
+		const window = await side("vscode");
+		const puts: string[] = [];
+		const request = window.connection.request.bind(window.connection);
+		window.connection.request = (frame, timeoutMs) => {
+			if (frame.t === "blob.put") {
+				puts.push(frame.kind);
+			}
+			const error = fail(frame as { t: string; kind?: string });
+			return error ? Promise.reject(error) : request(frame, timeoutMs);
+		};
+		const problems: Array<string | undefined> = [];
+		const logs: string[] = [];
+		const publisher = new PresencePublisher({
+			connection: window.connection, directory: window.directory, keys: window.keys, presenceMs: 10, snapshotMs: 10, retryMs: 30,
+			log: event => logs.push(event),
+			onStorage: problem => problems.push(problem),
+			source: {
+				projectKey: "project-1", project: () => "ai-agent-bridge", machine: () => "laptop", app: "vscode/test",
+				chats: async () => chats(), acceptTasks: () => "off", taskModels: () => [],
+				snapshot: async id => ({ type: "init", session: { id } }),
+			},
+		});
+		publishers.push(publisher);
+		const listed = async (kind: "directory" | "chat"): Promise<string[]> => {
+			const frame = await request({ t: "blob.list", kind, prefix: `${window.keys.identity.deviceId}/` });
+			return frame.t === "blobs" ? frame.items.map(item => item.key) : [];
+		};
+		return { window, publisher, puts, problems, logs, listed };
+	}
+
+	test("a full account stops the uploads until reset() and reports why once", async () => {
+		let chats: RemoteChatSummary[] = [
+			{ id: "11111111-1111-4111-8111-111111111111", title: "Fix the build", state: "idle", updatedAt: 1 },
+			{ id: "22222222-2222-4222-8222-222222222222", title: "Plan", state: "idle", updatedAt: 2 },
+		];
+		let full = true;
+		const { publisher, puts, problems } = await failingWindow(() => chats, frame =>
+			full && frame.t === "blob.put" && frame.kind === "chat" ? new RemoteRequestError("too_large", "Remote storage of this account is full.") : undefined);
+
+		publisher.changed();
+		await until(() => problems.length === 1, "the storage problem");
+		await publisher.flush();
+		assert.deepStrictEqual(problems, ["Remote storage of this account is full."]);
+		assert.strictEqual(publisher.storageProblem, "Remote storage of this account is full.");
+		assert.strictEqual(puts.filter(kind => kind === "chat").length, 1, "the second chat is not uploaded into a full account");
+
+		chats = chats.map(chat => ({ ...chat, updatedAt: chat.updatedAt + 10 }));
+		publisher.changed();
+		await new Promise<void>(resolve => setTimeout(resolve, 60));
+		await publisher.flush();
+		assert.strictEqual(puts.filter(kind => kind === "chat").length, 1, "no uploads until reset()");
+
+		full = false;
+		publisher.reset();
+		await publisher.flush();
+		assert.deepStrictEqual(problems, ["Remote storage of this account is full.", undefined]);
+		assert.strictEqual(puts.filter(kind => kind === "chat").length, 3, "both chats after reset()");
+	});
+
+	test("a chat over the blob limit is reported and the other chats are still saved", async () => {
+		const big = "11111111-1111-4111-8111-111111111111";
+		const chats: RemoteChatSummary[] = [
+			{ id: big, title: "Huge", state: "idle", updatedAt: 1 },
+			{ id: "22222222-2222-4222-8222-222222222222", title: "Plan", state: "idle", updatedAt: 2 },
+		];
+		const { publisher, problems, listed } = await failingWindow(() => chats, frame =>
+			frame.t === "blob.put" && (frame as { key?: string }).key?.endsWith(big) ? new RemoteRequestError("too_large", "Blob over 16 MiB.") : undefined);
+
+		publisher.changed();
+		await until(() => problems.length === 1, "the storage problem");
+		await publisher.flush();
+		assert.deepStrictEqual(problems, ["Blob over 16 MiB."]);
+		assert.deepStrictEqual((await listed("chat")).map(key => key.split("/")[2]), ["22222222-2222-4222-8222-222222222222"]);
+	});
+
+	test("rate_limited uploads are tried again after a pause, the directory too", async () => {
+		const chats: RemoteChatSummary[] = [{ id: "11111111-1111-4111-8111-111111111111", title: "Fix the build", state: "idle", updatedAt: 1 }];
+		const refused = new Set<string>();
+		const { publisher, problems, logs, listed } = await failingWindow(() => chats, frame => {
+			if (frame.t !== "blob.put" || !frame.kind || refused.has(frame.kind)) {
+				return undefined;
+			}
+			refused.add(frame.kind);
+			return new RemoteRequestError("rate_limited", "Too many uploads at once.");
+		});
+
+		publisher.changed();
+		await until(() => logs.filter(event => event === "remote.blobs.rate_limited").length === 2, "both uploads limited");
+		// Polled slowly: the relay closes a connection that sends too many frames.
+		const deadline = Date.now() + 5_000;
+		while ((await listed("directory")).length !== 1 || (await listed("chat")).length !== 1) {
+			assert.ok(Date.now() < deadline, "both blobs after the pause");
+			await new Promise<void>(resolve => setTimeout(resolve, 50));
+		}
+		assert.deepStrictEqual(problems, [], "a pause is not a storage problem");
+	});
+
+	test("getBlobPatiently asks again after rate_limited", async () => {
+		const window = await side("vscode");
+		const publisher = new PresencePublisher({
+			connection: window.connection, directory: window.directory, keys: window.keys, presenceMs: 10, snapshotMs: 10,
+			source: {
+				projectKey: "project-1", project: () => "ai-agent-bridge", machine: () => "laptop", app: "vscode/test",
+				chats: async () => [], acceptTasks: () => "off", taskModels: () => [], snapshot: async () => undefined,
+			},
+		});
+		publishers.push(publisher);
+		await publisher.flush();
+		const key = `${window.keys.identity.deviceId}/project-1`;
+		let gets = 0;
+		const request = window.connection.request.bind(window.connection);
+		window.connection.request = (frame, timeoutMs) => {
+			if (frame.t === "blob.get" && ++gets === 1) {
+				return Promise.reject(new RemoteRequestError("rate_limited", "Too many downloads waiting."));
+			}
+			return request(frame, timeoutMs);
+		};
+		const text = await getBlobPatiently(window.connection, "directory", key, [10]);
+		assert.strictEqual(gets, 2);
+		assert.ok(text.length > 0, "the sealed directory arrives");
+		await assert.rejects(getBlobPatiently(window.connection, "directory", `${window.keys.identity.deviceId}/project-2`, [10]), (error: unknown) => error instanceof RemoteRequestError && error.code === "not_found");
+		assert.strictEqual(gets, 3, "other failures are not asked again");
 	});
 });

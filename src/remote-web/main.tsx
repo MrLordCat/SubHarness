@@ -27,7 +27,7 @@ async function main(): Promise<void> {
 		return;
 	}
 	const host = resolveHost();
-	applyTheme(host?.colorScheme ?? (window.matchMedia?.("(prefers-color-scheme: light)").matches ? "light" : "dark"));
+	applyTheme(host?.colorScheme ?? (window.matchMedia?.("(prefers-color-scheme: light)").matches ? "light" : "dark"), host?.theme);
 	if (!host) {
 		root.innerHTML = "<p class=\"remote-note\">Open SubHarness Remote from nodividin.ee or its app.</p>";
 		return;

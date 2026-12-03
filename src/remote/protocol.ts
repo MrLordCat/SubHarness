@@ -42,6 +42,14 @@ export const REMOTE_CLOSE = {
 	rateLimited: 4429,
 } as const;
 
+/** Reasons of a 4403 close that need more than "refused". */
+export const REMOTE_CLOSE_REASON = {
+	/** Revoked by a signed revocation, or blocked from the account on nodividin.ee. */
+	deviceRevoked: "device revoked",
+	/** The owner reset Remote on nodividin.ee: devices, records and blobs of the account are gone. */
+	accountReset: "account reset",
+} as const;
+
 export type RemoteUpdateNeed = "update-extension" | "update-client" | "update-server";
 
 export type RemoteErrorCode =

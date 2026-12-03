@@ -4,8 +4,10 @@ import * as http from "node:http";
 import type { AddressInfo } from "node:net";
 import * as vscode from "vscode";
 import {
+	DEFAULT_NODIVIDIN_ISSUER,
 	NODIVIDIN_CALLBACK_SECRET,
 	NODIVIDIN_SESSION_SECRET,
+	NODIVIDIN_SIGNED_IN_PAGE,
 	NodividinAuthProvider,
 	parseRelayConfig,
 	REMOTE_CALLBACK_PATH,
@@ -69,6 +71,41 @@ function storedSession(text: string | undefined): StoredSession {
 function unsignedJwt(payload: Record<string, unknown>): string {
 	const encode = (value: Record<string, unknown>): string => Buffer.from(JSON.stringify(value)).toString("base64url");
 	return `${encode({ alg: "none", typ: "JWT" })}.${encode(payload)}.sig`;
+}
+
+/**
+ * Discovery and token answers of the production identity server; everything else (the fake relay's
+ * `/v1/config`) goes to the real fetch, so the test never leaves this machine for the identity server.
+ */
+function productionFetch(): typeof fetch {
+	const real = globalThis.fetch;
+	return (input, init) => {
+		const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+		if (url === `${DEFAULT_NODIVIDIN_ISSUER}/.well-known/openid-configuration`) {
+			return Promise.resolve(new Response(JSON.stringify({
+				issuer: DEFAULT_NODIVIDIN_ISSUER,
+				authorization_endpoint: `${DEFAULT_NODIVIDIN_ISSUER}/oauth/v2/authorize`,
+				token_endpoint: `${DEFAULT_NODIVIDIN_ISSUER}/oauth/v2/token`,
+			}), { status: 200, headers: { "Content-Type": "application/json" } }));
+		}
+		if (url === `${DEFAULT_NODIVIDIN_ISSUER}/oauth/v2/token`) {
+			return Promise.resolve(new Response(JSON.stringify({ error: "invalid_grant" }), { status: 400, headers: { "Content-Type": "application/json" } }));
+		}
+		return real(input, init);
+	};
+}
+
+/** Starts a sign-in, chooses the loopback flow on the first question and answers with its flow parameters. */
+async function loopbackFlow(opened: string[]): Promise<{ redirectUri: string; challenge: string; nonce: string; state: string }> {
+	await until(() => opened.length === 2, "loopback authorization URL");
+	const params = new URL(opened[1]).searchParams;
+	const redirectUri = params.get("redirect_uri");
+	const challenge = params.get("code_challenge");
+	const nonce = params.get("nonce");
+	const state = params.get("state");
+	assert.ok(redirectUri && challenge && nonce && state, "state, nonce, challenge and redirect URI");
+	assert.match(redirectUri, /^http:\/\/127\.0\.0\.1:\d+\/callback$/);
+	return { redirectUri, challenge, nonce, state };
 }
 
 /**
@@ -483,6 +520,71 @@ suite("Remote auth", () => {
 		const session = await pending;
 		assert.strictEqual(session.account.label, "alice@example.test");
 		assert.deepStrictEqual(server.checks, [{ pkce: true, redirectUri: true }]);
+	});
+
+	test("a production sign-in redirects the loopback callback to the nodividin page", async () => {
+		server.config = { status: 200, body: { service: "nodividin-remote", issuer: DEFAULT_NODIVIDIN_ISSUER, clientId: server.clientId } };
+		let asked = 0;
+		const { provider, opened } = harness(() => {
+			asked += 1;
+			return asked === 1 ? Promise.resolve<Answer>("another") : keepWaiting();
+		}, { fetch: productionFetch() });
+		const pending = provider.createSession([]);
+		// The callback carries a code, so the sign-in goes on to the (fake) token endpoint, which refuses it.
+		const failure = assert.rejects(pending, /HTTP 400 invalid_grant/);
+		const { redirectUri, state } = await loopbackFlow(opened);
+
+		const response = await fetch(`${redirectUri}?code=code-production&state=${encodeURIComponent(state)}`, { redirect: "manual" });
+		assert.strictEqual(response.status, 302);
+		assert.strictEqual(response.headers.get("location"), NODIVIDIN_SIGNED_IN_PAGE);
+		assert.strictEqual(response.headers.get("cache-control"), "no-store");
+		await failure;
+	});
+
+	test("a callback error redirects with a bounded message that never carries the state", async () => {
+		server.config = { status: 200, body: { service: "nodividin-remote", issuer: DEFAULT_NODIVIDIN_ISSUER, clientId: server.clientId } };
+		let asked = 0;
+		const { provider, opened } = harness(() => {
+			asked += 1;
+			return asked === 1 ? Promise.resolve<Answer>("another") : keepWaiting();
+		}, { fetch: productionFetch() });
+		const pending = provider.createSession([]);
+		const failure = assert.rejects(pending, /Signing in to nodividin failed/);
+		const { redirectUri, state } = await loopbackFlow(opened);
+
+		const description = "x".repeat(250);
+		const response = await fetch(`${redirectUri}?error=access_denied&error_description=${encodeURIComponent(description)}&state=${encodeURIComponent(state)}`, { redirect: "manual" });
+		assert.strictEqual(response.status, 302);
+		const location = response.headers.get("location");
+		assert.ok(location, "a redirect location");
+		const target = new URL(location);
+		assert.strictEqual(`${target.origin}${target.pathname}`, NODIVIDIN_SIGNED_IN_PAGE);
+		assert.strictEqual(response.headers.get("cache-control"), "no-store");
+		const text = target.searchParams.get("error");
+		assert.ok(text, "the redirect carries the error text");
+		assert.ok(text.length <= 200, `the text is at most 200 characters, got ${text.length}`);
+		assert.match(text, /Signing in to nodividin failed/);
+		assert.ok(!text.includes(state), "the state is not in the redirect");
+		await failure;
+	});
+
+	test("a development issuer keeps the local sign-in page", async () => {
+		// The relay names the production issuer, but SUBHARNESS_REMOTE_ISSUER (here: the injected dep) wins.
+		server.config = { status: 200, body: { service: "nodividin-remote", issuer: DEFAULT_NODIVIDIN_ISSUER, clientId: server.clientId } };
+		let asked = 0;
+		const { provider, opened } = harness(() => {
+			asked += 1;
+			return asked === 1 ? Promise.resolve<Answer>("another") : keepWaiting();
+		}, { issuer: server.origin });
+		const pending = provider.createSession([]);
+		const { redirectUri, challenge, nonce, state } = await loopbackFlow(opened);
+		server.codes.set("code-dev", { challenge, redirectUri, nonce });
+
+		const response = await fetch(`${redirectUri}?code=code-dev&state=${encodeURIComponent(state)}`);
+		assert.strictEqual(response.status, 200);
+		assert.match(await response.text(), /Signed in/);
+		const session = await pending;
+		assert.strictEqual(session.account.label, "alice@example.test");
 	});
 
 	test("cancels the sign-in when the user chooses cancel", async () => {

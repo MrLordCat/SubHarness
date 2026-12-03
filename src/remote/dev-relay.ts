@@ -5,7 +5,8 @@
  */
 import { openIdentity, randomBytes, readEndorsement, readRevocation, toB64u, verifyHello, verifySealed, verifyText } from "./crypto";
 import {
-	credentialFromProtocols, isSealedBlob, parseClientFrame, REMOTE_CLOSE, REMOTE_LIMITS, REMOTE_MIN_PROTOCOL_VERSION,
+	credentialFromProtocols, isSealedBlob, parseClientFrame, REMOTE_CLOSE, REMOTE_CLOSE_REASON, REMOTE_LIMITS,
+	REMOTE_MIN_PROTOCOL_VERSION,
 	REMOTE_PROTOCOL_VERSION, REMOTE_WS_PATH,
 	type BlobInfo, type BlobKind, type ClientFrame, type DeviceIdentity, type DeviceState, type PresenceEntry, type PushCategory,
 	type RelayFrame, type RemoteEnvelope, type RemoteErrorCode, type SealedBlob, type SignedRecord,
@@ -30,6 +31,8 @@ export interface DevRelayOptions {
 	config?: { issuer?: string; clientId?: string };
 	/** Answers blob.* (or push.*) with forbidden, like a relay that has not shipped them yet. */
 	unavailable?: { blobs?: boolean; push?: boolean };
+	/** Storage limits; the production relay's values are the defaults. */
+	blobLimits?: { accountBytes?: number; accountBlobs?: number; listBytes?: number; uploadIdleMs?: number };
 }
 
 interface Device {
@@ -67,7 +70,7 @@ interface Endpoint {
 	device?: Device;
 	descriptor?: SealedBlob;
 	closed: boolean;
-	uploads: Map<string, { kind: BlobKind; key: string; parts: number; data: string[]; size: number }>;
+	uploads: Map<string, { kind: BlobKind; key: string; parts: number; data: string[]; size: number; lastPartAt: number }>;
 	rate: { second: number; count: number };
 	queue: Promise<void>;
 }
@@ -83,9 +86,37 @@ export interface DevRelayPush {
 }
 
 const encoder = new TextEncoder();
-const CHUNK_CHARS = 900_000;
+/** A blob answer part carries at most this many bytes of `data`, cut at a character boundary. */
+const BLOB_PART_BYTES = 900_000;
+/** Blob storage of one account, as the production relay limits it. */
+const ACCOUNT_BYTES = 512 * 1_048_576;
+const ACCOUNT_BLOBS = 4_096;
+/** An unfinished upload without a new part for this long is dropped. */
+const UPLOAD_IDLE_MS = 60_000;
+/** Unfinished blob.put uploads one connection may run at once. */
+const UPLOADS_PER_CONNECTION = 2;
 /** Where a relay publishes its sign-in configuration. */
 const CONFIG_PATH = "/v1/config";
+
+/** Splits text into parts of at most `maxBytes` UTF-8 bytes, never inside a character. */
+function splitUtf8(text: string, maxBytes: number): string[] {
+	const parts: string[] = [];
+	let chars: string[] = [];
+	let size = 0;
+	for (const character of text) {
+		const code = character.codePointAt(0)!;
+		const bytes = code <= 0x7f ? 1 : code <= 0x7ff ? 2 : code <= 0xffff ? 3 : 4;
+		if (size + bytes > maxBytes && chars.length > 0) {
+			parts.push(chars.join(""));
+			chars = [];
+			size = 0;
+		}
+		chars.push(character);
+		size += bytes;
+	}
+	if (chars.length > 0 || parts.length === 0) { parts.push(chars.join("")); }
+	return parts;
+}
 
 export class DevRelay {
 	private readonly accounts = new Map<string, Account>();
@@ -94,11 +125,18 @@ export class DevRelay {
 	private readonly now: () => number;
 	private readonly minProtocol: number;
 	private readonly maxProtocol: number;
+	private readonly blobLimits: { accountBytes: number; accountBlobs: number; listBytes: number; uploadIdleMs: number };
 
 	constructor(private readonly options: DevRelayOptions = {}) {
 		this.now = options.now ?? Date.now;
 		this.minProtocol = options.minProtocol ?? REMOTE_MIN_PROTOCOL_VERSION;
 		this.maxProtocol = options.maxProtocol ?? REMOTE_PROTOCOL_VERSION;
+		this.blobLimits = {
+			accountBytes: options.blobLimits?.accountBytes ?? ACCOUNT_BYTES,
+			accountBlobs: options.blobLimits?.accountBlobs ?? ACCOUNT_BLOBS,
+			listBytes: options.blobLimits?.listBytes ?? REMOTE_LIMITS.frameBytes,
+			uploadIdleMs: options.blobLimits?.uploadIdleMs ?? UPLOAD_IDLE_MS,
+		};
 	}
 
 	/** Starts a connection: sends the challenge; returns the handlers the transport calls. */
@@ -132,6 +170,9 @@ export class DevRelay {
 	sweep(): void {
 		const now = this.now();
 		for (const endpoint of this.endpoints.values()) {
+			for (const [rid, upload] of [...endpoint.uploads]) {
+				if (now - upload.lastPartAt >= this.blobLimits.uploadIdleMs) { endpoint.uploads.delete(rid); }
+			}
 			const limit = endpoint.device ? REMOTE_LIMITS.idleTimeoutMs : REMOTE_LIMITS.helloTimeoutMs;
 			if (now - endpoint.lastSeen >= limit) { this.close(endpoint, 1001, endpoint.device ? "idle" : "no hello"); }
 		}
@@ -145,6 +186,37 @@ export class DevRelay {
 	/** Account state for tests. */
 	deviceState(account: string, deviceId: string): DeviceState | undefined {
 		return this.accounts.get(account)?.devices.get(deviceId)?.state;
+	}
+
+	/**
+	 * Test hook: the owner blocked the device on nodividin.ee. Unlike a signed revocation, no revocation record is
+	 * stored; its connections close, and its blobs and push registration are deleted.
+	 */
+	blockDevice(accountName: string, deviceId: string): void {
+		const account = this.accounts.get(accountName);
+		const device = account?.devices.get(deviceId);
+		if (!account || !device) { return; }
+		device.state = "revoked";
+		for (const [stored, blob] of [...account.blobs]) {
+			if (blob.info.key.startsWith(`${deviceId}/`)) { account.blobs.delete(stored); }
+		}
+		account.push.delete(deviceId);
+		this.log("remote.relay.blocked", { account: accountName, deviceId });
+		for (const endpoint of [...this.endpoints.values()]) {
+			if (endpoint.device === device) { this.close(endpoint, REMOTE_CLOSE.forbidden, REMOTE_CLOSE_REASON.deviceRevoked); }
+		}
+		this.notifyDevicesChanged(account);
+	}
+
+	/** Test hook: the owner reset Remote on nodividin.ee; every connection closes and the account starts empty. */
+	resetAccount(accountName: string): void {
+		const account = this.accounts.get(accountName);
+		if (!account) { return; }
+		this.accounts.delete(accountName);
+		this.log("remote.relay.reset", { account: accountName });
+		for (const endpoint of [...this.endpoints.values()]) {
+			if (endpoint.account === account) { this.close(endpoint, REMOTE_CLOSE.forbidden, REMOTE_CLOSE_REASON.accountReset); }
+		}
 	}
 
 	private account(name: string): Account {
@@ -188,7 +260,7 @@ export class DevRelay {
 		}
 		const device = endpoint.device;
 		if (device.state === "revoked") {
-			this.close(endpoint, REMOTE_CLOSE.forbidden, "device revoked");
+			this.close(endpoint, REMOTE_CLOSE.forbidden, REMOTE_CLOSE_REASON.deviceRevoked);
 			return;
 		}
 		const rid = "rid" in frame ? frame.rid : undefined;
@@ -251,7 +323,12 @@ export class DevRelay {
 			case "blob.get": this.getBlob(endpoint, frame.rid, frame.kind, frame.key); return;
 			case "blob.list": {
 				const items = [...endpoint.account.blobs.values()].map(blob => blob.info).filter(info => info.kind === frame.kind && info.key.startsWith(frame.prefix));
-				this.send(endpoint, { t: "blobs", rid: frame.rid, items });
+				const answer: RelayFrame = { t: "blobs", rid: frame.rid, items };
+				if (encoder.encode(JSON.stringify(answer)).length > this.blobLimits.listBytes) {
+					this.fail(endpoint, frame.rid, "too_large", "The blob list is over 1 MiB; use a longer prefix.");
+					return;
+				}
+				this.send(endpoint, answer);
 				return;
 			}
 			case "blob.delete":
@@ -292,7 +369,7 @@ export class DevRelay {
 			return;
 		}
 		if (device?.state === "revoked") {
-			this.close(endpoint, REMOTE_CLOSE.forbidden, "device revoked");
+			this.close(endpoint, REMOTE_CLOSE.forbidden, REMOTE_CLOSE_REASON.deviceRevoked);
 			return;
 		}
 		const added = !device;
@@ -364,7 +441,7 @@ export class DevRelay {
 		this.log("remote.relay.revoked", { account: account.name, deviceId: target.identity.deviceId, by: record.by });
 		this.ok(endpoint, rid);
 		for (const other of [...this.endpoints.values()]) {
-			if (other.device === target) { this.close(other, REMOTE_CLOSE.forbidden, "device revoked"); }
+			if (other.device === target) { this.close(other, REMOTE_CLOSE.forbidden, REMOTE_CLOSE_REASON.deviceRevoked); }
 		}
 		this.notifyDevicesChanged(account);
 	}
@@ -414,7 +491,11 @@ export class DevRelay {
 		}
 		let upload = endpoint.uploads.get(frame.rid);
 		if (frame.part === 0) {
-			upload = { kind: frame.kind, key: frame.key, parts: frame.parts, data: [], size: 0 };
+			if (!upload && endpoint.uploads.size >= UPLOADS_PER_CONNECTION) {
+				this.fail(endpoint, frame.rid, "rate_limited", "Too many uploads at once.");
+				return;
+			}
+			upload = { kind: frame.kind, key: frame.key, parts: frame.parts, data: [], size: 0, lastPartAt: this.now() };
 			endpoint.uploads.set(frame.rid, upload);
 		}
 		if (!upload || upload.kind !== frame.kind || upload.key !== frame.key || upload.parts !== frame.parts || upload.data.length !== frame.part) {
@@ -422,6 +503,7 @@ export class DevRelay {
 			this.fail(endpoint, frame.rid, "bad_frame", "Blob parts must arrive in order.");
 			return;
 		}
+		upload.lastPartAt = this.now();
 		upload.data.push(frame.data);
 		upload.size += encoder.encode(frame.data).length;
 		if (upload.size > REMOTE_LIMITS.blobBytes) {
@@ -438,10 +520,32 @@ export class DevRelay {
 			this.fail(endpoint, frame.rid, "bad_frame", "The blob does not verify.");
 			return;
 		}
-		endpoint.account.blobs.set(`${upload.kind}:${upload.key}`, {
+		const stored = `${upload.kind}:${upload.key}`;
+		const usage = this.blobUsage(endpoint.account, stored);
+		if (usage.bytes + upload.size > this.blobLimits.accountBytes) {
+			this.fail(endpoint, frame.rid, "too_large", "Remote storage of this account is full.");
+			return;
+		}
+		if (usage.count + 1 > this.blobLimits.accountBlobs) {
+			this.fail(endpoint, frame.rid, "too_large", "This account stores too many blobs.");
+			return;
+		}
+		endpoint.account.blobs.set(stored, {
 			info: { kind: upload.kind, key: upload.key, writer: device.identity.deviceId, size: upload.size, updatedAt: this.now() }, text,
 		});
 		this.ok(endpoint, frame.rid);
+	}
+
+	/** Bytes and blobs an account stores, not counting the one a put replaces. */
+	private blobUsage(account: Account, replacing: string): { bytes: number; count: number } {
+		let bytes = 0;
+		let count = 0;
+		for (const [stored, blob] of account.blobs) {
+			if (stored === replacing) { continue; }
+			bytes += blob.info.size;
+			count++;
+		}
+		return { bytes, count };
 	}
 
 	private getBlob(endpoint: Endpoint, rid: string, kind: BlobKind, key: string): void {
@@ -450,9 +554,9 @@ export class DevRelay {
 			this.fail(endpoint, rid, "not_found", "No such blob.");
 			return;
 		}
-		const parts = Math.max(1, Math.ceil(blob.text.length / CHUNK_CHARS));
-		for (let part = 0; part < parts; part++) {
-			this.send(endpoint, { t: "blob", rid, kind, key, part, parts, data: blob.text.slice(part * CHUNK_CHARS, (part + 1) * CHUNK_CHARS) });
+		const parts = splitUtf8(blob.text, BLOB_PART_BYTES);
+		for (let part = 0; part < parts.length; part++) {
+			this.send(endpoint, { t: "blob", rid, kind, key, part, parts: parts.length, data: parts[part] });
 		}
 	}
 

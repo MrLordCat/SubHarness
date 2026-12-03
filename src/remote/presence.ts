@@ -33,6 +33,43 @@ export interface PresencePublisherOptions {
 	presenceMs?: number;
 	/** Chat snapshots wait for this quiet time after a change (default 5 s). */
 	snapshotMs?: number;
+	/** After the relay answered rate_limited, blob work waits this long (default 10 s). */
+	retryMs?: number;
+	/** Offline copies stopped being saved (the text says why), or work again after a reset (undefined). */
+	onStorage?(problem: string | undefined): void;
+}
+
+/** How a failed blob request is handled. */
+type BlobFailure = "refused" | "full" | "tooLarge" | "rateLimited";
+
+function blobFailure(error: unknown): BlobFailure | undefined {
+	if (!(error instanceof RemoteRequestError)) {
+		return undefined;
+	}
+	switch (error.code) {
+		case "forbidden": return "refused";
+		case "rate_limited": return "rateLimited";
+		// "Remote storage of this account is full." and "This account stores too many blobs." hold for every blob;
+		// "Blob over 16 MiB." only for this one.
+		case "too_large": return /\bfull\b|too many/i.test(error.message) ? "full" : "tooLarge";
+		default: return undefined;
+	}
+}
+
+const GET_RETRY_DELAYS_MS = [1_000, 3_000];
+
+/** getBlob that waits and asks again when the relay has too many downloads of this connection waiting. */
+export async function getBlobPatiently(connection: RemoteConnection, kind: BlobKind, key: string, delaysMs: readonly number[] = GET_RETRY_DELAYS_MS): Promise<string> {
+	for (let attempt = 0; ; attempt++) {
+		try {
+			return await getBlob(connection, kind, key);
+		} catch (error) {
+			if (attempt >= delaysMs.length || blobFailure(error) !== "rateLimited") {
+				throw error;
+			}
+			await new Promise<void>(resolve => setTimeout(resolve, delaysMs[attempt]));
+		}
+	}
 }
 
 /** Splits sealed text into blob.put frames and uploads them; the relay stores the joined text. */
@@ -107,8 +144,14 @@ export async function getBlob(connection: RemoteConnection, kind: BlobKind, key:
 export class PresencePublisher {
 	private presenceTimer: ReturnType<typeof setTimeout> | undefined;
 	private snapshotTimer: ReturnType<typeof setTimeout> | undefined;
+	private retryTimer: ReturnType<typeof setTimeout> | undefined;
 	private lastPresence: string | undefined;
 	private lastReaders = "";
+	/** What the stored directory blob was made from. */
+	private lastDirectory: string | undefined;
+	/** The account's storage is full: no uploads until reset(); deletes still go out. */
+	private storageFull = false;
+	private problem: string | undefined;
 	/** chatId → what the stored blob was made from. */
 	private readonly stored = new Map<string, string>();
 	private syncedBlobs = false;
@@ -137,14 +180,25 @@ export class PresencePublisher {
 		}, this.options.snapshotMs ?? 5_000);
 	}
 
-	/** After a reconnect or a change of trusted devices everything is sent again with the current readers. */
+	/**
+	 * After a reconnect or a change of trusted devices everything is sent again with the current readers. This
+	 * also puts back blobs the relay dropped meanwhile (it deletes those of a device away for 90 days).
+	 */
 	reset(): void {
 		this.lastPresence = undefined;
 		this.lastReaders = "";
+		this.lastDirectory = undefined;
 		this.stored.clear();
 		this.syncedBlobs = false;
 		this.blobsUnavailable = false;
+		this.storageFull = false;
+		this.setProblem(undefined);
 		this.changed();
+	}
+
+	/** Why offline copies are not saved, until the next reset(); undefined while they are. */
+	get storageProblem(): string | undefined {
+		return this.problem;
 	}
 
 	/** Publishes at once, e.g. before the window closes; resolves when done. */
@@ -162,8 +216,12 @@ export class PresencePublisher {
 		if (this.snapshotTimer) {
 			clearTimeout(this.snapshotTimer);
 		}
+		if (this.retryTimer) {
+			clearTimeout(this.retryTimer);
+		}
 		this.presenceTimer = undefined;
 		this.snapshotTimer = undefined;
+		this.retryTimer = undefined;
 		if (this.options.connection.online) {
 			this.options.connection.send({ t: "presence.set", descriptor: null });
 		}
@@ -192,23 +250,24 @@ export class PresencePublisher {
 		const descriptor = await this.descriptor();
 		const text = JSON.stringify(descriptor);
 		const readers = this.readersKey();
-		if (text === this.lastPresence && readers === this.lastReaders) {
-			return;
-		}
-		const sealed = await seal(this.options.keys, { kind: "presence", key: "" }, text, this.options.directory.trustedIdentities());
-		if (this.options.connection.send({ t: "presence.set", descriptor: sealed })) {
-			this.lastPresence = text;
-			this.lastReaders = readers;
-			this.log("remote.presence.published", { chats: descriptor.chats.length });
+		if (text !== this.lastPresence || readers !== this.lastReaders) {
+			const sealed = await seal(this.options.keys, { kind: "presence", key: "" }, text, this.options.directory.trustedIdentities());
+			if (this.options.connection.send({ t: "presence.set", descriptor: sealed })) {
+				this.lastPresence = text;
+				this.lastReaders = readers;
+				this.log("remote.presence.published", { chats: descriptor.chats.length });
+			}
 		}
 		// The directory blob carries the same content for when this window is closed.
-		if (this.blobsUnavailable) {
+		const made = `${readers}|${text}`;
+		if (this.blobsUnavailable || this.storageFull || made === this.lastDirectory) {
 			return;
 		}
 		try {
 			await putBlob(this.options.connection, "directory", this.directoryKey(), await seal(this.options.keys, { kind: "directory", key: this.directoryKey() }, text, this.options.directory.trustedIdentities()));
+			this.lastDirectory = made;
 		} catch (error) {
-			if (!this.blobRefused(error)) {
+			if (!this.blobFailed(error)) {
 				throw error;
 			}
 		}
@@ -249,10 +308,15 @@ export class PresencePublisher {
 				}
 				this.syncedBlobs = true;
 			} catch (error) {
-				if (this.blobRefused(error)) {
+				if (blobFailure(error) === "tooLarge") {
+					// A list over the relay's limit: leave the old blobs, the shared ones are still written.
+					this.log("remote.snapshots.list_too_large", {});
+					this.syncedBlobs = true;
+				} else if (this.blobFailed(error)) {
 					return;
+				} else {
+					throw error;
 				}
-				throw error;
 			}
 		}
 		for (const chatId of [...this.stored.keys()]) {
@@ -264,7 +328,11 @@ export class PresencePublisher {
 						await this.options.connection.request({ t: "blob.delete", kind: "chat", key });
 						this.log("remote.snapshots.deleted", {});
 					} catch (error) {
-						if (this.blobRefused(error)) {
+						const failure = blobFailure(error);
+						if (failure === "refused" || failure === "rateLimited") {
+							// Asked again with the next pass: the chat is known as no longer shared only until then.
+							this.syncedBlobs = false;
+							this.blobFailed(error);
 							return;
 						}
 						// A failed delete is not worth stopping the other snapshots for.
@@ -273,6 +341,9 @@ export class PresencePublisher {
 			}
 		}
 		for (const chat of chats) {
+			if (this.storageFull) {
+				return;
+			}
 			const key = this.chatKey(chat.id);
 			const made = `${chat.updatedAt}|${chat.title}|${chat.state}|${readers}`;
 			if (!key || this.stored.get(chat.id) === made || chat.state === "running") {
@@ -286,6 +357,7 @@ export class PresencePublisher {
 			if (sealedSize(sealed) > REMOTE_LIMITS.blobBytes) {
 				this.log("remote.snapshots.too_large", { size: sealedSize(sealed) });
 				this.stored.set(chat.id, made);
+				this.setProblem(`"${chat.title}" is over 16 MiB.`);
 				continue;
 			}
 			try {
@@ -293,24 +365,69 @@ export class PresencePublisher {
 				this.stored.set(chat.id, made);
 				this.log("remote.snapshots.written", { size: sealedSize(sealed) });
 			} catch (error) {
-				if (this.blobRefused(error)) {
-					return;
+				if (blobFailure(error) === "tooLarge") {
+					// This version of the chat does not fit; the next change tries again.
+					this.stored.set(chat.id, made);
+				}
+				if (this.blobFailed(error)) {
+					if (this.storageFull || blobFailure(error) !== "tooLarge") {
+						return;
+					}
+					continue;
 				}
 				throw error;
 			}
 		}
 	}
 
-	/** True when the relay refused blob work: remember it so this connection skips blobs until reset(). */
-	private blobRefused(error: unknown): boolean {
-		if (!(error instanceof RemoteRequestError && error.code === "forbidden")) {
-			return false;
+	/**
+	 * True when the failure is the relay's answer about blobs, handled here: a relay without blobs is skipped until
+	 * reset(), a full account gets no uploads until then, a blob over the limit is reported, and rate_limited
+	 * tries again after a pause.
+	 */
+	private blobFailed(error: unknown): boolean {
+		const failure = blobFailure(error);
+		switch (failure) {
+			case "refused":
+				if (!this.blobsUnavailable) {
+					this.blobsUnavailable = true;
+					this.log("remote.blobs.unavailable", {});
+				}
+				return true;
+			case "full":
+				this.storageFull = true;
+				this.log("remote.blobs.storage_full", {});
+				this.setProblem(messageOf(error));
+				return true;
+			case "tooLarge":
+				this.log("remote.blobs.too_large", {});
+				this.setProblem(messageOf(error));
+				return true;
+			case "rateLimited":
+				this.log("remote.blobs.rate_limited", {});
+				this.retryLater();
+				return true;
+			default:
+				return false;
 		}
-		if (!this.blobsUnavailable) {
-			this.blobsUnavailable = true;
-			this.log("remote.blobs.unavailable", {});
+	}
+
+	private retryLater(): void {
+		if (this.stopped || this.retryTimer) {
+			return;
 		}
-		return true;
+		this.retryTimer = setTimeout(() => {
+			this.retryTimer = undefined;
+			this.changed();
+		}, this.options.retryMs ?? 10_000);
+	}
+
+	private setProblem(problem: string | undefined): void {
+		if (problem === this.problem) {
+			return;
+		}
+		this.problem = problem;
+		this.options.onStorage?.(problem);
 	}
 
 	private log(event: string, data: Record<string, unknown>): void {
