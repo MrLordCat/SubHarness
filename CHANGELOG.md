@@ -1,6 +1,65 @@
 # Changelog
 
-## 2.1.8 - 2026-12-01
+## 2.2.0 (stable release) - 2026-12-03
+
+- Added: SubHarness Remote, off by default. With `llamacpp.remote.enabled` on
+  and a nodividin.ee account signed in (**SubHarness: Sign In to nodividin for
+  Remote**), the window connects to the relay at `remote.nodividin.ee` and
+  serves the chats you share to your linked phones and browsers, at
+  `https://nodividin.ee/remote`. While it is off the extension opens no
+  connection and sends nothing; a workspace cannot turn it on.
+- Added: chats are end-to-end encrypted between your devices. Every device has
+  its own keys (SecretStorage in VS Code, non-extractable keys in a browser);
+  the first device of an account trusts itself, and a new one is linked by a
+  ten-character code and a six-digit comparison code on both screens
+  (**Link Another Device to Remote**, **Link This Device to Remote**). The
+  relay routes and stores only ciphertext and is never trusted for keys.
+- Added: **⇅** in the chat history shares a chat and marks it **remote**. A
+  linked phone follows a shared chat live while the window is open: it sends
+  and edits messages, stops, retries, picks the model and thinking level,
+  approves or denies commands and answers questions, keeps or undoes changes,
+  and starts new chats in an open project. An approval from the phone counts
+  once (**Always allow** stays in VS Code), and it cannot attach files, open
+  files or change settings. When the window is closed, the last saved copy of
+  each shared chat stays readable.
+- Added: notifications to linked phones and browsers when a shared chat
+  finishes its turn, waits for an approval or an answer, or hits a limit
+  (`llamacpp.remote.push`), encrypted so the relay sees only their kind.
+- Added: tasks between projects. With Remote on in several windows,
+  `remote_projects` lists the other projects' windows and their task models,
+  and `subagent` with `project` hands a task to one of them. It runs there as
+  a new shared chat **⇄ …** with that window's models and tools; the card here
+  follows it like any subagent. `llamacpp.remote.acceptTasks` decides: `ask`
+  (default: Accept, Show Task or Decline, declined after 10 minutes), `allow`
+  or `off`. A chat that runs a task does not hand tasks on.
+- Added: the **Remote** status bar item and Quick Access group: status,
+  account, linking, **Devices** (rename this device, remove another), shared
+  chats, connected viewers and **Disconnect All Remote Viewers**.
+- Added: Remote follows the nodividin relay: sign-in reads its client id from
+  the relay's `/v1/config`; signing in to another nodividin account gives the
+  window new device keys; a device blocked on nodividin.ee is offered for
+  removal once; after a reset on nodividin.ee the window forgets the account's
+  devices and reconnects only when you ask. A full account (512 MiB or 4096
+  saved chats) or a chat over 16 MiB stops the offline copies with a notice.
+  After a sign-in through the local address the browser shows nodividin.ee's
+  confirmation page.
+- Added: each release attaches `subharness-remote-web-<version>.zip` and its
+  SHA-256: the browser client nodividin.ee serves.
+- Added: **Summary by** in the chat's context popup
+  (`llamacpp.chat.compactionModel`) picks who writes the compaction summary:
+  **Automatic** (DeepSeek's API when a key is set, then a local llama.cpp
+  model, then the chat model), **The chat model**, or any listed model, for
+  example an OpenCode Go model. A picked model skips DeepSeek's API, so it
+  needs neither its key nor its balance; the chat model takes over when it
+  fails, and the card names the reason.
+- Changed: subagent runs keep their Codex threads and Claude sessions in
+  memory only, so they no longer show up in the Codex and Claude Code history.
+- Removed: the deprecated settings `llamacpp.cocoMaxHistoryImportParts`,
+  `llamacpp.cursorMaxHistoryImportParts`, `llamacpp.cursorMaxColdHistoryChars`,
+  `llamacpp.codexCompactKeepLastTurns`, `llamacpp.claudeContextLength` and
+  `llamacpp.toolLoopForceTextThreshold`. None of them was read any more.
+
+## 2.1.8 (development build) - 2026-12-01
 
 - Fixed: a chat or subagent terminal command with Cyrillic or other non-ASCII
   text no longer waits until its timeout with no output. On Windows,

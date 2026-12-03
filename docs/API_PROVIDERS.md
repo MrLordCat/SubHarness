@@ -102,12 +102,9 @@ one SDK run; native model/tool iterations can still occur within it. Unmatched
 history branches stop before inference and preserve the completed session.
 A cold transfer is prepared by the shared token-budget planner
 ([shared context](SHARED_CONTEXT.md)) from the history the chat's self-cleaning
-left ([`llamacpp.chatContextBudget`](CHAT.md)); the old
-`llamacpp.cursorMaxColdHistoryChars` character limit is deprecated and ignored.
-A request that alone exceeds the budget stops before inference and retains a
-full archive. `llamacpp.cursorMaxHistoryImportParts` is deprecated and ignored.
-The Cloud fallback rejects oversized history explicitly instead of dropping
-early messages.
+left ([`llamacpp.chatContextBudget`](CHAT.md)). A request that alone exceeds the
+budget stops before inference and retains a full archive. The Cloud fallback
+rejects oversized history explicitly instead of dropping early messages.
 Native SDK cache read/write counters feed profile metrics and diagnostics,
 independently of billing permissions. See [Cursor](CURSOR.md)
 for storage, verification and finite-context limitations.

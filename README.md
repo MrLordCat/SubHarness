@@ -60,6 +60,11 @@ Open Chat in Editor** opens the same chat as an editor tab.
 - **Chats in the background.** Several chats run at once. The header badge
   counts running, waiting and finished chats, and the system notifies you when
   a turn finishes or needs an approval while VS Code is not focused.
+- **Remote.** Open the chats you share on your phone or in a browser at
+  nodividin.ee: follow an answer, send messages, approve commands, answer
+  questions. Chats are end-to-end encrypted between your devices, and Remote
+  is off until you turn it on. The agent of one project can also hand a task
+  to another project open in another VS Code window. See [Remote](docs/REMOTE.md).
 - **Shared memory.** Preferences, decisions and project facts the agent saves
   reach every model in later chats.
 - **Everyday work:** attachments and pasted images, editing sent messages,
@@ -85,9 +90,9 @@ Requires **VS Code 1.131+** on Windows x64 or Linux x64.
 
    ```sh
    # Windows x64
-   code --install-extension llama-vscode-chat-v2.1.0-win32-x64.vsix
+   code --install-extension llama-vscode-chat-v2.2.0-win32-x64.vsix
    # Linux x64
-   code --install-extension llama-vscode-chat-v2.1.0-linux-x64.vsix
+   code --install-extension llama-vscode-chat-v2.2.0-linux-x64.vsix
    ```
 
 3. Run **Developer: Reload Window**.
@@ -209,7 +214,8 @@ native token and cache usage. See [Coco setup and behavior](docs/COCO.md).
 
 ## Documentation
 
-- Chat: [the chat guide](docs/CHAT.md), [agent instructions](docs/AGENT-INSTRUCTIONS.md).
+- Chat: [the chat guide](docs/CHAT.md), [agent instructions](docs/AGENT-INSTRUCTIONS.md),
+  [Remote](docs/REMOTE.md).
 - Providers: [APIs](docs/API_PROVIDERS.md), [Codex](docs/CODEX_SUBSCRIPTION.md),
   [Claude](docs/CLAUDE_SUBSCRIPTION.md), [Cursor](docs/CURSOR.md), [Coco](docs/COCO.md).
 - Long conversations: [shared context](docs/SHARED_CONTEXT.md),
@@ -226,16 +232,16 @@ See [development and release workflow](docs/DEVELOPMENT_WORKFLOW.md) and
 [provider contracts](docs/ARCHITECTURE.md#provider-contracts) for the current
 maintenance contracts.
 
-**Latest release: 2.1.7. Current build: 2.1.8.**
+**Latest release: 2.1.7. Current build: 2.2.0.**
 
 ```sh
 npm ci
 npm run compile
 npm run check:metadata
 npm run lint
-npm test              # 1671 extension-host tests passed on VS Code 1.143.1 in the 2.1.8 build
+npm test              # 1801 extension-host tests passed on VS Code 1.143.1 in the 2.2.0 build
 npm run package       # builds the local VSIX
-code --install-extension ./llama-vscode-chat-2.1.8.vsix --force
+code --install-extension ./llama-vscode-chat-2.2.0.vsix --force
 ```
 
 The extension ID is `mrlordcat.llama-vscode-chat`; settings and commands retain

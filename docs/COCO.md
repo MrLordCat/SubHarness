@@ -59,9 +59,8 @@ compaction. There is no automatic multi-request replay after a failure.
 A separate 64 MiB limit on encoded content
 protects bridge memory/transport and includes JSON escaping, UTF-8 and image data.
 Exceeding that safety limit archives the payload and stops before inference;
-it is not a token count or model window. `llamacpp.cocoMaxHistoryImportParts`
-is obsolete. Full transcripts, image bytes and oversized tool outputs remain
-available locally for rereading.
+it is not a token count or model window. Full transcripts, image bytes and
+oversized tool outputs remain available locally for rereading.
 
 Two further local limits are not model limits. The ACP client stops with an
 explicit oversized-message error when its accumulated inbound buffer passes

@@ -101,8 +101,7 @@ with the official `[1m]` model suffix. Claude follows
 Cursor, bounded to 258,400 through 967,000 tokens. It is not only VS Code
 metadata: it is also passed to Claude Code as
 `CLAUDE_CODE_AUTO_COMPACT_WINDOW`. The upper bound leaves provider headroom
-below the raw one-million-token model window. The former
-`llamacpp.claudeContextLength` setting is deprecated and no longer read.
+below the raw one-million-token model window.
 
 Open **Quick Access > Claude > Working Context** to use the shared Provider
 Context slider. A changed value applies to a new SDK session; durable transcripts

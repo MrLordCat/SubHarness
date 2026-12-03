@@ -61,7 +61,7 @@ column. Quick Access stays in the **SubHarness** activity bar container.
   click it for all providers and reset times.
 - The counter on the right is the last request's prompt size against the
   model's full context window; its tooltip names the part reserved for the
-  answer (32,768 tokens for Codex). Click it for two sliders. **Shared context** is the
+  answer (32,768 tokens for Codex). Click it for two sliders and a list. **Shared context** is the
   working context of Codex, Claude, Coco and Cursor, each capped by its model
   window. **Follow the Codex Sol window** uses the window of the newest Sol
   that Codex has catalogued or reported and disables the slider once known.
@@ -70,6 +70,8 @@ column. Quick Access stays in the **SubHarness** activity bar container.
   when you release the slider and applies to new requests. The popup changes
   the same settings as **Provider Context** (`llamacpp.sharedContextLength`,
   `llamacpp.sharedContextFollowCodex`, `llamacpp.providerSwitchContextTokens`).
+  **Summary by** picks who writes the compaction summary
+  (`llamacpp.chat.compactionModel`, see Long chats).
 - **cache N%** is the share of prompt tokens the provider served from its
   prompt cache, summed over the selected model's turns since it took over the
   chat. It starts again after a model switch and updates after every request;
@@ -329,7 +331,9 @@ when you return to it. A chat you leave without sending anything is removed.
 cancels, and an empty name brings the automatic title back. A chosen name stays
 when the chat goes on or a message is edited. **⤓** exports the chat to a
 Markdown file: every message with its text, attached files and tool names,
-without thinking and tool output.
+without thinking and tool output. While SubHarness Remote is on, **⇅** shares
+the chat with your linked phones and browsers and marks it **remote**; a second
+click stops sharing (see [Remote](REMOTE.md)).
 
 Opening another chat does not stop a running answer. Several chats can run at
 the same time. The header badge counts chats that are running (●), waiting for
@@ -400,6 +404,17 @@ that can run now. An open subagent on such a model answers its next task the
 same way and stays open, unless the same model of another account can take it
 over.
 
+Subagent runs keep their Codex threads and Claude sessions in memory only, so
+they do not show up in the Codex and Claude Code history.
+
+With SubHarness Remote on, a subagent can also work in another project open in
+another VS Code window: `remote_projects` lists those windows, their models
+and whether they take tasks, and `subagent` with `project` hands the task
+over. The other window runs it as a new chat **⇄ …** with its own models and
+tools, after asking its user unless `llamacpp.remote.acceptTasks` says
+otherwise; the card here follows it like any subagent. See
+[Remote](REMOTE.md#tasks-between-projects).
+
 ## Long chats
 
 A chat keeps its newest 1,000 requests and their answers. Older requests are
@@ -416,17 +431,26 @@ summary. Tool results longer than 12,000 characters in the kept turns before
 your latest message reach the model as their first 8,000 and last 3,800
 characters.
 
-A DeepSeek model writes the summary (up to 32,000 characters) when a DeepSeek
-API key is configured. Without a key, or when DeepSeek fails, the next writer
-takes the same prompt, without tools:
+**Summary by** in the context popup (`llamacpp.chat.compactionModel`) picks who
+writes the summary (up to 32,000 characters):
 
-1. a local llama.cpp model with at least 32,000 tokens of context, other than
-   the chat model; it gets two minutes;
-2. the model taking the chat over;
-3. if that fails too, the bridge builds an extract of the older turns.
+- **Automatic** (the default): DeepSeek's API when a DeepSeek API key is
+  configured. Without a key, or when DeepSeek fails, the next writer takes the
+  same prompt, without tools:
+  1. a local llama.cpp model with at least 32,000 tokens of context, other than
+     the chat model; it gets two minutes;
+  2. the model taking the chat over;
+  3. if that fails too, the bridge builds an extract of the older turns.
 
-An empty DeepSeek balance is remembered for 30 minutes for that key, so
-further compactions do not ask DeepSeek again until then. The summary also carries your summarized requests verbatim (up to 2,000
+  An empty DeepSeek balance is remembered for 30 minutes for that key, so
+  further compactions do not ask DeepSeek again until then.
+- **The chat model**: the model taking the chat over writes it.
+- **A model from the list**, for example an OpenCode Go model: that model
+  writes it, and the model taking the chat over when it fails or its provider is
+  off. A model that is no longer offered stays in the list as **not available**.
+
+The last two never use DeepSeek's API, so they need neither its key nor its
+balance. The summary also carries your summarized requests verbatim (up to 2,000
 characters each and 12,000 in total; when there are more, the first and the
 newest stay) and names the chat's log file, so the model can look up details
 it left out.

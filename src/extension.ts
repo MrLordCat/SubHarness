@@ -2730,7 +2730,6 @@ const performanceStatusBar = vscode.window.createStatusBarItem(vscode.StatusBarA
 				}
 				if (
 					event.affectsConfiguration("llamacpp.enableClaudeSubscription") ||
-					event.affectsConfiguration("llamacpp.claudeContextLength") ||
 					event.affectsConfiguration("llamacpp.claudeMaxOutputTokens") ||
 					event.affectsConfiguration("llamacpp.claudeReasoningEffort")
 				) {

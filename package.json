@@ -8,7 +8,7 @@
 		"type": "git",
 		"url": "https://github.com/MrLordCat/SubHarness.git"
 	},
-	"version": "2.1.8",
+	"version": "2.2.0",
 	"engines": {
 		"vscode": "^1.131.0",
 		"node": ">=20"
@@ -250,30 +250,6 @@
 					},
 					"description": "Initial Coco windows by exact model ID before live telemetry. Opus 5.5's 1M baseline was verified with Cortex Code; measured runtime windows take precedence. Other models use cocoContextLength."
 				},
-				"llamacpp.cocoMaxHistoryImportParts": {
-					"type": "integer",
-					"default": 16,
-					"minimum": 1,
-					"maximum": 128,
-					"description": "Legacy setting. Coco now sends fitting history in one prompt and never runs automatic ACK imports.",
-					"deprecationMessage": "Coco no longer performs automatic multi-prompt history imports. Compact history that exceeds the selected model window."
-				},
-				"llamacpp.cursorMaxHistoryImportParts": {
-					"type": "integer",
-					"default": 0,
-					"minimum": 0,
-					"maximum": 128,
-					"description": "Legacy setting. Cursor no longer performs automatic multi-prompt history imports.",
-					"deprecationMessage": "Automatic multi-prompt imports are disabled. This setting has no effect."
-				},
-				"llamacpp.cursorMaxColdHistoryChars": {
-					"deprecationMessage": "Replaced by sharedContextLength (tokens). This separate character limit is no longer used.",
-					"type": "integer",
-					"default": 64000,
-					"minimum": 4096,
-					"maximum": 3000000,
-					"description": "Legacy character limit, ignored by the shared handoff planner. Use sharedContextLength in tokens. Warm/restored native sessions send only new turns."
-				},
 				"llamacpp.enableCodexSubscription": {
 					"type": "boolean",
 					"default": true,
@@ -373,14 +349,6 @@
 					"minimum": 131072,
 					"maximum": 1048576,
 					"description": "Legacy shared working-context value, used only while llamacpp.sharedContextLength is 0. The Provider Context panel now saves llamacpp.sharedContextLength."
-				},
-				"llamacpp.codexCompactKeepLastTurns": {
-					"deprecationMessage": "Replaced by the shared handoff planner, which keeps typed recent history within sharedContextLength. This value is no longer used.",
-					"type": "number",
-					"default": 18,
-					"minimum": 2,
-					"maximum": 64,
-					"description": "Number of recent VS Code conversation entries preserved verbatim when older Codex history is compacted into a summary."
 				},
 				"llamacpp.codexMaxInputChars": {
 					"type": "number",
@@ -484,14 +452,6 @@
 					"type": "string",
 					"default": "",
 					"description": "Id of the Claude account that Quick Access and the Claude status commands use and that a Claude subagent tries first. Empty means the built-in account (~/.claude). The chat model picker lists every account's models, grouped as Claude 1, Claude 2… Switch it from Quick Access -> Claude -> Claude Accounts."
-				},
-				"llamacpp.claudeContextLength": {
-					"type": "number",
-					"default": 258400,
-					"minimum": 258400,
-					"maximum": 967000,
-					"description": "Deprecated: Claude now follows llamacpp.sharedContextLength (bounded to 258.4K-967K) as its Claude Code auto-compaction threshold. This value is no longer read.",
-					"markdownDeprecationMessage": "Claude uses `#llamacpp.sharedContextLength#`, the shared working context for Codex, Claude, Coco and Cursor."
 				},
 				"llamacpp.claudeMaxOutputTokens": {
 					"type": "number",
@@ -702,14 +662,6 @@
 					"minimum": 2,
 					"maximum": 10,
 					"description": "Number of consecutive tool-call-only generations within one provider request that triggers the continue-execution recovery prompt."
-				},
-				"llamacpp.toolLoopForceTextThreshold": {
-					"type": "number",
-					"default": 12,
-					"minimum": 6,
-					"maximum": 40,
-					"description": "Deprecated compatibility setting. Productive cross-request tool flows no longer disable tools based only on their length; actual identical-call loops are handled by toolLoopProtection.",
-					"deprecationMessage": "No longer used. Configure toolLoopProtection and toolLoopDetectionThreshold for actual repeated-call loops."
 				},
 				"llamacpp.toolCallRepairEnabled": {
 					"type": "boolean",

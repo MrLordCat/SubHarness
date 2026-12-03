@@ -567,7 +567,6 @@ test("opens centralized API provider management from Quick Access", async () => 
 
 	test("caps context control values to real provider bounds", () => {
 		const values = new Map<string, unknown>([
-			["claudeContextLength", 1_048_576],
 			["codexWorkingContextTarget", 500_000],
 			["codexContextLength", 400_000],
 			["deepSeekContextLength", 2_000_000],
@@ -577,7 +576,7 @@ test("opens centralized API provider management from Quick Access", async () => 
 		const codexMetrics = { modelId: "gpt-5.6-sol", contextWindowTokens: 258_400, updatedAt: Date.now() };
 		const state = resolveContextControlState(configuration, codexMetrics);
 		// The legacy Codex target is the shared limit while sharedContextLength is unset;
-		// the per-provider Claude value is no longer read.
+		// Claude follows the same shared limit.
 		assert.strictEqual(state.sharedTarget, 500_000);
 		assert.strictEqual(state.claudeTarget, 500_000);
 		assert.strictEqual(state.codexTarget, 258_400);

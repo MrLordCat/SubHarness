@@ -45,6 +45,13 @@ are hidden until they recover, while Coco keeps its reconnect controls.
 API profiles remain inspectable with their state. Models and their reasoning
 levels are chosen in the SubHarness chat's model picker ([CHAT.md](CHAT.md)).
 
+The **Remote** group turns SubHarness Remote on or off and, while it is on,
+shows its status, the nodividin account (click to sign out, or **Sign In to
+nodividin**), **Link This Device** while this VS Code waits to be linked, and
+once it is online **Link Another Device**, **Devices**, the number of shared
+chats and the connected viewers (click to disconnect them all). See
+[Remote](REMOTE.md).
+
 The last root group, **SubHarness**, shows the installed version, the last
 update check with the latest stable release, Check for Updates, Install Update
 or Reload Window when an update applies, and the Automatic Updates mode.
