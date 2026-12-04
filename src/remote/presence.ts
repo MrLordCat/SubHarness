@@ -167,10 +167,7 @@ export class PresencePublisher {
 		if (this.stopped) {
 			return;
 		}
-		this.presenceTimer ??= setTimeout(() => {
-			this.presenceTimer = undefined;
-			void this.publishPresence().catch(error => this.log("remote.presence.failed", { message: messageOf(error) }));
-		}, this.options.presenceMs ?? 1_000);
+		this.modelsChanged();
 		if (this.snapshotTimer) {
 			clearTimeout(this.snapshotTimer);
 		}
@@ -178,6 +175,17 @@ export class PresencePublisher {
 			this.snapshotTimer = undefined;
 			void this.publishSnapshots().catch(error => this.log("remote.snapshots.failed", { message: messageOf(error) }));
 		}, this.options.snapshotMs ?? 5_000);
+	}
+
+	/** The subagent models changed: publish presence soon, without new chat snapshots. */
+	modelsChanged(): void {
+		if (this.stopped) {
+			return;
+		}
+		this.presenceTimer ??= setTimeout(() => {
+			this.presenceTimer = undefined;
+			void this.publishPresence().catch(error => this.log("remote.presence.failed", { message: messageOf(error) }));
+		}, this.options.presenceMs ?? 1_000);
 	}
 
 	/**
@@ -353,9 +361,11 @@ export class PresencePublisher {
 			if (snapshot === undefined) {
 				continue;
 			}
-			const sealed = await seal(this.options.keys, { kind: "chat", key }, JSON.stringify(snapshot), this.options.directory.trustedIdentities());
-			if (sealedSize(sealed) > REMOTE_LIMITS.blobBytes) {
-				this.log("remote.snapshots.too_large", { size: sealedSize(sealed) });
+			const text = JSON.stringify(snapshot);
+			// Sealing never shrinks the text: a chat already over the limit is not encrypted only to be dropped.
+			const sealed = text.length > REMOTE_LIMITS.blobBytes ? undefined : await seal(this.options.keys, { kind: "chat", key }, text, this.options.directory.trustedIdentities());
+			if (!sealed || sealedSize(sealed) > REMOTE_LIMITS.blobBytes) {
+				this.log("remote.snapshots.too_large", { size: sealed ? sealedSize(sealed) : text.length });
 				this.stored.set(chat.id, made);
 				this.setProblem(`"${chat.title}" is over 16 MiB.`);
 				continue;

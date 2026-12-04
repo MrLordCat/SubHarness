@@ -36,6 +36,13 @@ interface ScopedCatalog {
 }
 
 const catalogs = new Map<SubagentProvider, Map<string, ScopedCatalog>>();
+const modelProfileListeners = new Set<() => void>();
+
+/** Subscribe to catalog updates. */
+export function onSubagentModelProfilesChanged(listener: () => void): { dispose(): void } {
+	modelProfileListeners.add(listener);
+	return { dispose: () => { modelProfileListeners.delete(listener); } };
+}
 
 /** Codex subagent roles: Luna, the fast affordable model, takes small steps; Terra takes larger ones. */
 export type CodexSubagentRole = "luna" | "terra";
@@ -107,6 +114,13 @@ export function setSubagentModelProfiles(
 	scope?: string,
 	priority = 0
 ): void {
+	updateSubagentModelProfiles(provider, profiles, scope, priority);
+	for (const listener of modelProfileListeners) {
+		try { listener(); } catch { /* One listener must not block the others. */ }
+	}
+}
+
+function updateSubagentModelProfiles(provider: SubagentProvider, profiles: readonly SubagentModelProfile[], scope: string | undefined, priority: number): void {
 	const eligible = provider === "codex" ? newestCodexSubagents(profiles) : profiles;
 	const unique = new Map(eligible.map(profile => [profile.id, profile]));
 	const sorted = [...unique.values()].sort((left, right) => {

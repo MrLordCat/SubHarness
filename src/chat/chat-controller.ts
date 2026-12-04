@@ -21,6 +21,7 @@ import { CLOSE_SUBAGENT_TOOL_NAME, REMOTE_SUBAGENT_PREFIX, SUBAGENT_TOOL_NAME, s
 import { LIST_TOOLS_TOOL_NAME, MAX_REQUESTED_TOOLS, REQUEST_TOOLS_TOOL_NAME, shortToolDescription, toolsArriveMidTurn } from "./tools/tool-access-tools";
 import { groupModels, modelProvider, thinkingOptions } from "./shared/model-groups";
 import type { RemoteChatSummary } from "../remote/protocol";
+import { REMOTE_VIEWER_COMMANDS } from "../remote/chat-protocol";
 import {
 	appendChatText,
 	CHAT_MEMORY_CONTENT_MAX_CHARS,
@@ -843,15 +844,8 @@ export function delegatedTaskText(task: Pick<RemoteDelegatedTask, "prompt" | "fr
 	].join("\n");
 }
 
-/**
- * Commands a remote viewer may send, always applied to the chat it has open. Everything else acts on the
- * desktop (files, editors, attachments from disk) or on global settings (memory, tools, always-allow, sign-in).
- */
-export const REMOTE_VIEWER_COMMANDS: ReadonlySet<WebviewMessage["type"]> = new Set<WebviewMessage["type"]>([
-	"send", "stop", "approve", "answerQuestions", "selectModel", "selectThinking", "retryTurn", "continueOnModel",
-	"editMessage", "removeQueued", "setAutoContinue", "closeSubagent", "loadToolResult", "loadPartText", "refreshQuota",
-	"renameSession", "keepChanges", "undoChanges",
-]);
+/** Kept here for the window's callers; the allowlist itself lives with the chat channel protocol. */
+export { REMOTE_VIEWER_COMMANDS };
 
 /**
  * What a remote command may carry. Always allow is granted only at the desktop, and attachments are dropped:
@@ -875,6 +869,8 @@ function remoteSafe(message: WebviewMessage): WebviewMessage {
 interface RemoteClient {
 	viewer: RemoteChatViewer;
 	sessionId?: string;
+	/** Command types already refused for this client; an old web client keeps sending drafts, say it once. */
+	refused?: Set<string>;
 }
 
 /** Where a command came from: the window's webviews share the window's open chat, a remote viewer has its own. */
@@ -1139,7 +1135,11 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 		const refused = !this._remoteClients.has(client) || this._disposed || !REMOTE_VIEWER_COMMANDS.has(message.type)
 			|| client.sessionId === undefined || ("sessionId" in message && message.sessionId !== client.sessionId);
 		if (refused) {
-			this._log("remote.chat.refused", { type: message.type });
+			const seen = client.refused ?? (client.refused = new Set());
+			if (!seen.has(message.type)) {
+				seen.add(message.type);
+				this._log("remote.chat.refused", { type: message.type });
+			}
 			return false;
 		}
 		this._log("remote.chat.command", { type: message.type });

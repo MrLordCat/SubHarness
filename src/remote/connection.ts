@@ -350,7 +350,10 @@ export class RemoteConnection {
 					return;
 				}
 				this.lastError = { code: frame.code, message: frame.message, ...(frame.need ? { need: frame.need } : {}) };
-				this.log("remote.connection.error", { code: frame.code, ...(frame.need ? { need: frame.need } : {}) });
+				// An envelope to a peer that left comes back for every frame; the channels log that once per absence.
+				if (frame.code !== "unreachable") {
+					this.log("remote.connection.error", { code: frame.code, ...(frame.need ? { need: frame.need } : {}) });
+				}
 				this.events.fire(frame, error => this.listenerFailed(error));
 				return;
 			default:

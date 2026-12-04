@@ -2,7 +2,7 @@
  * Messages of the chat channel, inside an encrypted channel between a viewer and a window. Both ends are built
  * from this repository. A change here raises the remote protocol version.
  */
-import type { HostMessage } from "../chat/shared/protocol";
+import type { HostMessage, WebviewMessage } from "../chat/shared/protocol";
 import { isObject } from "./protocol";
 
 /** Viewer → window. */
@@ -43,6 +43,17 @@ export type ChatChannelEvent =
 	/** The task runs in this chat; the sender is subscribed to it already. */
 	| { t: "task.accepted"; taskId: string; chatId: string }
 	| { t: "task.declined"; taskId: string; reason: string };
+
+/**
+ * Commands a remote viewer may send, always applied to the chat it has open. Everything else acts on the
+ * desktop (files, editors, attachments from disk) or on global settings (memory, tools, always-allow, sign-in).
+ * The web client shares this set, so a message it may not send (a draft, a session switch) never leaves the page.
+ */
+export const REMOTE_VIEWER_COMMANDS: ReadonlySet<WebviewMessage["type"]> = new Set<WebviewMessage["type"]>([
+	"send", "stop", "approve", "answerQuestions", "selectModel", "selectThinking", "retryTurn", "continueOnModel",
+	"editMessage", "removeQueued", "setAutoContinue", "closeSubagent", "loadToolResult", "loadPartText", "refreshQuota",
+	"renameSession", "keepChanges", "undoChanges",
+]);
 
 const CHAT_ID = /^[A-Za-z0-9_-]{1,128}$/;
 

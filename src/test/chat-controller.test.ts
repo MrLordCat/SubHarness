@@ -5354,4 +5354,23 @@ suite("chat controller remote viewers", () => {
 		assert.ok(result && result.kind === "toolResult" && /Remote is off in this window/.test(result.text));
 		assert.strictEqual(calls, 0);
 	});
+
+	test("a refused command is logged once per viewer and type", async () => {
+		const refused: string[] = [];
+		const current = start(new FakeBackend(), undefined, {
+			log: (event, data) => { if (event === "remote.chat.refused") { refused.push(String(data.type)); } },
+		});
+		current.webview.receive({ type: "ready" });
+		await waitFor(() => current.webview.ofType("init").length === 1, "init");
+		const connection = current.controller.connectRemote(new FakeRemoteViewer());
+		try {
+			// An older web client sends a draft on every keystroke; the window says it once and stays quiet.
+			assert.strictEqual(await connection.handle({ type: "saveDraft", sessionId: "chat", text: "a", attachments: [] }), false);
+			assert.strictEqual(await connection.handle({ type: "saveDraft", sessionId: "chat", text: "ab", attachments: [] }), false);
+			assert.strictEqual(await connection.handle({ type: "deleteSession", sessionId: "chat" }), false);
+			assert.deepStrictEqual(refused, ["saveDraft", "deleteSession"]);
+		} finally {
+			connection.dispose();
+		}
+	});
 });

@@ -1,5 +1,37 @@
 # Changelog
 
+## 2.2.1 (stable release) - 2026-12-04
+
+- Fixed: a window whose relay connection dropped and came back kept the chat
+  channels of its phones and browsers open forever, since their close went to
+  the old address. After a few such drops it reached eight viewers and turned
+  every phone and every task from another project away until **Reload
+  Window**. A window that reconnects now closes the channels its viewers
+  opened (they reopen the chat at once), and a viewer over the limit replaces
+  the one heard from longest ago instead of being refused.
+- Fixed: a phone, a browser or a window following a task that reconnected
+  stopped receiving the chat, because the other side kept sending to its old
+  address. The channel now resumes on its own after a reconnect and brings what
+  was missed.
+- Fixed: a viewer that vanished without closing its channel (a phone that lost
+  its network, a closed page) stayed connected. When the relay reports its
+  device gone and it does not come back within two minutes, the window lets it
+  go. A web page that is closed now closes its channels, and a page restored
+  from the browser's back/forward cache reloads.
+- Fixed: after a reload, other windows saw only the models that had loaded
+  before the window connected (DeepSeek, OpenCode or a second Claude account
+  were missing). The list of task models is published again whenever it
+  changes.
+- Changed: tasks from your other VS Code windows start at once by default
+  (`llamacpp.remote.acceptTasks` is `allow`); `ask` still shows **Accept** and
+  **Decline** first. Approvals and questions of a task chat can be answered in
+  that window or on a linked phone or browser, and the subagent card says so.
+- Changed: the web client sends only the commands a remote viewer may send, so
+  drafts stay on the page; the window logs a refused command once per viewer
+  instead of on every keystroke, and an unreachable peer once per absence.
+  Offline copies of chats already over 16 MiB are no longer encrypted on every
+  change only to be dropped.
+
 ## 2.2.0 (stable release) - 2026-12-03
 
 - Added: SubHarness Remote, off by default. With `llamacpp.remote.enabled` on

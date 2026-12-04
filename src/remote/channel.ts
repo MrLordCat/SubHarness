@@ -16,8 +16,11 @@ import { isObject, REMOTE_LIMITS, type DeviceIdentity, type RemoteEnvelope } fro
 export const CHANNEL_PART_CHARS = 900_000;
 const MAX_PARTS = 64;
 const HANDSHAKE_TIMEOUT_MS = 15_000;
+/** How long a peer the relay reported as gone may take to come back before its channel ends. */
+const AWAY_GRACE_MS = 120_000;
 
-export type ChannelCloseReason = "closed" | "peer" | "resync" | "corrupt" | "revoked" | "disposed" | "rekey";
+/** `gone`: the relay said the peer left or cannot be reached, and it did not come back within the grace period. */
+export type ChannelCloseReason = "closed" | "peer" | "resync" | "corrupt" | "revoked" | "disposed" | "rekey" | "gone";
 
 type Listener<T> = (value: T) => void;
 
@@ -39,6 +42,8 @@ export interface ChannelEndpointOptions {
 	bufferBytes?: number;
 	/** How long connect() waits for the peer's answer (default 15 s). */
 	handshakeTimeoutMs?: number;
+	/** How long a peer reported as gone may stay silent before its channel ends (default 2 minutes). */
+	awayGraceMs?: number;
 }
 
 /** One encrypted channel; messages are JSON values. */
@@ -53,7 +58,12 @@ export class Channel {
 	private resumeAskedFor = -1;
 	private closedWith: ChannelCloseReason | undefined;
 	private closing = false;
+	private awayTimer: ReturnType<typeof setTimeout> | undefined;
 	lastActivity: number;
+	/** When the last authentic frame of the peer arrived (or the channel opened). */
+	lastHeard: number;
+	/** Since when the relay reports the peer as gone; cleared by its next frame. */
+	awaySince: number | undefined;
 
 	constructor(
 		private readonly endpoint: ChannelEndpoint,
@@ -63,6 +73,31 @@ export class Channel {
 		readonly initiator: boolean,
 	) {
 		this.lastActivity = endpoint.now();
+		this.lastHeard = this.lastActivity;
+	}
+
+	/**
+	 * The relay said the peer left or cannot be reached. A peer that reconnects resumes the channel from its new
+	 * endpoint; one that does not within the grace period is gone, and the channel ends.
+	 */
+	markAway(graceMs: number): void {
+		if (this.closed || this.awaySince !== undefined) {
+			return;
+		}
+		this.awaySince = this.endpoint.now();
+		this.awayTimer = setTimeout(() => {
+			this.awayTimer = undefined;
+			if (this.awaySince !== undefined && !this.closed) {
+				this.endpoint.log("remote.channel.gone", { channel: this.id });
+				this.finish("gone");
+			}
+		}, graceMs);
+		(this.awayTimer as { unref?: () => void }).unref?.();
+	}
+
+	/** Whether a frame with this envelope id was sent on this channel and is still buffered. */
+	sentEnvelope(id: string): boolean {
+		return this.sent.some(entry => entry.envelopes.some(envelope => envelope.id === id));
 	}
 
 	get id(): string {
@@ -192,6 +227,12 @@ export class Channel {
 			this.peerEndpoint = from;
 		}
 		this.lastActivity = this.endpoint.now();
+		this.lastHeard = this.lastActivity;
+		if (this.awaySince !== undefined) {
+			clearTimeout(this.awayTimer);
+			this.awayTimer = undefined;
+			this.awaySince = undefined;
+		}
 		let message: unknown;
 		try {
 			message = JSON.parse(text);
@@ -255,6 +296,8 @@ export class Channel {
 			return;
 		}
 		this.closedWith = reason;
+		clearTimeout(this.awayTimer);
+		this.awayTimer = undefined;
 		this.sent.length = 0;
 		this.parts.clear();
 		this.endpoint.forget(this);
@@ -277,12 +320,27 @@ export class ChannelEndpoint {
 	private readonly initiating = new Map<string, { state: InitiatorState; resolve(channel: Channel): void; reject(error: Error): void; timer: ReturnType<typeof setTimeout> }>();
 	private readonly channelListeners = new Set<Listener<Channel>>();
 	private readonly subscription: { dispose(): void };
+	private readonly stateSubscription: { dispose(): void };
+	/** This side's endpoint id on the relay while online; a new one after every reconnect. */
+	private ownEndpoint: string | undefined;
 	private queue: Promise<void> = Promise.resolve();
 	readonly bufferBytes: number;
 
 	constructor(private readonly options: ChannelEndpointOptions) {
 		this.bufferBytes = options.bufferBytes ?? REMOTE_LIMITS.channelBufferBytes;
 		this.subscription = options.connection.onEvent(event => this.onEvent(event));
+		const state = options.connection.state;
+		this.ownEndpoint = state.kind === "online" ? state.endpointId : undefined;
+		this.stateSubscription = options.connection.onState(next => {
+			if (next.kind !== "online" || next.endpointId === this.ownEndpoint) {
+				return;
+			}
+			const reconnected = this.ownEndpoint !== undefined;
+			this.ownEndpoint = next.endpointId;
+			if (reconnected) {
+				this.reconnected();
+			}
+		});
 	}
 
 	/** Channels that peers opened to this endpoint, once their handshake completes. */
@@ -333,6 +391,7 @@ export class ChannelEndpoint {
 
 	dispose(): void {
 		this.subscription.dispose();
+		this.stateSubscription.dispose();
 		for (const pending of this.initiating.values()) {
 			clearTimeout(pending.timer);
 			pending.reject(new Error("The connection closed."));
@@ -382,8 +441,45 @@ export class ChannelEndpoint {
 				this.queue = this.queue.then(() => this.channels.get(event.ch)?.receive(event));
 			}
 		} else if (event.t === "error" && event.code === "unreachable") {
-			// The peer left; its channel waits for it to come back and resume.
-			this.log("remote.channel.unreachable", {});
+			// The peer left; its channel waits for it to come back and resume, for a while. Logged once per absence.
+			const channel = event.rid ? this.open.find(candidate => candidate.sentEnvelope(event.rid!)) : undefined;
+			if (channel && channel.awaySince === undefined) {
+				this.log("remote.channel.unreachable", { channel: channel.id });
+				channel.markAway(this.awayGraceMs);
+			}
+		} else if (event.t === "presence.left") {
+			for (const channel of this.open) {
+				if (channel.peerEndpoint === event.endpointId) {
+					channel.markAway(this.awayGraceMs);
+				}
+			}
+		}
+	}
+
+	private get awayGraceMs(): number {
+		return this.options.awayGraceMs ?? AWAY_GRACE_MS;
+	}
+
+	/**
+	 * This side came back under a new endpoint id, and its peers still send to the old one. A channel this side
+	 * opened asks its peer to resume: that tells the peer the new id and brings what was missed meanwhile. A viewer
+	 * of this side reopens its chat once it sees the new id, so channels opened by peers end now instead of waiting
+	 * for a close frame that went to the old id.
+	 */
+	private reconnected(): void {
+		let resumed = 0;
+		let closed = 0;
+		for (const channel of this.open) {
+			if (channel.initiator) {
+				resumed += 1;
+				void channel.resume().catch(() => undefined);
+			} else {
+				closed += 1;
+				channel.close("closed");
+			}
+		}
+		if (resumed + closed > 0) {
+			this.log("remote.channel.reconnected", { resumed, closed });
 		}
 	}
 

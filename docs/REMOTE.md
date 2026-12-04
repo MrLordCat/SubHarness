@@ -103,12 +103,13 @@ The other window decides with `llamacpp.remote.acceptTasks`:
 
 | Value | What happens |
 | --- | --- |
-| `ask` (default) | A notification offers **Accept**, **Show Task** and **Decline**; no answer within 10 minutes declines |
-| `allow` | Tasks start at once; a workspace value counts only in a trusted workspace |
+| `allow` (default) | Tasks start at once; a workspace value counts only in a trusted workspace |
+| `ask` | A notification offers **Accept**, **Show Task** and **Decline**; no answer within 10 minutes declines |
 | `off` | Tasks are declined |
 
 An accepted task runs there as a new shared chat **⇄ …** with that window's
-model and tools, so you can follow it there or from the phone. A chat that
+model and tools. You can follow it and answer its approvals and questions
+there or on a linked phone or browser. A chat that
 runs a task cannot hand tasks on. Tasks come only from VS Code windows, not
 from phones or browsers.
 
@@ -138,7 +139,7 @@ anew.
 | --- | --- | --- |
 | `llamacpp.remote.enabled` | `false` | Connect this VS Code profile to the relay (user setting only) |
 | `llamacpp.remote.serverUrl` | `https://remote.nodividin.ee` | Relay base URL; change it only for a development relay |
-| `llamacpp.remote.acceptTasks` | `ask` | Tasks from other projects: `ask`, `allow` or `off` |
+| `llamacpp.remote.acceptTasks` | `allow` | Tasks from other projects: `ask`, `allow` or `off` |
 | `llamacpp.remote.push` | `true` | Notifications to linked phones and browsers |
 
 ## Commands

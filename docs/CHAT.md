@@ -411,8 +411,10 @@ With SubHarness Remote on, a subagent can also work in another project open in
 another VS Code window: `remote_projects` lists those windows, their models
 and whether they take tasks, and `subagent` with `project` hands the task
 over. The other window runs it as a new chat **⇄ …** with its own models and
-tools, after asking its user unless `llamacpp.remote.acceptTasks` says
-otherwise; the card here follows it like any subagent. See
+tools. Tasks start at once by default; `llamacpp.remote.acceptTasks` can ask
+first or turn them off. The task chat is shared, so approvals and questions can
+be answered there or on a linked phone or browser. The card here follows it like
+any subagent. See
 [Remote](REMOTE.md#tasks-between-projects).
 
 ## Long chats

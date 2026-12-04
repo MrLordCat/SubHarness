@@ -130,6 +130,22 @@ export class RemoteClient {
 		}
 	}
 
+	/**
+	 * A page that goes away closes its channels, so the window drops its viewers. A page back from the
+	 * back/forward cache has closed channels and restarts instead of showing a chat that no longer answers.
+	 */
+	private watchPage(): void {
+		if (typeof window === "undefined" || typeof window.addEventListener !== "function") {
+			return;
+		}
+		window.addEventListener("pagehide", () => this.endpoint.closeAll("closed"));
+		window.addEventListener("pageshow", event => {
+			if (event.persisted && typeof location !== "undefined") {
+				location.reload();
+			}
+		});
+	}
+
 	static async start(host: SubHarnessHost): Promise<RemoteClient> {
 		const keys = await loadKeys(host);
 		const app = `${deviceKind(host)}/${CLIENT_VERSION}`;
@@ -153,6 +169,7 @@ export class RemoteClient {
 		const endpoint = new ChannelEndpoint({ connection, keys, meta: { protocol: REMOTE_PROTOCOL_VERSION, app }, trusts: identity => directory.trusts(identity) });
 		const account = new RemoteAccountView({ connection, directory, endpoint, keys });
 		const client = new RemoteClient(host, keys, connection, directory, endpoint, account);
+		client.watchPage();
 		connection.start();
 		return client;
 	}

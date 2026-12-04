@@ -3,6 +3,7 @@ import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 
 import { App } from "../chat/webview/app";
 import { ChatStore } from "../chat/webview/store";
+import { REMOTE_VIEWER_COMMANDS } from "../remote/chat-protocol";
 import type { RemoteChatView, RemoteChatViewState, RemoteMachine, RemoteProject } from "../remote/client-session";
 import { isAccountReset, type RemoteConnectionState } from "../remote/connection";
 import { LinkError } from "../remote/linking";
@@ -296,7 +297,8 @@ function ChatScreen({ client, target, onBack }: { client: RemoteClient; target: 
 	const [state, setState] = useState<RemoteChatViewState>(view.state);
 	useEffect(() => {
 		setChatSink(message => {
-			if (message.type !== "ready") {
+			// Drafts and the rest of the desktop-only UI stay in this page; the window refuses them otherwise.
+			if (REMOTE_VIEWER_COMMANDS.has(message.type)) {
 				void view.command(message);
 			}
 		});

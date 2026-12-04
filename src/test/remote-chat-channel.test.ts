@@ -1,7 +1,7 @@
 import * as assert from "node:assert";
 import type { RemoteChatConnection, RemoteChatViewer, RemoteDelegatedTask } from "../chat/chat-controller";
 import type { HostMessage } from "../chat/shared/protocol";
-import { ChannelEndpoint, type Channel } from "../remote/channel";
+import { ChannelEndpoint } from "../remote/channel";
 import { RemoteChatClient } from "../remote/chat-client";
 import { ChatChannelHost, type RemoteTaskDecision } from "../remote/chat-host";
 import type { ChatChannelEvent, RemoteTaskRequest } from "../remote/chat-protocol";
@@ -108,7 +108,7 @@ suite("Remote chat channel", () => {
 		relay = undefined;
 	});
 
-	async function side(kind: DeviceKind): Promise<Side> {
+	async function side(kind: DeviceKind, awayGraceMs?: number): Promise<Side> {
 		const keys = await createDeviceKeys(kind);
 		const connection = new RemoteConnection({
 			url: relay!.url, keys, app: `${kind}/test`, retryDelaysMs: [30],
@@ -117,6 +117,7 @@ suite("Remote chat channel", () => {
 		const directory = new DeviceDirectory(connection, keys);
 		const endpoint = new ChannelEndpoint({
 			connection, keys, meta: { protocol: 1, app: `${kind}/test` }, trusts: identity => directory.trusts(identity), handshakeTimeoutMs: 500,
+			...(awayGraceMs ? { awayGraceMs } : {}),
 		});
 		const created = { keys, connection, directory, endpoint };
 		sides.push(created);
@@ -127,8 +128,8 @@ suite("Remote chat channel", () => {
 	}
 
 	/** A window (first device) and a phone linked to it; returns the window's endpoint id too. */
-	async function pair(): Promise<{ window: Side; phone: Side; windowEndpoint: string }> {
-		const window = await side("vscode");
+	async function pair(awayGraceMs?: number): Promise<{ window: Side; phone: Side; windowEndpoint: string }> {
+		const window = await side("vscode", awayGraceMs);
 		const phone = await side("mobile");
 		await window.directory.endorse(phone.keys.identity);
 		await until(() => phone.directory.current?.selfState === "trusted", "phone trusted by the relay");
@@ -268,7 +269,7 @@ suite("Remote chat channel", () => {
 		await until(() => closedWith !== undefined || phone.connection.state.kind === "stopped", "phone cut off");
 	});
 
-	test("a message larger than a frame arrives whole, and extra viewers are refused", async () => {
+	test("a message larger than a frame arrives whole, and a new viewer over the limit replaces the stalest", async () => {
 		const { window, phone, windowEndpoint } = await pair();
 		const controller = new FakeController();
 		controller.initExtra = "x".repeat(2_500_000);
@@ -280,10 +281,46 @@ suite("Remote chat channel", () => {
 		await until(() => received.length === 1, "big init");
 		assert.strictEqual((received[0] as unknown as { extra: string }).extra.length, 2_500_000);
 
+		let evicted = false;
+		client.onClose(() => { evicted = true; });
 		const second = await RemoteChatClient.connect(phone.endpoint, windowEndpoint);
-		let refused = false;
-		second.onClose(() => { refused = true; });
-		await until(() => refused, "second viewer closed");
+		await until(() => evicted, "the first viewer closed");
+		assert.ok(controller.connections[0].disposed);
+		assert.ok(!second.channel.closed);
+		assert.strictEqual(chatHost.count, 1);
+		controller.initExtra = "";
+		assert.ok(await second.subscribe("chat-1"));
+	});
+
+	test("a viewer whose device left the relay is dropped after the grace period", async () => {
+		const { window, phone, windowEndpoint } = await pair(150);
+		const controller = new FakeController();
+		const chatHost = host(window, controller);
+		const client = await RemoteChatClient.connect(phone.endpoint, windowEndpoint);
+		assert.ok(await client.subscribe("chat-1"));
+		await until(() => chatHost.count === 1, "viewer");
+		// The phone vanishes without closing its channel, as a phone that lost its network does.
+		phone.connection.stop();
+		await until(() => chatHost.count === 0, "viewer dropped");
+		assert.ok(controller.connections[0].disposed);
+	});
+
+	test("when the window reconnects, its viewers are closed so they reopen at the new endpoint", async () => {
+		const { window, phone, windowEndpoint } = await pair();
+		const controller = new FakeController();
+		const chatHost = host(window, controller);
+		const client = await RemoteChatClient.connect(phone.endpoint, windowEndpoint);
+		assert.ok(await client.subscribe("chat-1"));
+		let closedWith: string | undefined;
+		client.onClose(reason => { closedWith = reason; });
+		window.connection.reconnectNow();
+		await until(() => chatHost.count === 0, "viewer closed at the window");
+		await until(() => closedWith !== undefined, "the phone told");
+		assert.strictEqual(closedWith, "peer");
+		const state = window.connection.state;
+		assert.ok(state.kind === "online" && state.endpointId !== windowEndpoint);
+		const again = await RemoteChatClient.connect(phone.endpoint, state.endpointId);
+		assert.ok(await again.subscribe("chat-1"));
 		assert.strictEqual(chatHost.count, 1);
 	});
 
@@ -312,14 +349,11 @@ suite("Remote chat channel", () => {
 		await until(() => received.length === 3, "both run messages after resume");
 		assert.deepStrictEqual(received, ["init", "run", "run"]);
 
-		// The phone reconnects under a new endpoint id; frames sent meanwhile come after resume.
+		// The phone reconnects under a new endpoint id and resumes on its own; frames sent meanwhile arrive.
 		const before = phone.connection.state.kind === "online" ? phone.connection.state.endpointId : "";
 		phone.connection.reconnectNow();
-		await until(() => phone.connection.online && phone.connection.state.kind === "online" && phone.connection.state.endpointId !== before, "phone back");
 		viewer.post({ type: "textDelta", messageId: "m", kind: "text", text: "while away" });
-		await new Promise<void>(resolve => setTimeout(resolve, 80));
-		const channel: Channel = client.channel;
-		await channel.resume();
+		await until(() => phone.connection.online && phone.connection.state.kind === "online" && phone.connection.state.endpointId !== before, "phone back");
 		await until(() => received.includes("while away"), "missed message");
 		viewer.post({ type: "questionsResolved", id: "q" });
 		await until(() => received.at(-1) === "questionsResolved", "the window follows the new endpoint");

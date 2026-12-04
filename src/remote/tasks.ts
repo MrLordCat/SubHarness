@@ -469,7 +469,7 @@ export class RemoteTaskRunner implements RemoteSubagentRunner, vscode.Disposable
 			return;
 		}
 		state.waiting = waiting;
-		state.waitingNotice = waiting ? `Waiting for the user in project "${context.project.project}"…` : undefined;
+		state.waitingNotice = waiting ? `Waiting for the user in project "${context.project.project}" (in that window, or on a linked phone or browser)…` : undefined;
 		if (waiting !== undefined) {
 			this.log("remote.tasks.waiting", { kind: approval !== undefined ? "approval" : "question" });
 		}

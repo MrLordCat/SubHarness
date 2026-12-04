@@ -61,6 +61,40 @@ suite("Remote presence and snapshots", () => {
 		return created;
 	}
 
+	test("model changes republish presence without scheduling snapshots", async () => {
+		const window = await side("vscode");
+		const phone = await side("mobile");
+		await window.directory.endorse(phone.keys.identity);
+		await until(() => phone.directory.current?.selfState === "trusted", "phone trusted");
+		await phone.directory.endorse(window.keys.identity);
+		await until(() => window.directory.trusts(phone.keys.identity) && phone.directory.trusts(window.keys.identity), "mutual trust");
+		let models: PresenceDescriptor["taskModels"] = [];
+		let snapshots = 0;
+		const publisher = new PresencePublisher({
+			connection: window.connection, directory: window.directory, keys: window.keys, presenceMs: 10, snapshotMs: 20,
+			source: {
+				projectKey: "project-1", project: () => "project", machine: () => "machine", app: "vscode/test",
+				chats: async () => [{ id: "11111111-1111-4111-8111-111111111111", title: "Chat", state: "idle", updatedAt: 1 }],
+				acceptTasks: () => "allow", taskModels: () => models,
+				snapshot: async () => { snapshots++; return {}; },
+			},
+		});
+		publishers.push(publisher);
+		await publisher.flush();
+		await until(() => phone.events.some(event => event.t === "presence.changed" && event.endpoint.descriptor), "initial presence");
+		const seen = phone.events.filter(event => event.t === "presence.changed").length;
+		const before = snapshots;
+		models = [{ id: "model", label: "Model", useWhen: "tasks" }];
+		publisher.modelsChanged();
+		await until(() => phone.events.filter(event => event.t === "presence.changed").length > seen, "updated presence");
+		const event = phone.events.filter(event => event.t === "presence.changed").at(-1);
+		assert.ok(event && event.t === "presence.changed" && event.endpoint.descriptor);
+		const descriptor = JSON.parse((await openSealed(phone.keys, event.endpoint.descriptor, window.keys.identity, { kind: "presence", key: "" })).text) as PresenceDescriptor;
+		assert.deepStrictEqual(descriptor.taskModels, models);
+		await new Promise<void>(resolve => setTimeout(resolve, 100));
+		assert.strictEqual(snapshots, before);
+	});
+
 	async function blob(reader: Side, kind: "directory" | "chat", key: string): Promise<string> {
 		const frame = await reader.connection.request({ t: "blob.get", kind, key });
 		assert.ok(frame.t === "blob");

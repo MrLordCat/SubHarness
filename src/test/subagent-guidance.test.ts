@@ -5,6 +5,7 @@ import {
 	codexSubagentRole,
 	codexSubagentUseWhen,
 	getSubagentModelProfiles,
+	onSubagentModelProfilesChanged,
 	setSubagentModelProfiles,
 	subagentProviderForSource,
 	subagentStandIn,
@@ -13,6 +14,22 @@ import {
 } from "../subagent-guidance";
 
 suite("subagent model guidance", () => {
+	test("notifies listeners synchronously and stops after disposal", () => {
+		let calls = 0;
+		const broken = onSubagentModelProfilesChanged(() => { throw new Error("listener"); });
+		const subscription = onSubagentModelProfilesChanged(() => { calls++; });
+		try {
+			setSubagentModelProfiles("api", []);
+			setSubagentModelProfiles("api", [], "missing");
+			assert.strictEqual(calls, 2);
+			subscription.dispose();
+			setSubagentModelProfiles("api", []);
+			assert.strictEqual(calls, 2);
+		} finally {
+			broken.dispose();
+			subscription.dispose();
+		}
+	});
 
 
 

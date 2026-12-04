@@ -8,6 +8,7 @@ import * as os from "node:os";
 import * as vscode from "vscode";
 import type { RemoteChatConnection, RemoteChatNotice, RemoteChatViewer } from "../chat/chat-controller";
 import type { HostMessage } from "../chat/shared/protocol";
+import { onSubagentModelProfilesChanged } from "../subagent-guidance";
 import type { RemoteChatSummary, RemoteTaskModel } from "./protocol";
 import { RemoteAccountView } from "./client-session";
 import type { RemoteTaskDecision } from "./chat-host";
@@ -408,6 +409,7 @@ export class RemoteService implements vscode.Disposable {
 			directory.onDidChange(snapshot => this.onDirectory(live, snapshot)),
 			host.onDidChange(() => this.update()),
 			chats.onDidChangeRemoteChats(() => presence.changed()),
+			onSubagentModelProfilesChanged(() => presence.modelsChanged()),
 			chats.onRemoteNotice(notice => {
 				void push.send({ category: notice.category, chatId: notice.sessionId, title: notice.title, text: notice.text });
 			}),

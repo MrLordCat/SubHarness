@@ -18,7 +18,7 @@ export interface ChatChannelHostOptions {
 	log?: (event: string, data: Record<string, unknown>) => void;
 	/** Merge window for text deltas (default 100 ms). */
 	mergeMs?: number;
-	/** Viewers at once; a channel over the limit is closed (default 8). */
+	/** Viewers at once; over the limit the viewer heard from longest ago makes room (default 8). */
 	maxViewers?: number;
 }
 
@@ -137,11 +137,9 @@ export class ChatChannelHost {
 	}
 
 	private accept(channel: Channel): void {
-		const max = this.options.maxViewers ?? 8;
-		if (this.viewers.size >= max) {
-			this.log("remote.chat_host.too_many_viewers", { max });
-			channel.close("closed");
-			return;
+		const max = Math.max(1, this.options.maxViewers ?? 8);
+		while (this.viewers.size >= max) {
+			this.evict();
 		}
 		const outbox = new Outbox(channel, this.options.mergeMs ?? 100, (event, data) => this.log(event, data));
 		const connection = this.options.controller.connectRemote({
@@ -165,6 +163,28 @@ export class ChatChannelHost {
 		});
 		this.log("remote.chat_host.viewer_joined", { kind: channel.peer.identity.kind, viewers: this.viewers.size });
 		this.changed();
+	}
+
+	/**
+	 * Makes room for a new viewer. A viewer whose device left without closing its channel (a phone that lost its
+	 * network, a page that was closed) would otherwise hold its place until the window restarts. The one the relay
+	 * reports as gone goes first, then the one heard from longest ago; a live one opens its chat again.
+	 */
+	private evict(): void {
+		let victim: Viewer | undefined;
+		for (const viewer of this.viewers.values()) {
+			const away = viewer.channel.awaySince !== undefined;
+			const victimAway = victim?.channel.awaySince !== undefined;
+			if (!victim || (away && !victimAway) || (away === victimAway && viewer.channel.lastHeard < victim.channel.lastHeard)) {
+				victim = viewer;
+			}
+		}
+		if (!victim) {
+			return;
+		}
+		this.log("remote.chat_host.viewer_evicted", { away: victim.channel.awaySince !== undefined, viewers: this.viewers.size });
+		victim.channel.close("closed");
+		this.drop(victim);
 	}
 
 	private async handle(viewer: Viewer, value: unknown): Promise<void> {

@@ -13,7 +13,7 @@ function acceptTasksValue(value: unknown): RemoteAcceptTasks | undefined {
 }
 
 /**
- * Whether this window takes tasks from the user's other windows. A project may set it, but a cloned repository
+ * Tasks from the user's other windows start at once by default. A project may set the mode, but a cloned repository
  * must not open itself to tasks: a workspace "allow" counts only in a trusted workspace.
  */
 export function remoteAcceptTasks(): RemoteAcceptTasks {
@@ -23,7 +23,7 @@ export function remoteAcceptTasks(): RemoteAcceptTasks {
 	if (workspace && (workspace !== "allow" || vscode.workspace.isTrusted)) {
 		return workspace;
 	}
-	return global ?? "ask";
+	return global ?? "allow";
 }
 
 /** Push notifications to linked phones and browsers; a user setting. */
