@@ -5,7 +5,8 @@
 import type { RemoteChatConnection, RemoteChatViewer } from "../chat/chat-controller";
 import type { HostMessage } from "../chat/shared/protocol";
 import type { Channel, ChannelEndpoint } from "./channel";
-import { parseChatChannelRequest, type ChatChannelEvent, type RemoteTaskRequest } from "./chat-protocol";
+import { parseChatChannelRequest, REMOTE_TASK_MAX_DEPTH, type ChatChannelEvent, type RemotePong, type RemoteTaskFile, type RemoteTaskRequest } from "./chat-protocol";
+import type { RemoteDiagnosticEvent } from "./diagnostics";
 import type { DeviceIdentity } from "./protocol";
 
 export type RemoteTaskDecision = { accept: true; modelId: string } | { accept: false; reason: string };
@@ -20,6 +21,14 @@ export interface ChatChannelHostOptions {
 	mergeMs?: number;
 	/** Viewers at once; over the limit the viewer heard from longest ago makes room (default 8). */
 	maxViewers?: number;
+	/** What a `ping` is answered with; without it the pong carries nothing. */
+	status?(): Promise<Omit<RemotePong, "t">>;
+	/** Saves a task's files in the task folder; the paths the task message lists. Without it the files are dropped. */
+	saveTaskFiles?(taskId: string, files: readonly RemoteTaskFile[]): Promise<string[]>;
+	/** The files a task's agent left for the sender; without it `task.files` answers none. */
+	outbox?(taskId: string): Promise<RemoteTaskFile[]>;
+	/** The newest `limit` Remote events of this window, names and codes only; without it `diagnostics` answers none. */
+	diagnostics?(limit: number): RemoteDiagnosticEvent[];
 }
 
 type TextDelta = Extract<HostMessage, { type: "textDelta" }>;
@@ -216,6 +225,30 @@ export class ChatChannelHost {
 					viewer.outbox.send({ t: "task.declined", taskId: request.task.taskId, reason: "The task could not start in this window." });
 				});
 				return;
+			case "ping": {
+				const status = await this.options.status?.().catch(() => ({})) ?? {};
+				this.log("remote.chat_host.ping", {});
+				viewer.outbox.send({ t: "pong", ...status });
+				return;
+			}
+			case "task.files": {
+				// Only another project's window collects a task's files; phones and browsers open the chat instead.
+				const files = viewer.channel.peer.identity.kind === "vscode"
+					? await this.options.outbox?.(request.taskId).catch(error => {
+						this.log("remote.task.outbox_failed", { message: error instanceof Error ? error.message : String(error) });
+						return [];
+					}) ?? []
+					: [];
+				this.log("remote.task.outbox", { files: files.length });
+				viewer.outbox.send({ t: "task.files", taskId: request.taskId, files });
+				return;
+			}
+			case "diagnostics": {
+				const events = this.options.diagnostics?.(request.limit) ?? [];
+				viewer.outbox.send({ t: "diagnostics", now: Date.now(), events });
+				this.log("remote.chat_host.diagnostics", { events: events.length });
+				return;
+			}
 			case "command": {
 				const accepted = await viewer.connection.handle(request.message);
 				if (!accepted) {
@@ -275,7 +308,10 @@ export class ChatChannelHost {
 		if (!this.options.tasks) {
 			return { reason: "This window does not take tasks from other projects." };
 		}
-		this.log("remote.task.received", { promptChars: task.prompt.length });
+		this.log("remote.task.received", { promptChars: task.prompt.length, depth: task.depth ?? 1 });
+		if ((task.depth ?? 1) > REMOTE_TASK_MAX_DEPTH) {
+			return { reason: "This task was handed back already; a task goes back to its sender once, not further." };
+		}
 		const decision = await this.options.tasks(task, peer);
 		if (!decision.accept) {
 			return { reason: decision.reason };
@@ -284,7 +320,24 @@ export class ChatChannelHost {
 		if (!starter?.connection.startDelegated) {
 			return { reason: "The sender left before the task started." };
 		}
-		const chatId = await starter.connection.startDelegated({ description: task.description, prompt: task.prompt, modelId: decision.modelId, from: task.from });
+		let inbox: string[] = [];
+		if (task.files?.length) {
+			try {
+				inbox = await this.options.saveTaskFiles?.(task.taskId, task.files) ?? [];
+			} catch (error) {
+				this.log("remote.task.files_failed", { message: error instanceof Error ? error.message : String(error) });
+				return { reason: "The task's files could not be saved in this window." };
+			}
+			this.log("remote.task.files_saved", { files: inbox.length });
+		}
+		const from = {
+			project: task.from.project, machine: task.from.machine,
+			...(task.from.projectKey ? { ref: `${peer.deviceId}/${task.from.projectKey}` } : {}),
+		};
+		const chatId = await starter.connection.startDelegated({
+			description: task.description, prompt: task.prompt, modelId: decision.modelId, from, taskId: task.taskId, depth: task.depth ?? 1,
+			...(inbox.length > 0 ? { files: inbox } : {}),
+		});
 		return chatId ? { chatId, starter } : { reason: "The task could not start in this window (Remote is off, or the model is gone)." };
 	}
 

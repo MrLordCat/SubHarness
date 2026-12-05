@@ -60,6 +60,8 @@ export interface SubagentRequest {
 	project?: string;
 	/** The model name as written for a project task, matched against that project's task models. */
 	remoteModel?: string;
+	/** Workspace files sent with a project task; they land in that project's task folder. */
+	files?: string[];
 }
 
 /** What the user did with a request_tools call. */

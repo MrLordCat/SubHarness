@@ -207,7 +207,7 @@ suite("Remote chat channel", () => {
 		decide({ accept: true, modelId: "m1" });
 		assert.deepStrictEqual(await secondAnswer, { chatId: "delegated" });
 		assert.strictEqual(second.chatId, "delegated");
-		assert.deepStrictEqual(controller.delegated, [{ description: "Fix it", prompt: "Fix the bug", modelId: "m1", from: { project: "A", machine: "M" } }]);
+		assert.deepStrictEqual(controller.delegated, [{ description: "Fix it", prompt: "Fix the bug", modelId: "m1", from: { project: "A", machine: "M" }, taskId: "t-1", depth: 1 }]);
 
 		// Sent again after it started: the same chat, followed on the new channel, and no second start.
 		const third = await RemoteChatClient.connect(sender.endpoint, windowEndpoint);

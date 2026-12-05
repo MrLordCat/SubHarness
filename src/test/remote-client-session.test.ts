@@ -163,6 +163,10 @@ suite("Remote client session", () => {
 			chats: [{ id: "a", title: "ok", state: "idle", updatedAt: 1 }, { id: "b", title: "bad state", state: "hacked", updatedAt: 1 }, "junk"],
 		}));
 		assert.deepStrictEqual(parsed?.chats.map(chat => chat.id), ["a"]);
+		assert.strictEqual(parsed?.about, undefined);
+		const base = { projectKey: "p", project: "Project", machine: "m", app: "vscode/2.2.2", protocol: 1, acceptTasks: "allow", taskModels: [], chats: [] };
+		assert.strictEqual(parsePresenceDescriptor(JSON.stringify({ ...base, about: " Agent bridge " }))?.about, "Agent bridge");
+		assert.strictEqual(parsePresenceDescriptor(JSON.stringify({ ...base, about: "x".repeat(301) }))?.about, undefined, "too long is dropped");
 	});
 
 	test("a phone lists the machine's project online, opens a chat and sends commands", async () => {

@@ -263,8 +263,11 @@ export interface ChatSessionMeta {
 	customTitle?: boolean;
 	/** Shared with the user's other devices through remote access; remote viewers see only such chats. */
 	remote?: boolean;
-	/** A task another project's agent handed to this window; such a chat cannot hand tasks on (depth 1). */
-	delegatedFrom?: { project: string; machine: string };
+	/**
+	 * A task another project's agent handed to this window. At depth 1 the chat may hand a task back to that
+	 * window only (its `ref`, `<deviceId>/<projectKey>`); at depth 2 it hands nothing on.
+	 */
+	delegatedFrom?: { project: string; machine: string; ref?: string; depth?: number };
 	/** Pending automatic continuation after a subscription limit. */
 	autoContinue?: {
 		/** Assistant message to continue. */

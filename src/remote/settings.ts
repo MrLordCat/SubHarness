@@ -4,6 +4,7 @@ export const REMOTE_ENABLED_SETTING = "llamacpp.remote.enabled";
 export const REMOTE_SERVER_URL_SETTING = "llamacpp.remote.serverUrl";
 export const REMOTE_ACCEPT_TASKS_SETTING = "llamacpp.remote.acceptTasks";
 export const REMOTE_PUSH_SETTING = "llamacpp.remote.push";
+export const REMOTE_PROJECT_DESCRIPTION_SETTING = "llamacpp.remote.projectDescription";
 export const DEFAULT_REMOTE_SERVER_URL = "https://remote.nodividin.ee";
 
 export type RemoteAcceptTasks = "off" | "ask" | "allow";
@@ -24,6 +25,12 @@ export function remoteAcceptTasks(): RemoteAcceptTasks {
 		return workspace;
 	}
 	return global ?? "allow";
+}
+
+/** What this project is, in the user's words; empty when the project's own files should say it. */
+export function remoteProjectDescription(): string {
+	const value = vscode.workspace.getConfiguration().get<string>(REMOTE_PROJECT_DESCRIPTION_SETTING, "");
+	return typeof value === "string" ? value.trim() : "";
 }
 
 /** Push notifications to linked phones and browsers; a user setting. */

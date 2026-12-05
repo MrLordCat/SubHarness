@@ -3,7 +3,7 @@ import { RemoteConnection, RemoteRequestError, type RelayEvent } from "../remote
 import { createDeviceKeys, openSealed, type DeviceKeys } from "../remote/crypto";
 import { startDevRelay } from "../remote/dev-relay";
 import { DeviceDirectory } from "../remote/devices";
-import { getBlobPatiently, PresencePublisher } from "../remote/presence";
+import { getBlobPatiently, PresencePublisher, shortenSnapshot } from "../remote/presence";
 import type { DeviceKind, PresenceDescriptor, RemoteChatSummary, SealedBlob } from "../remote/protocol";
 
 async function until(condition: () => boolean, what: string, ms = 5_000): Promise<void> {
@@ -290,6 +290,52 @@ suite("Remote presence and snapshots", () => {
 		await publisher.flush();
 		assert.deepStrictEqual(problems, ["Blob over 16 MiB."]);
 		assert.deepStrictEqual((await listed("chat")).map(key => key.split("/")[2]), ["22222222-2222-4222-8222-222222222222"]);
+	});
+
+	test("a chat too large for a blob is stored with its newest turns and a notice", async () => {
+		const window = await side("vscode");
+		const phone = await side("mobile");
+		await window.directory.endorse(phone.keys.identity);
+		await until(() => phone.directory.current?.selfState === "trusted", "phone trusted");
+		await phone.directory.endorse(window.keys.identity);
+		await until(() => window.directory.trusts(phone.keys.identity) && phone.directory.trusts(window.keys.identity), "mutual trust");
+		const chatId = "11111111-1111-4111-8111-111111111111";
+		const messages = Array.from({ length: 60 }, (_, index) => ({
+			id: `m${index}`, role: index % 2 === 0 ? "user" : "assistant", turn: Math.floor(index / 2) + 1, createdAt: index,
+			parts: [{ kind: "text", text: `${index} `.padEnd(1_000, "x") }],
+		}));
+		const logs: Array<{ event: string; data: Record<string, unknown> }> = [];
+		const problems: Array<string | undefined> = [];
+		const publisher = new PresencePublisher({
+			connection: window.connection, directory: window.directory, keys: window.keys, presenceMs: 10, snapshotMs: 10, blobBytes: 40_000,
+			log: (event, data) => logs.push({ event, data }),
+			onStorage: problem => problems.push(problem),
+			source: {
+				projectKey: "project-1", project: () => "ai-agent-bridge", machine: () => "laptop", app: "vscode/test",
+				chats: async () => [{ id: chatId, title: "Long", state: "idle", updatedAt: 1 }], acceptTasks: () => "off", taskModels: () => [],
+				snapshot: async id => ({ type: "init", session: { id, messageCount: messages.length }, messages }),
+			},
+		});
+		publishers.push(publisher);
+		publisher.changed();
+		await until(() => logs.some(entry => entry.event === "remote.snapshots.shortened"), "the shortened copy");
+		await publisher.flush();
+
+		const stored = JSON.parse(await blob(phone, "chat", `${window.keys.identity.deviceId}/project-1/${chatId}`)) as { messages: Array<{ id: string; role: string; parts: Array<{ kind: string; text: string }> }> };
+		const [notice, ...kept] = stored.messages;
+		assert.strictEqual(notice.parts[0].kind, "notice");
+		assert.match(notice.parts[0].text, new RegExp(`newest ${kept.length} of 60 messages`));
+		assert.ok(kept.length > 2 && kept.length < 60, String(kept.length));
+		assert.strictEqual(kept[0].role, "user", "the copy starts with a whole turn");
+		assert.strictEqual(kept.at(-1)?.id, "m59");
+		assert.deepStrictEqual(problems, [], "a shortened copy is no storage problem");
+	});
+
+	test("shortenSnapshot gives up when not even the last turn fits", () => {
+		const snapshot = { type: "init", messages: [{ id: "u", role: "user", parts: [{ kind: "text", text: "x".repeat(5_000) }] }] };
+		assert.strictEqual(shortenSnapshot(snapshot, 2_000), undefined);
+		assert.strictEqual(shortenSnapshot({ type: "other" }, 2_000), undefined);
+		assert.strictEqual(shortenSnapshot(snapshot, 20_000)?.kept, 1);
 	});
 
 	test("rate_limited uploads are tried again after a pause, the directory too", async () => {

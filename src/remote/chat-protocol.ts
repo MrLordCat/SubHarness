@@ -3,6 +3,7 @@
  * from this repository. A change here raises the remote protocol version.
  */
 import type { HostMessage, WebviewMessage } from "../chat/shared/protocol";
+import { parseDiagnosticEvents, REMOTE_DIAGNOSTICS_DEFAULT, REMOTE_DIAGNOSTICS_LIMIT, type RemoteDiagnosticEvent } from "./diagnostics";
 import { isObject } from "./protocol";
 
 /** Viewer → window. */
@@ -18,20 +19,39 @@ export type ChatChannelRequest =
 	 * A task from another project's agent. The window decides (its `acceptTasks` setting, maybe the user), then
 	 * starts a chat "⇄ description" with the prompt, subscribes the sender to it and answers `task.accepted`.
 	 */
-	| { t: "task.start"; task: RemoteTaskRequest };
+	| { t: "task.start"; task: RemoteTaskRequest }
+	/** A connection check: the window answers `pong` with its state; no model runs. Windows before 2.2.2 do not answer. */
+	| { t: "ping" }
+	/** The files the task's agent left in `.subharness/remote/<taskId>/out/` (since 2.2.2); answered with `task.files`. */
+	| { t: "task.files"; taskId: string }
+	/** The tail of the window's `remote.*` events (since 2.2.2): names, times and codes only; answered with `diagnostics`. */
+	| { t: "diagnostics"; limit: number };
 
 export interface RemoteTaskRequest {
 	/** The sender's id for this task, echoed in the answer. */
 	taskId: string;
-	from: { project: string; machine: string };
+	/** `projectKey` (since 2.2.2) lets the task's chat hand a task back to exactly this window. */
+	from: { project: string; machine: string; projectKey?: string };
+	/** 1 for a task, 2 for a task handed back to its sender (since 2.2.2); absent means 1. */
+	depth?: number;
 	/** 3–6 words; the chat title and the approval text. */
 	description: string;
 	prompt: string;
 	/** A model id from the window's presence `taskModels`. */
 	model: string;
+	/** Files for the task (since 2.2.2); the window saves them in `.subharness/remote/<taskId>/in/`. Older windows drop them. */
+	files?: RemoteTaskFile[];
 }
 
-export const REMOTE_TASK_LIMITS = { descriptionChars: 120, promptChars: 200_000, projectChars: 200 } as const;
+/** A file sent with a task or back from it: a bare file name and its bytes in base64. */
+export interface RemoteTaskFile {
+	name: string;
+	data: string;
+}
+
+export const REMOTE_TASK_LIMITS = { descriptionChars: 120, promptChars: 200_000, projectChars: 200, files: 20, fileBytes: 10 * 1_048_576 } as const;
+/** A task may go back to its sender once; the chat that runs the returned task hands nothing on. */
+export const REMOTE_TASK_MAX_DEPTH = 2;
 
 /** Window → viewer. */
 export type ChatChannelEvent =
@@ -42,7 +62,23 @@ export type ChatChannelEvent =
 	| { t: "closed"; chatId: string; reason: "deleted" | "unshared" }
 	/** The task runs in this chat; the sender is subscribed to it already. */
 	| { t: "task.accepted"; taskId: string; chatId: string }
-	| { t: "task.declined"; taskId: string; reason: string };
+	| { t: "task.declined"; taskId: string; reason: string }
+	| { t: "task.files"; taskId: string; files: RemoteTaskFile[] }
+	/** `now`: the window's clock when it answered, to tell a clock offset. */
+	| { t: "diagnostics"; now: number; events: RemoteDiagnosticEvent[] }
+	| RemotePong;
+
+/** The answer to `ping`. */
+export interface RemotePong {
+	t: "pong";
+	/** "vscode/2.2.2". */
+	app?: string;
+	acceptTasks?: "off" | "ask" | "allow";
+	/** Task models it offers now. */
+	models?: number;
+	/** Its shared chats whose turn runs now. */
+	running?: number;
+}
 
 /**
  * Commands a remote viewer may send, always applied to the chat it has open. Everything else acts on the
@@ -70,6 +106,14 @@ export function parseChatChannelRequest(value: unknown): ChatChannelRequest | un
 			const task = parseTaskRequest(value.task);
 			return task ? { t: "task.start", task } : undefined;
 		}
+		case "ping": return { t: "ping" };
+		case "task.files": return typeof value.taskId === "string" && CHAT_ID.test(value.taskId) ? { t: "task.files", taskId: value.taskId } : undefined;
+		case "diagnostics": {
+			const limit = typeof value.limit === "number" && Number.isInteger(value.limit) && value.limit >= 1 && value.limit <= REMOTE_DIAGNOSTICS_LIMIT
+				? value.limit
+				: REMOTE_DIAGNOSTICS_DEFAULT;
+			return { t: "diagnostics", limit };
+		}
 		default: return undefined;
 	}
 }
@@ -84,7 +128,40 @@ function parseTaskRequest(value: unknown): RemoteTaskRequest | undefined {
 		|| !text(description, REMOTE_TASK_LIMITS.descriptionChars) || !text(prompt, REMOTE_TASK_LIMITS.promptChars) || !text(model, 200)) {
 		return undefined;
 	}
-	return { taskId, from: { project: from.project, machine: from.machine }, description, prompt, model };
+	const files = value.files === undefined ? [] : parseTaskFiles(value.files);
+	if (!files) {
+		return undefined;
+	}
+	const projectKey = typeof from.projectKey === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(from.projectKey) ? from.projectKey : undefined;
+	// A depth past the limit still parses, so the window can decline it with a reason.
+	const depth = typeof value.depth === "number" && Number.isInteger(value.depth) && value.depth >= 1 && value.depth <= 10 ? value.depth : undefined;
+	return {
+		taskId, from: { project: from.project, machine: from.machine, ...(projectKey ? { projectKey } : {}) }, description, prompt, model,
+		...(depth !== undefined && depth > 1 ? { depth } : {}), ...(files.length > 0 ? { files } : {}),
+	};
+}
+
+const BASE64 = /^[A-Za-z0-9+/]*={0,2}$/;
+
+/** Files within the task limits, with bare names; undefined when any is malformed or they are too many or too big. */
+export function parseTaskFiles(value: unknown): RemoteTaskFile[] | undefined {
+	if (!Array.isArray(value) || value.length > REMOTE_TASK_LIMITS.files) {
+		return undefined;
+	}
+	let bytes = 0;
+	const files: RemoteTaskFile[] = [];
+	for (const item of value) {
+		if (!isObject(item) || typeof item.name !== "string" || item.name.length === 0 || item.name.length > 200 || /[\\/]/.test(item.name)
+			|| typeof item.data !== "string" || item.data.length % 4 !== 0 || !BASE64.test(item.data)) {
+			return undefined;
+		}
+		bytes += item.data.length / 4 * 3;
+		if (bytes > REMOTE_TASK_LIMITS.fileBytes + 2 * REMOTE_TASK_LIMITS.files) {
+			return undefined;
+		}
+		files.push({ name: item.name, data: item.data });
+	}
+	return files;
 }
 
 export function parseChatChannelEvent(value: unknown): ChatChannelEvent | undefined {
@@ -98,6 +175,25 @@ export function parseChatChannelEvent(value: unknown): ChatChannelEvent | undefi
 		case "closed": return typeof value.chatId === "string" && (value.reason === "deleted" || value.reason === "unshared") ? value as ChatChannelEvent : undefined;
 		case "task.accepted": return typeof value.taskId === "string" && typeof value.chatId === "string" ? value as ChatChannelEvent : undefined;
 		case "task.declined": return typeof value.taskId === "string" && typeof value.reason === "string" ? value as ChatChannelEvent : undefined;
+		case "task.files": {
+			const files = parseTaskFiles(value.files);
+			return typeof value.taskId === "string" && files ? { t: "task.files", taskId: value.taskId, files } : undefined;
+		}
+		case "diagnostics": {
+			const events = parseDiagnosticEvents(value.events);
+			return typeof value.now === "number" && Number.isFinite(value.now) && events ? { t: "diagnostics", now: value.now, events } : undefined;
+		}
+		case "pong": {
+			const count = (field: unknown): number | undefined => typeof field === "number" && Number.isInteger(field) && field >= 0 ? field : undefined;
+			const app = typeof value.app === "string" ? value.app.slice(0, 64) : undefined;
+			const acceptTasks = value.acceptTasks === "off" || value.acceptTasks === "ask" || value.acceptTasks === "allow" ? value.acceptTasks : undefined;
+			const models = count(value.models);
+			const running = count(value.running);
+			return {
+				t: "pong", ...(app ? { app } : {}), ...(acceptTasks ? { acceptTasks } : {}),
+				...(models !== undefined ? { models } : {}), ...(running !== undefined ? { running } : {}),
+			};
+		}
 		default: return undefined;
 	}
 }

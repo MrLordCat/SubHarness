@@ -2,6 +2,7 @@ import * as path from "node:path";
 import * as os from "node:os";
 import * as vscode from "vscode";
 import { CocoTerminalManager, shellPrepareCommand } from "../coco/terminal-manager";
+import { RemoteEventTail } from "../remote/diagnostics";
 import { RemoteService } from "../remote/service";
 import { createRemoteSetting } from "../remote/settings";
 import { CONFIG_SECTION, EXTENSION_ID } from "../constants";
@@ -251,7 +252,7 @@ export function registerChatWindow(context: vscode.ExtensionContext, deps: ChatW
 			}),
 			createWaitSubagentsTool({ models: subagentModelOptions }),
 			createCloseSubagentTool({ models: subagentModelOptions }),
-			createRemoteProjectsTool({ enabled: () => remoteSetting.enabled(), describe: (): Promise<string> => remote.describeProjects() }),
+			createRemoteProjectsTool({ enabled: () => remoteSetting.enabled(), describe: (project, options): Promise<string> => remote.describeProjects(project, options) }),
 		],
 		state: context.globalState,
 	});
@@ -275,6 +276,12 @@ export function registerChatWindow(context: vscode.ExtensionContext, deps: ChatW
 		}
 	};
 	const osNotifier = createOsNotifier({ appId: process.platform === "win32" ? vscodeToastAppId(vscode.env.appRoot) : undefined, log: deps.log });
+	// The chat and Remote both log remote.* events; another window of the account may read their tail.
+	const remoteEvents = new RemoteEventTail();
+	const log = (event: string, data: Record<string, unknown>): void => {
+		remoteEvents.record(event, data);
+		deps.log?.(event, data);
+	};
 	const controller = new ChatController({
 		alwaysAllow,
 		osNotify: (title, body, sessionId) => {
@@ -290,7 +297,7 @@ export function registerChatWindow(context: vscode.ExtensionContext, deps: ChatW
 		tools: createChatToolSource(catalog),
 		state: context.workspaceState,
 		globalState: context.globalState,
-		log: deps.log,
+		log,
 		changes,
 		terminals,
 		openChange: registerChangeDiff(context, changes),
@@ -381,7 +388,7 @@ export function registerChatWindow(context: vscode.ExtensionContext, deps: ChatW
 		},
 	});
 	const host = registerChatView(context, controller);
-	const remote: RemoteService = new RemoteService({ context, chats: controller, version: String(context.extension.packageJSON.version), taskModels: remoteTaskModels, log: deps.log });
+	const remote: RemoteService = new RemoteService({ context, chats: controller, version: String(context.extension.packageJSON.version), taskModels: remoteTaskModels, log, events: remoteEvents });
 	const focusChat = async (): Promise<void> => {
 		await Promise.resolve(vscode.commands.executeCommand("llamacpp.chat.focus")).catch(() => undefined);
 	};

@@ -5,6 +5,7 @@
  */
 import { randomUUID } from "node:crypto";
 import * as os from "node:os";
+import * as path from "node:path";
 import * as vscode from "vscode";
 import type { RemoteChatConnection, RemoteChatNotice, RemoteChatViewer } from "../chat/chat-controller";
 import type { HostMessage } from "../chat/shared/protocol";
@@ -14,7 +15,9 @@ import { RemoteAccountView } from "./client-session";
 import type { RemoteTaskDecision } from "./chat-host";
 import type { RemoteTaskRequest } from "./chat-protocol";
 import { PushSender } from "./push";
+import type { RemoteEventTail } from "./diagnostics";
 import { RemoteTaskRunner } from "./tasks";
+import { readOutbox, readTaskFiles, saveTaskFiles } from "./task-files";
 import { nodividinIssuerOverride, REMOTE_CALLBACK_PATH, registerNodividinAuth, type NodividinAuthProvider } from "./auth";
 import { ChannelEndpoint } from "./channel";
 import { ChatChannelHost } from "./chat-host";
@@ -24,8 +27,10 @@ import { blockedOnServer, DeviceDirectory, forgetDeviceKeys, loadDeviceKeys, typ
 import { LinkError, runLink } from "./linking";
 import { PresencePublisher } from "./presence";
 import { REMOTE_CLOSE_REASON, REMOTE_PROTOCOL_VERSION, type DeviceIdentity } from "./protocol";
+import { cleanAbout, readProjectAbout } from "./project-about";
 import {
-	isRemoteEnabled, remoteAcceptTasks, remotePushEnabled, remoteServerUrl, REMOTE_ACCEPT_TASKS_SETTING, REMOTE_ENABLED_SETTING, REMOTE_SERVER_URL_SETTING,
+	isRemoteEnabled, remoteAcceptTasks, remoteProjectDescription, remotePushEnabled, remoteServerUrl, REMOTE_ACCEPT_TASKS_SETTING, REMOTE_ENABLED_SETTING,
+	REMOTE_PROJECT_DESCRIPTION_SETTING, REMOTE_SERVER_URL_SETTING,
 } from "./settings";
 
 const PROJECT_KEY = "llamacpp.remote.projectKey";
@@ -33,6 +38,8 @@ const PROJECT_KEY = "llamacpp.remote.projectKey";
 const DEVICE_ACCOUNTS_KEY = "llamacpp.remote.deviceAccounts";
 /** Devices blocked on nodividin.ee whose revocation this profile already offered, so every window asks once. */
 const BLOCKED_OFFERED_KEY = "llamacpp.remote.blockedOffered";
+/** This window's remote subagents: open ones and tasks whose report it has not collected (workspace state). */
+const REMOTE_SUBAGENTS_KEY = "llamacpp.remote.subagents";
 /** How long a task request waits for the user's answer; the sender waits a little longer. */
 const TASK_DECISION_MS = 10 * 60_000;
 /** Development only: with a loopback relay, connect as this account without signing in. */
@@ -54,6 +61,8 @@ export interface RemoteServiceDeps {
 	/** Models this window runs tasks from other projects with (its subagent models), limited ones marked. */
 	taskModels(): RemoteTaskModel[];
 	log?: (event: string, data: Record<string, unknown>) => void;
+	/** This window's recent Remote events, which another window of the account may read; none without it. */
+	events?: RemoteEventTail;
 }
 
 /** What Quick Access shows. */
@@ -110,8 +119,21 @@ function deviceLabel(device: RemoteDevice): string {
 	return device.name ?? `Unnamed ${kindLabel(device.identity.kind)}`;
 }
 
+/** A window without a folder has no project to work in: it shares its chats, but takes no tasks. */
+function taskMode(): ReturnType<typeof remoteAcceptTasks> {
+	return (vscode.workspace.workspaceFolders?.length ?? 0) > 0 ? remoteAcceptTasks() : "off";
+}
+
+/** Task files live under the first folder, where the agents' relative paths point. */
+function workspaceRoot(): string | undefined {
+	const folder = vscode.workspace.workspaceFolders?.[0];
+	return folder?.uri.scheme === "file" ? folder.uri.fsPath : undefined;
+}
+
 export class RemoteService implements vscode.Disposable {
 	private live: Live | undefined;
+	/** What this project says it is, as presence carries it. */
+	private projectAbout: string | undefined;
 	private starting: Promise<void> | undefined;
 	private readonly auth: NodividinAuthProvider;
 	private readonly statusBar: vscode.StatusBarItem;
@@ -130,7 +152,20 @@ export class RemoteService implements vscode.Disposable {
 		const { context } = deps;
 		this.tasks = new RemoteTaskRunner({
 			account: () => this.accountView(),
-			self: () => ({ project: vscode.workspace.name ?? "No folder", machine: os.hostname() }),
+			self: () => ({ project: vscode.workspace.name ?? "No folder", machine: os.hostname(), projectKey: this.projectKey() }),
+			// Open and unfinished remote subagents survive a reload of this window.
+			store: {
+				load: () => context.workspaceState.get<unknown>(REMOTE_SUBAGENTS_KEY),
+				save: entries => void context.workspaceState.update(REMOTE_SUBAGENTS_KEY, entries),
+			},
+			readFiles: paths => {
+				const root = workspaceRoot();
+				return root ? readTaskFiles(root, paths) : Promise.reject(new Error("This window has no local folder open, so it cannot send files with a task."));
+			},
+			saveReceived: async (taskId, files) => {
+				const root = workspaceRoot();
+				return root ? saveTaskFiles(root, taskId, "received", files) : [];
+			},
 			log: (event, data) => this.log(event, data),
 		});
 		const registered = registerNodividinAuth({
@@ -163,8 +198,22 @@ export class RemoteService implements vscode.Disposable {
 				} else if (event.affectsConfiguration(REMOTE_ACCEPT_TASKS_SETTING)) {
 					this.live?.presence.changed();
 				}
+				if (event.affectsConfiguration(REMOTE_PROJECT_DESCRIPTION_SETTING)) {
+					void this.refreshAbout();
+				}
 			}),
 			vscode.workspace.onDidGrantWorkspaceTrust(() => this.live?.presence.changed()),
+			// The project's name, description and whether it takes tasks follow its folders.
+			vscode.workspace.onDidChangeWorkspaceFolders(() => {
+				this.live?.presence.changed();
+				void this.refreshAbout();
+			}),
+			vscode.workspace.onDidSaveTextDocument(document => {
+				const root = workspaceRoot();
+				if (this.live && root && /^(package\.json|readme\.md)$/i.test(path.relative(root, document.uri.fsPath))) {
+					void this.refreshAbout();
+				}
+			}),
 			this.tasks,
 			vscode.commands.registerCommand("llamacpp.remote.menu", () => this.menu()),
 			vscode.commands.registerCommand("llamacpp.remote.toggle", () => this.toggle()),
@@ -207,9 +256,9 @@ export class RemoteService implements vscode.Disposable {
 		};
 	}
 
-	/** Text for the remote_projects tool. */
-	describeProjects(): Promise<string> {
-		return this.tasks.describeProjects();
+	/** Text for the remote_projects tool; `project` lists one project in full, `check` pings the windows, `diagnose` reads one's events. */
+	describeProjects(project?: string, options?: { check?: boolean; diagnose?: boolean }): Promise<string> {
+		return this.tasks.describeProjects(project, options);
 	}
 
 	dispose(): void {
@@ -374,7 +423,31 @@ export class RemoteService implements vscode.Disposable {
 		});
 		const directory = new DeviceDirectory(connection, keys, { log });
 		const endpoint = new ChannelEndpoint({ connection, keys, meta: { protocol: REMOTE_PROTOCOL_VERSION, app }, trusts: identity => directory.trusts(identity), log });
-		const host = new ChatChannelHost({ endpoint, controller: this.deps.chats, log, tasks: (task, peer) => this.decideTask(task, peer) });
+		const host = new ChatChannelHost({
+			endpoint, controller: this.deps.chats, log, tasks: (task, peer) => this.decideTask(task, peer),
+			// A connection check from another window: what this one is and does now, no model involved.
+			status: async () => {
+				const mode = taskMode();
+				const chats = await this.deps.chats.remoteChats().catch(() => []);
+				return {
+					app, acceptTasks: mode, models: mode === "off" ? 0 : this.deps.taskModels().length,
+					running: chats.filter(chat => chat.state !== "idle").length,
+				};
+			},
+			saveTaskFiles: async (taskId, files) => {
+				const root = workspaceRoot();
+				if (!root) {
+					throw new Error("no local folder");
+				}
+				return saveTaskFiles(root, taskId, "in", files);
+			},
+			outbox: async taskId => {
+				const root = workspaceRoot();
+				return root ? readOutbox(root, taskId) : [];
+			},
+			diagnostics: limit => this.deps.events?.tail(limit) ?? [],
+		});
+		await this.refreshAbout();
 		const projectKey = this.projectKey();
 		const push = new PushSender({
 			connection, keys, directory, log,
@@ -398,8 +471,9 @@ export class RemoteService implements vscode.Disposable {
 					}
 					return list;
 				},
-				acceptTasks: () => remoteAcceptTasks(),
-				taskModels: () => remoteAcceptTasks() === "off" ? [] : this.deps.taskModels(),
+				acceptTasks: () => taskMode(),
+				taskModels: () => taskMode() === "off" ? [] : this.deps.taskModels(),
+				about: () => this.projectAbout,
 				snapshot: chatId => chats.remoteSnapshot(chatId),
 			},
 		});
@@ -454,6 +528,9 @@ export class RemoteService implements vscode.Disposable {
 	private async decideTask(task: RemoteTaskRequest, peer: DeviceIdentity): Promise<RemoteTaskDecision> {
 		const mode = remoteAcceptTasks();
 		const project = vscode.workspace.name ?? "this window";
+		if (taskMode() === "off" && mode !== "off") {
+			return { accept: false, reason: "That VS Code window has no folder open, so it takes no tasks." };
+		}
 		if (mode === "off") {
 			return { accept: false, reason: `Project "${project}" does not take tasks from other projects (its llamacpp.remote.acceptTasks setting is off).` };
 		}
@@ -875,6 +952,18 @@ export class RemoteService implements vscode.Disposable {
 		if (choice === "Remove") {
 			await live.directory.revoke(device.identity.deviceId).catch(error => vscode.window.showWarningMessage(error instanceof Error ? error.message : String(error)));
 			live.endpoint.dropUntrusted();
+		}
+	}
+
+	/** Reads what the project says it is (the setting, else its package.json or README); presence follows a change. */
+	private async refreshAbout(): Promise<void> {
+		const setting = remoteProjectDescription();
+		const root = workspaceRoot();
+		const about = setting ? cleanAbout(setting) : root ? await readProjectAbout(root).catch(() => undefined) : undefined;
+		if (about !== this.projectAbout) {
+			this.projectAbout = about;
+			this.log("remote.presence.about", { chars: about?.length ?? 0, source: setting ? "setting" : "files" });
+			this.live?.presence.changed();
 		}
 	}
 

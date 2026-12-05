@@ -4,7 +4,8 @@
  */
 import type { HostMessage, WebviewMessage } from "../chat/shared/protocol";
 import type { Channel, ChannelCloseReason, ChannelEndpoint } from "./channel";
-import { parseChatChannelEvent, type ChatChannelEvent, type ChatChannelRequest, type RemoteTaskRequest } from "./chat-protocol";
+import { parseChatChannelEvent, type ChatChannelEvent, type ChatChannelRequest, type RemotePong, type RemoteTaskFile, type RemoteTaskRequest } from "./chat-protocol";
+import type { RemoteDiagnosticEvent } from "./diagnostics";
 
 type Listener<T> = (value: T) => void;
 
@@ -88,6 +89,46 @@ export class RemoteChatClient {
 				this.tasks.delete(task.taskId);
 				reject(error);
 			});
+		});
+	}
+
+	/** A connection check: the window's pong, or undefined when it does not answer in time (an older window). */
+	ping(timeoutMs: number): Promise<RemotePong | undefined> {
+		return this.request({ t: "ping" }, event => event.t === "pong" ? event : undefined, timeoutMs);
+	}
+
+	/** The files a task's agent left for the sender; undefined when the window does not answer in time. */
+	taskFiles(taskId: string, timeoutMs: number): Promise<RemoteTaskFile[] | undefined> {
+		return this.request({ t: "task.files", taskId }, event => event.t === "task.files" && event.taskId === taskId ? event.files : undefined, timeoutMs);
+	}
+
+	/** The tail of the window's Remote events; undefined when it does not answer in time (an older window). */
+	diagnostics(limit: number, timeoutMs: number): Promise<{ now: number; events: RemoteDiagnosticEvent[] } | undefined> {
+		return this.request({ t: "diagnostics", limit }, event => event.t === "diagnostics" ? { now: event.now, events: event.events } : undefined, timeoutMs);
+	}
+
+	/** Sends a request and resolves with the first event `match` accepts, or undefined on timeout or close. */
+	private request<T>(request: ChatChannelRequest, match: (event: ChatChannelEvent) => T | undefined, timeoutMs: number): Promise<T | undefined> {
+		return new Promise(resolve => {
+			if (this.channel.closed) {
+				resolve(undefined);
+				return;
+			}
+			const done = (value: T | undefined): void => {
+				clearTimeout(timer);
+				listener.dispose();
+				closed.dispose();
+				resolve(value);
+			};
+			const timer = setTimeout(() => done(undefined), timeoutMs);
+			const listener = this.onEvent(event => {
+				const value = match(event);
+				if (value !== undefined) {
+					done(value);
+				}
+			});
+			const closed = this.onClose(() => done(undefined));
+			this.channel.send(request).catch(() => done(undefined));
 		});
 	}
 

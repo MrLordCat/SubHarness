@@ -1,6 +1,6 @@
 import * as assert from "node:assert";
 import { balanceQuota, subscriptionQuota } from "../chat/quota";
-import { groupModels, thinkingOptions, type ModelInfoLike } from "../chat/shared/model-groups";
+import { groupModels, subagentThinking, thinkingOptions, type ModelInfoLike } from "../chat/shared/model-groups";
 import { formatQuotaChip, formatQuotaTitle, quotaLevel, quotaSeverity } from "../chat/webview/format";
 import type { SubscriptionObservation } from "../diagnostics/subscription-usage";
 
@@ -88,6 +88,19 @@ suite("Chat quota", () => {
 			configurationSchema: { properties: { reasoningEffort: { enum: ["low", "xhigh"], default: "medium" } } },
 		});
 		assert.deepStrictEqual(thinking, { levels: [{ value: "low", label: "Low" }, { value: "xhigh", label: "Xhigh" }] });
+	});
+
+	test("subagents on Codex and DeepSeek run at the deepest level the model offers", () => {
+		const withLevels = (id: string, name: string, levels: string[]): ModelInfoLike => ({
+			id, name, maxInputTokens: 1, configurationSchema: { properties: { reasoningEffort: { enum: levels, default: levels[0] } } },
+		});
+		assert.strictEqual(subagentThinking(MODEL), "xhigh");
+		assert.strictEqual(subagentThinking(withLevels("codex::acct::gpt-6-luna", "GPT-6-Luna (Codex 2)", ["low", "medium", "high"])), "high");
+		assert.strictEqual(subagentThinking(withLevels("deepseek::deepseek-flash", "DeepSeek Flash (DeepSeek)", ["high", "max"])), "max");
+		assert.strictEqual(subagentThinking(withLevels("api::deepseek-v4.1-flash", "DeepSeek V4.1 Flash (OpenCode)", ["low", "high", "max"])), "max");
+		assert.strictEqual(subagentThinking(withLevels("claude::opus", "Opus 5 (Claude)", ["high", "max"])), undefined, "other providers keep their default");
+		assert.strictEqual(subagentThinking(withLevels("deepseek::x", "X (DeepSeek)", ["none", "low"])), undefined);
+		assert.strictEqual(subagentThinking({ id: "codex::bare", name: "Bare (Codex)", maxInputTokens: 1 }), undefined);
 	});
 
 	test("returns undefined when the schema has no reasoning enum", () => {

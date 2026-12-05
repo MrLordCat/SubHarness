@@ -48,7 +48,9 @@ column. Quick Access stays in the **SubHarness** activity bar container.
   **Ctrl+D** (**Cmd+D** on macOS) in the search box stars the highlighted model,
   and Tab moves through the stars without closing the list.
 - **Thinking** appears for models with reasoning levels. The choice is
-  remembered per model.
+  remembered per model. Subagents on Codex and DeepSeek do not use it: they
+  run at the deepest level the model offers (Extra high for Codex, Max for
+  DeepSeek).
 - **Tools** lists every tool the model may use. The bridge's own tools are on;
   tools of other extensions and MCP servers are off until you enable them.
   The choice is remembered. **Always allowed** at the end of the list shows
@@ -413,8 +415,9 @@ and whether they take tasks, and `subagent` with `project` hands the task
 over. The other window runs it as a new chat **⇄ …** with its own models and
 tools. Tasks start at once by default; `llamacpp.remote.acceptTasks` can ask
 first or turn them off. The task chat is shared, so approvals and questions can
-be answered there or on a linked phone or browser. The card here follows it like
-any subagent. See
+be answered there or on a linked phone or browser; a question reaches the agent
+here first, and it answers with the same `subagentId`. The card here follows it
+like any subagent. See
 [Remote](REMOTE.md#tasks-between-projects).
 
 ## Long chats

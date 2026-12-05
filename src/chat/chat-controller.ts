@@ -19,9 +19,9 @@ import { SubagentFiles } from "./subagent-files";
 import { ASK_QUESTIONS_TOOL_NAME, TODO_TOOL_NAME } from "./tools/interaction-tools";
 import { CLOSE_SUBAGENT_TOOL_NAME, REMOTE_SUBAGENT_PREFIX, SUBAGENT_TOOL_NAME, subagentLimitMessage, WAIT_SUBAGENTS_TOOL_NAME } from "./tools/subagent-tool";
 import { LIST_TOOLS_TOOL_NAME, MAX_REQUESTED_TOOLS, REQUEST_TOOLS_TOOL_NAME, shortToolDescription, toolsArriveMidTurn } from "./tools/tool-access-tools";
-import { groupModels, modelProvider, thinkingOptions } from "./shared/model-groups";
+import { groupModels, modelProvider, subagentThinking, thinkingOptions } from "./shared/model-groups";
 import type { RemoteChatSummary } from "../remote/protocol";
-import { REMOTE_VIEWER_COMMANDS } from "../remote/chat-protocol";
+import { REMOTE_TASK_MAX_DEPTH, REMOTE_VIEWER_COMMANDS } from "../remote/chat-protocol";
 import {
 	appendChatText,
 	CHAT_MEMORY_CONTENT_MAX_CHARS,
@@ -318,11 +318,19 @@ function subagentActivity(run: ChatSubagentRun): string | undefined {
 }
 
 /** Lists the open subagents for the model with each new request, so it does not lose them after compaction. */
-function openSubagentsContext(subagents: Iterable<OpenSubagent>): string | undefined {
+function openSubagentsContext(subagents: Iterable<OpenSubagent>, remote: readonly RemoteSubagentView[] = []): string | undefined {
 	const lines = [...subagents].map(entry => {
 		const report = entry.report ? `; last report: ${oneLine(entry.report, 160)}` : "";
 		return `- ${entry.id} (${entry.modelName}): ${entry.description}; last task: ${entry.task}${report}`;
 	});
+	for (const entry of remote) {
+		const state = entry.question
+			? "its agent asked you a question and waits; call subagent with this subagentId and the answer as prompt (\"Header: answer\" per line for several)"
+			: entry.pending
+				? "its task was still running when this window lost it (a reload, or that window went offline); call subagent with this subagentId to collect the report, the prompt is not sent"
+				: "open in the other project";
+		lines.push(`- ${entry.id} (${entry.modelName}): ${entry.description}; ${state}`);
+	}
 	if (lines.length === 0) {
 		return undefined;
 	}
@@ -809,6 +817,21 @@ export interface RemoteSubagentHooks {
 	onFinish(run: ChatSubagentRun): void;
 	/** What the remote chat waits for from its user (an approval or a question), or undefined when it no longer waits. */
 	onWaiting?(waiting: string | undefined): void;
+	/** The chat here that runs the subagent; a reload lists its unfinished remote subagents there. */
+	sessionId?: string;
+	/** The chat runs a task from that window: a new task may go only back there, at this depth. */
+	replyTo?: { project: string; machine: string; ref?: string; depth: number };
+}
+
+/** A remote subagent as open_subagents shows it. */
+export interface RemoteSubagentView {
+	id: string;
+	modelName: string;
+	description: string;
+	/** Its task was running when this window lost it; the next subagent call with its id collects the report. */
+	pending: boolean;
+	/** Its agent asked this chat's agent a question and waits; the next call with its id answers it. */
+	question?: boolean;
 }
 
 /** Runs a subagent task in another project's window and follows it as a subagent card. */
@@ -816,13 +839,22 @@ export interface RemoteSubagentRunner {
 	run(request: SubagentRequest, hooks: RemoteSubagentHooks, token: vscode.CancellationToken): Promise<string>;
 	/** Stops following an open remote subagent (`remote:…`); its chat stays in the other project. */
 	close(subagentId: string): Promise<string>;
+	/** The remote subagents a chat kept open or lost mid-task, also after a reload. */
+	openFor?(sessionId: string): RemoteSubagentView[];
 }
 
 export interface RemoteDelegatedTask {
 	description: string;
 	prompt: string;
 	modelId: string;
-	from: { project: string; machine: string };
+	/** `ref` names the sender's window, `<deviceId>/<projectKey>`, when it said its project key. */
+	from: { project: string; machine: string; ref?: string };
+	/** 1 for a task, 2 for a task handed back to its sender; absent means 1. */
+	depth?: number;
+	/** The sender's task id: the task folder `.subharness/remote/<taskId>/` is named after it. */
+	taskId?: string;
+	/** Files that came with the task, saved in its folder (workspace-relative paths). */
+	files?: string[];
 }
 
 /** Something in a chat marked Remote wants the user; RemoteService turns it into a push. */
@@ -833,14 +865,21 @@ export interface RemoteChatNotice {
 	text: string;
 }
 
-/** The first message of a delegated chat: who asks, the task, and the report the sender's agent waits for. */
-export function delegatedTaskText(task: Pick<RemoteDelegatedTask, "prompt" | "from">): string {
+/** The first message of a delegated chat: who asks, the task, its files, and the report the sender's agent waits for. */
+export function delegatedTaskText(task: Pick<RemoteDelegatedTask, "prompt" | "from" | "taskId" | "files" | "depth">): string {
+	const folder = task.taskId ? `.subharness/remote/${task.taskId}` : undefined;
 	return [
 		`Task from the agent of project "${task.from.project}" on ${task.from.machine}:`,
 		"",
 		task.prompt,
 		"",
+		...(task.files?.length ? [`Files sent with the task: ${task.files.join(", ")}.`, ""] : []),
 		"Do it in this project. End with a short report for that agent: what you did, what you found, which files you changed, and what is left open.",
+		"Questions you ask with ask_questions reach that agent first; its user may answer them too.",
+		...((task.depth ?? 1) < REMOTE_TASK_MAX_DEPTH
+			? [`Work that belongs in that project can go back to it as a task: subagent with project "${task.from.project}" (that task cannot go further).`]
+			: ["This task was handed back to this project, so this chat hands no tasks on."]),
+		...(folder ? [`To send files back to that agent, put them in ${folder}/out/ (at most 20 files, 10 MiB); it receives them with your report.`] : []),
 	].join("\n");
 }
 
@@ -1052,7 +1091,8 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 				}
 				const created = await this._deps.store.create(task.modelId);
 				const shared = await this._deps.store.updateMeta(created.id, {
-					remote: true, modelId: task.modelId, title: `⇄ ${oneLine(task.description, 80)}`, customTitle: true, delegatedFrom: task.from,
+					remote: true, modelId: task.modelId, title: `⇄ ${oneLine(task.description, 80)}`, customTitle: true,
+					delegatedFrom: { ...task.from, depth: task.depth ?? 1 },
 				});
 				this._remoteChatsChanged.fire();
 				if (!shared || !await open(shared.id)) {
@@ -2001,7 +2041,7 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 		let started = false;
 		try {
 			const turn = maxTurn(messages) + 1;
-			const hostContext = [this._turnContext(), openSubagentsContext(runtime.subagents.values())].filter(Boolean).join("\n\n") || undefined;
+			const hostContext = [this._turnContext(), openSubagentsContext(runtime.subagents.values(), this._deps.remoteTasks?.openFor?.(runtime.meta.id))].filter(Boolean).join("\n\n") || undefined;
 			let display: ChatAttachment[] | undefined;
 			let attachmentContext = "";
 			let images: ChatToolImage[] = [];
@@ -2275,7 +2315,8 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 		try {
 			// Subagents get the prompt without the delegation guide: they cannot start subagents.
 			const system = await this._systemPrompt({ subagents: source.tools.some(tool => tool.name === SUBAGENT_TOOL_NAME) });
-			const thinking = this._thinkingFor(model.id);
+			// A task from another project runs like a subagent there: at the deepest level, not the picker's.
+			const thinking = (runtime.meta.delegatedFrom ? subagentThinking(model) : undefined) ?? this._thinkingFor(model.id);
 			const fixedTokens = requestFixedTokens(system, source.tools);
 			const cleaned = await this._cleanContext(running, model, history, fixedTokens);
 			// A model switch compacts the cleaned history, and only when it is still over the switch limit.
@@ -2563,8 +2604,9 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 	/** A subagent task in another project's window; its card shows that chat's tool calls and text. */
 	private async _runRemoteSubagent(running: RunningTurn, callId: string, request: SubagentRequest, token: vscode.CancellationToken, onWaiting?: (waiting: string | undefined) => void): Promise<string> {
 		const runtime = running.runtime;
-		if (runtime.meta.delegatedFrom) {
-			throw new Error(`This chat runs a task from project "${runtime.meta.delegatedFrom.project}", so it cannot hand tasks to other projects. Do the work here, or report back what is needed.`);
+		const from = runtime.meta.delegatedFrom;
+		if (from && (from.depth ?? 1) >= REMOTE_TASK_MAX_DEPTH) {
+			throw new Error(`This chat runs a task that project "${from.project}" handed back, so it cannot hand tasks on. Do the work here, or report back what is needed.`);
 		}
 		const tasks = this._deps.remoteTasks;
 		if (!tasks || !this._remoteEnabled()) {
@@ -2572,12 +2614,15 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 		}
 		return tasks.run(request, {
 			callId,
+			sessionId: runtime.meta.id,
 			onUpdate: run => this._emit(runtime, { type: "subagent", messageId: running.message.id, run }),
 			onFinish: run => {
 				this._log("chat.subagent.finished", { model: "remote", status: run.status, steps: run.steps.length, durationMs: run.durationMs, open: run.subagentId !== undefined });
 				this._addPart(running, { kind: "subagent", ...run });
 			},
 			...(onWaiting ? { onWaiting } : {}),
+			// A chat that runs a task may hand one back to the window that sent it, and to no other.
+			...(from ? { replyTo: { project: from.project, machine: from.machine, ...(from.ref ? { ref: from.ref } : {}), depth: (from.depth ?? 1) + 1 } } : {}),
 		}, token);
 	}
 

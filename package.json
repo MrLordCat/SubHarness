@@ -8,7 +8,7 @@
 		"type": "git",
 		"url": "https://github.com/MrLordCat/SubHarness.git"
 	},
-	"version": "2.2.1",
+	"version": "2.2.2",
 	"engines": {
 		"vscode": "^1.131.0",
 		"node": ">=20"
@@ -154,6 +154,13 @@
 					"default": "allow",
 					"scope": "window",
 					"markdownDescription": "Tasks from your other VS Code windows start at once by default. `ask` shows Accept/Decline first; `off` declines tasks. A task runs as a new chat here, with this window's subagent models and tools. A workspace value of `allow` counts only in a trusted workspace."
+				},
+				"llamacpp.remote.projectDescription": {
+					"type": "string",
+					"default": "",
+					"maxLength": 200,
+					"scope": "window",
+					"markdownDescription": "A sentence on what this project is, shown to the agents of your other VS Code windows in `remote_projects` so they pick the right project for a task. Empty: the `description` of the project's `package.json`, else the first paragraph of its `README.md`."
 				},
 				"llamacpp.remote.push": {
 					"type": "boolean",

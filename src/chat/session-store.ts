@@ -315,7 +315,8 @@ export class ChatSessionStore {
 				changed = true;
 			}
 			if (patch.delegatedFrom !== undefined) {
-				meta.delegatedFrom = { project: patch.delegatedFrom.project, machine: patch.delegatedFrom.machine };
+				const { project, machine, ref, depth } = patch.delegatedFrom;
+				meta.delegatedFrom = { project, machine, ...(ref ? { ref } : {}), ...(depth ? { depth } : {}) };
 				changed = true;
 			}
 			if (patch.autoContinue !== undefined) {
@@ -645,7 +646,9 @@ function asSessionMeta(value: unknown): ChatSessionMeta | undefined {
 	}
 	const from = value.delegatedFrom;
 	if (isRecord(from) && typeof from.project === "string" && typeof from.machine === "string") {
-		meta.delegatedFrom = { project: from.project.slice(0, 200), machine: from.machine.slice(0, 200) };
+		const ref = typeof from.ref === "string" && /^[A-Za-z0-9_-]{1,128}\/[A-Za-z0-9_-]{1,64}$/.test(from.ref) ? from.ref : undefined;
+		const depth = typeof from.depth === "number" && Number.isInteger(from.depth) && from.depth >= 1 && from.depth <= 10 ? from.depth : undefined;
+		meta.delegatedFrom = { project: from.project.slice(0, 200), machine: from.machine.slice(0, 200), ...(ref ? { ref } : {}), ...(depth ? { depth } : {}) };
 	}
 	if (typeof value.modelId === "string") {
 		meta.modelId = value.modelId;

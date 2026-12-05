@@ -82,10 +82,15 @@ export function parseSubagentInput(input: unknown, models: readonly SubagentMode
 	const subagentId = stringField(record, "subagentId");
 	const project = stringField(record, "project");
 	if (project && !subagentId) {
+		const files = record.files === undefined ? [] : record.files;
+		if (!Array.isArray(files) || files.some(file => typeof file !== "string" || !file.trim())) {
+			throw new Error("files must be an array of workspace file paths.");
+		}
 		// The model belongs to the other window; that side checks it.
 		return {
 			description: stringField(record, "description") || prompt.split("\n")[0].slice(0, 60), prompt, project, remoteModel: stringField(record, "model"),
 			...(record.keepOpen === true ? { keepOpen: true } : {}), ...(record.background === true ? { background: true } : {}),
+			...(files.length > 0 ? { files: (files as string[]).map(file => file.trim()) } : {}),
 		};
 	}
 	if (subagentId) {
@@ -170,6 +175,7 @@ export function createSubagentTool(options: SubagentToolOptions): ChatTool {
 				keepOpen: { type: "boolean", description: "Keep the subagent open after its report, with its context, so you can send it follow-up tasks with subagentId. Close it with close_subagent once its work is accepted." },
 				subagentId: { type: "string", description: "Id of an open subagent to continue with prompt as its next task; it keeps its model and context." },
 				project: { type: "string", description: "Optional: run the task in another project's window, named as remote_projects lists it; model is then one of that project's task models." },
+				files: { type: "array", items: { type: "string" }, description: "Optional, with project: workspace files to send with the task (at most 20, 10 MiB in all). Files the other agent sends back are listed in its report." },
 			},
 			required: ["prompt"],
 		},

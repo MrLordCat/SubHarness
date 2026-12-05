@@ -7,7 +7,7 @@ import type { AlwaysAllowStore } from "../chat/approvals";
 import { renderAttachments, type AttachmentContent } from "../chat/attachments";
 import type { ChatChangeDiffOptions, ChatChangeTrackerLike, TurnSnapshot } from "../chat/changes/change-tracker";
 import { CHANGES_DIFF_TOOL_NAME, createChangesDiffTool } from "../chat/tools/changes-tools";
-import { ChatController, continuationRequest, type ChatAccountSource, type ChatAttachmentsDeps, type ChatControllerDeps, type ChatQuotaSource, type RemoteChatViewer, type RemoteSubagentRunner } from "../chat/chat-controller";
+import { ChatController, continuationRequest, type ChatAccountSource, type ChatAttachmentsDeps, type ChatControllerDeps, type ChatQuotaSource, type RemoteChatViewer, type RemoteSubagentHooks, type RemoteSubagentRunner } from "../chat/chat-controller";
 import { interruptedAnswerDigest } from "../chat/retry-digest";
 import { createChatSummarizer, type ChatCompactionPlan } from "../chat/compaction";
 import { compactionSummaryText } from "../chat/lm-messages";
@@ -5265,16 +5265,18 @@ suite("chat controller remote viewers", () => {
 
 	const subagentModels = { models: () => [{ id: "codex::fast", label: "Fast (Codex)", useWhen: "tests" }] };
 
-	test("a delegated task starts a shared chat named after it, and that chat cannot hand tasks on", async () => {
-		const calls: SubagentRequest[] = [];
+	test("a delegated task starts a shared chat named after it; that chat hands a task back only to its sender, once", async () => {
+		const calls: Array<{ request: SubagentRequest; replyTo: RemoteSubagentHooks["replyTo"] }> = [];
 		const remoteTasks: RemoteSubagentRunner = {
-			run: async request => { calls.push(request); return "remote report"; },
+			run: async (request, hooks) => { calls.push({ request, replyTo: hooks.replyTo }); return "remote report"; },
 			close: async id => `Closed ${id}`,
 		};
 		const source = createChatToolSource({ enabledTools: () => [createSubagentTool(subagentModels)], groups: () => [], setEnabled: async () => undefined });
 		const backend = new FakeBackend([
-			progress => progress.report(new vscode.LanguageModelToolCallPart("pass-on", SUBAGENT_TOOL_NAME, { prompt: "Pass it on", project: "C" })),
+			progress => progress.report(new vscode.LanguageModelToolCallPart("pass-on", SUBAGENT_TOOL_NAME, { prompt: "Pass it on", project: "A" })),
 			textRound("Task done"),
+			progress => progress.report(new vscode.LanguageModelToolCallPart("pass-again", SUBAGENT_TOOL_NAME, { prompt: "Pass it on again", project: "B" })),
+			textRound("Returned task done"),
 		]);
 		const current = start(backend, source, { remoteTasks });
 		current.webview.receive({ type: "ready" });
@@ -5282,21 +5284,26 @@ suite("chat controller remote viewers", () => {
 		const viewer = new FakeRemoteViewer();
 		const connection = current.controller.connectRemote(viewer);
 		try {
-			const chatId = await connection.startDelegated?.({ description: "Fix the parser", prompt: "Fix the parser bug", modelId: "codex::fast", from: { project: "A", machine: "M" } });
+			const chatId = await connection.startDelegated?.({ description: "Fix the parser", prompt: "Fix the parser bug", modelId: "codex::fast", from: { project: "A", machine: "M", ref: "dev/key-a" } });
 			assert.ok(chatId);
 			await waitFor(() => viewer.ofType("run").some(message => !message.run.running), "delegated turn");
 			const meta = await current.store.get(chatId);
 			assert.strictEqual(meta?.remote, true);
 			assert.strictEqual(meta?.title, "⇄ Fix the parser");
-			assert.deepStrictEqual(meta?.delegatedFrom, { project: "A", machine: "M" });
+			assert.deepStrictEqual(meta?.delegatedFrom, { project: "A", machine: "M", ref: "dev/key-a", depth: 1 });
 			assert.strictEqual(viewer.ofType("init")[0].session.id, chatId);
 			await current.store.flush();
 			const task = (await current.store.load(chatId)).find(message => message.role === "user");
 			const text = task?.parts.map(part => part.kind === "text" ? part.text : "").join("") ?? "";
-			assert.ok(text.includes("Fix the parser bug") && text.includes("\"A\""), text);
-			const result = viewer.ofType("partAdded").map(message => message.part).find(part => part.kind === "toolResult" && part.callId === "pass-on");
-			assert.ok(result && result.kind === "toolResult" && /cannot hand tasks to other projects/.test(result.text));
-			assert.strictEqual(calls.length, 0);
+			assert.ok(text.includes("Fix the parser bug") && text.includes("\"A\"") && text.includes("can go back to it as a task"), text);
+			assert.deepStrictEqual(calls.map(call => call.replyTo), [{ project: "A", machine: "M", ref: "dev/key-a", depth: 2 }], "the runner holds it to the sender");
+
+			const returned = await connection.startDelegated?.({ description: "Back", prompt: "The returned part", modelId: "codex::fast", from: { project: "B", machine: "N" }, depth: 2 });
+			assert.ok(returned);
+			await waitFor(() => viewer.ofType("partAdded").some(message => message.part.kind === "toolResult" && message.part.callId === "pass-again"), "returned turn");
+			const result = viewer.ofType("partAdded").map(message => message.part).find(part => part.kind === "toolResult" && part.callId === "pass-again");
+			assert.ok(result && result.kind === "toolResult" && /handed back, so it cannot hand tasks on/.test(result.text));
+			assert.strictEqual(calls.length, 1);
 			assert.strictEqual(await connection.startDelegated?.({ description: "x", prompt: "y", modelId: "missing::model", from: { project: "A", machine: "M" } }), undefined, "an unknown model starts nothing");
 		} finally {
 			connection.dispose();

@@ -24,6 +24,23 @@ export function thinkingOptions(model: ModelInfoLike): ChatThinkingOptions | und
 	return { levels, ...(fallback ? { default: fallback } : {}) };
 }
 
+/** Deepest first; Codex tops out at xhigh, DeepSeek at max. */
+const SUBAGENT_THINKING_ORDER = ["max", "xhigh", "high"];
+
+/**
+ * The level a Codex or DeepSeek model runs a subagent task with: the deepest it offers, since nobody picks one
+ * for a delegated task. Undefined for other models, which keep their provider's default.
+ */
+export function subagentThinking(model: ModelInfoLike): string | undefined {
+	const provider = modelProvider(model).replace(/ \d+$/, "");
+	const codex = provider === "Codex" || model.id.toLowerCase().startsWith("codex::");
+	if (!codex && provider !== "DeepSeek" && !/deepseek/i.test(`${model.id} ${model.name}`)) {
+		return undefined;
+	}
+	const levels = thinkingOptions(model)?.levels.map(level => level.value) ?? [];
+	return SUBAGENT_THINKING_ORDER.find(level => levels.includes(level));
+}
+
 const GROUP_ORDER = ["Codex", "Claude", "Coco", "Cursor", "DeepSeek", "Local"];
 const PROVIDER_ALIASES: Record<string, string> = {
 	codex: "Codex",

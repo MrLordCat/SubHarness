@@ -5,17 +5,18 @@
 import * as assert from "node:assert";
 import * as vscode from "vscode";
 import type { RemoteChatConnection, RemoteChatViewer, RemoteDelegatedTask, RemoteSubagentHooks } from "../chat/chat-controller";
-import type { ChatMessage, ChatSubagentRun, HostMessage } from "../chat/shared/protocol";
+import type { ChatMessage, ChatQuestion, ChatQuestionAnswer, ChatQuestionRequest, ChatSubagentRun, HostMessage } from "../chat/shared/protocol";
 import type { SubagentRequest } from "../chat/tools/types";
 import { ChannelEndpoint } from "../remote/channel";
-import { ChatChannelHost, type RemoteTaskDecision } from "../remote/chat-host";
+import { ChatChannelHost, type ChatChannelHostOptions, type RemoteTaskDecision } from "../remote/chat-host";
+import { RemoteEventTail } from "../remote/diagnostics";
 import { RemoteAccountView, type RemoteProject } from "../remote/client-session";
 import { RemoteConnection } from "../remote/connection";
 import { createDeviceKeys, type DeviceKeys } from "../remote/crypto";
 import { startDevRelay } from "../remote/dev-relay";
 import { DeviceDirectory } from "../remote/devices";
 import { PresencePublisher } from "../remote/presence";
-import { RemoteTaskRunner, type RemoteTaskRunnerOptions } from "../remote/tasks";
+import { RemoteTaskRunner, fallbackReport, formatProjects, parseAnswers, type RemoteTaskRunnerOptions, type RemoteTaskStore, type StoredRemoteSubagent } from "../remote/tasks";
 
 async function until(condition: () => boolean, what: string, ms = 5_000): Promise<void> {
 	const deadline = Date.now() + ms;
@@ -33,7 +34,7 @@ function delay(ms: number): Promise<void> {
 
 const CHAT = "11111111-1111-4111-8111-111111111111";
 
-function initMessage(chatId: string, title: string, messages: ChatMessage[] = []): HostMessage {
+function initMessage(chatId: string, title: string, messages: ChatMessage[] = [], extra: Partial<Extract<HostMessage, { type: "init" }>> = {}): HostMessage {
 	return {
 		type: "init",
 		session: { id: chatId, title, createdAt: 0, updatedAt: 0, messageCount: messages.length, remote: true },
@@ -45,6 +46,7 @@ function initMessage(chatId: string, title: string, messages: ChatMessage[] = []
 		changes: { files: [], sinceTurn: [] },
 		quota: [],
 		activity: [],
+		...extra,
 	};
 }
 
@@ -63,6 +65,10 @@ class FakeController {
 	turns = 0;
 	answerText = "Done: fixed X";
 	withTool = true;
+	/** The next turn asks these first and waits for the answers. */
+	ask?: ChatQuestion[];
+	/** The question the running turn waits on, with the turn's messages so far. */
+	pending?: { request: ChatQuestionRequest; live: ChatMessage[]; resolve(answers: ChatQuestionAnswer[] | undefined): void };
 
 	connectRemote(viewer: RemoteChatViewer): RemoteChatConnection {
 		const connection = new FakeConnection(viewer, this);
@@ -83,6 +89,13 @@ class FakeConnection implements RemoteChatConnection {
 			return false;
 		}
 		this.sessionId = chatId;
+		const pending = this.controller.pending;
+		if (pending) {
+			// A turn waiting on a question: its messages so far and the question card, still running.
+			this.viewer.post(initMessage(chatId, title, structuredClone([...this.controller.history, ...pending.live]), { questions: [pending.request], run: { running: true } }));
+			this.viewer.post({ type: "run", run: { running: true } });
+			return true;
+		}
 		// Like the real controller: the chat so far, then its idle run state, before any new task arrives.
 		this.viewer.post(initMessage(chatId, title, structuredClone(this.controller.history)));
 		this.viewer.post({ type: "run", run: { running: false } });
@@ -102,6 +115,11 @@ class FakeConnection implements RemoteChatConnection {
 		const type = (message as { type?: unknown }).type;
 		if (type === "send") {
 			void this.answer((message as { text?: string }).text ?? "");
+			return true;
+		}
+		const pending = this.controller.pending;
+		if (type === "answerQuestions" && pending && (message as { id?: string }).id === pending.request.id) {
+			pending.resolve((message as { answers?: ChatQuestionAnswer[] }).answers);
 			return true;
 		}
 		return type === "stop";
@@ -127,19 +145,35 @@ class FakeConnection implements RemoteChatConnection {
 		const user = `u-${turn}`;
 		const assistant = `a-${turn}`;
 		const message = (id: string, role: ChatMessage["role"]): ChatMessage => ({ id, role, turn, createdAt: Date.now(), parts: role === "user" ? [{ kind: "text", text }] : [] });
-		this.viewer.post({ type: "messageAdded", message: message(user, "user") });
-		this.viewer.post({ type: "run", run: { running: true } });
+		let viewer = this.viewer;
+		viewer.post({ type: "messageAdded", message: message(user, "user") });
+		viewer.post({ type: "run", run: { running: true } });
 		this.controller.running = true;
-		this.viewer.post({ type: "messageAdded", message: message(assistant, "assistant") });
+		viewer.post({ type: "messageAdded", message: message(assistant, "assistant") });
 		if (this.controller.withTool) {
-			this.viewer.post({ type: "partAdded", messageId: assistant, part: { kind: "toolCall", callId: `c-${turn}`, name: "read_file", input: { path: "src/a.ts" } } });
-			this.viewer.post({ type: "partAdded", messageId: assistant, part: { kind: "toolResult", callId: `c-${turn}`, text: "contents of a" } });
+			viewer.post({ type: "partAdded", messageId: assistant, part: { kind: "toolCall", callId: `c-${turn}`, name: "read_file", input: { path: "src/a.ts" } } });
+			viewer.post({ type: "partAdded", messageId: assistant, part: { kind: "toolResult", callId: `c-${turn}`, text: "contents of a" } });
 		}
-		this.viewer.post({ type: "textDelta", messageId: assistant, kind: "text", text: this.controller.answerText });
-		this.controller.history.push(message(user, "user"), { ...message(assistant, "assistant"), parts: [{ kind: "text", text: this.controller.answerText }] });
+		let reply = this.controller.answerText;
+		const questions = this.controller.ask;
+		if (questions) {
+			this.controller.ask = undefined;
+			const request: ChatQuestionRequest = { id: `q-${turn}`, messageId: assistant, callId: `ask-${turn}`, questions };
+			const answers = await new Promise<ChatQuestionAnswer[] | undefined>(resolve => {
+				this.controller.pending = { request, live: [message(user, "user"), message(assistant, "assistant")], resolve };
+				viewer.post({ type: "questions", request });
+			});
+			this.controller.pending = undefined;
+			// The viewer that asked may be gone; the turn goes on for whoever has the chat open now.
+			viewer = this.controller.connections.filter(connection => !connection.disposed && connection.sessionId === CHAT).at(-1)?.viewer ?? viewer;
+			viewer.post({ type: "questionsResolved", id: request.id });
+			reply = `Answered: ${(answers ?? []).map(answer => `${answer.header}=${answer.selected.join(",")}${answer.freeform ? `"${answer.freeform}"` : ""}`).join("; ")}`;
+		}
+		viewer.post({ type: "textDelta", messageId: assistant, kind: "text", text: reply });
+		this.controller.history.push(message(user, "user"), { ...message(assistant, "assistant"), parts: [{ kind: "text", text: reply }] });
 		if (!this.controller.hang) {
 			this.controller.running = false;
-			this.viewer.post({ type: "run", run: { running: false } });
+			viewer.post({ type: "run", run: { running: false } });
 		}
 	}
 }
@@ -204,9 +238,9 @@ suite("remote tasks sender", () => {
 		return { a, b };
 	}
 
-	function serve(window: Side, controller: FakeController): Receiver {
+	function serve(window: Side, controller: FakeController, extra: Partial<ChatChannelHostOptions> = {}): Receiver {
 		const accept = { mode: "allow" as "off" | "ask" | "allow" };
-		const host = new ChatChannelHost({ endpoint: window.endpoint, controller, mergeMs: 5, tasks: async () => controller.decision });
+		const host = new ChatChannelHost({ endpoint: window.endpoint, controller, mergeMs: 5, tasks: async () => controller.decision, ...extra });
 		const presence = new PresencePublisher({
 			connection: window.connection, directory: window.directory, keys: window.keys, presenceMs: 5, snapshotMs: 5,
 			source: {
@@ -282,6 +316,8 @@ suite("remote tasks sender", () => {
 
 		assert.match(report, /Done: fixed X/);
 		assert.match(report, /\[Ran in project "ai-agent-bridge" on laptop as chat "⇄ Fix X"; the chat stays there\.\]/);
+		assert.ok(updates[0].steps.some(step => step.kind === "notice" && step.text?.includes("Handing the task to project \"ai-agent-bridge\"")), "the card shows the hand-over at once");
+		assert.ok(!finished[0]?.steps.some(step => step.kind === "notice" && step.text?.includes("Handing the task")), "the final card drops it");
 		assert.strictEqual(finished.length, 1);
 		assert.strictEqual(finished[0].status, "done");
 		assert.ok(finished[0].steps.some(step => step.kind === "tool" && step.name === "read_file" && step.output === "contents of a"));
@@ -369,6 +405,78 @@ suite("remote tasks sender", () => {
 		await assert.rejects(tasks.run(source("x", "y", { subagentId: id }), hooks("k3"), token()), /Unknown remote subagent/);
 	});
 
+	test("a question of the agent there goes to this agent, and its answer goes back into the turn", async () => {
+		const { a, b } = await windows();
+		const controller = new FakeController();
+		controller.withTool = false;
+		controller.ask = [
+			{ header: "Branch", question: "Which branch?", options: [{ label: "main", recommended: true }, { label: "dev" }] },
+			{ header: "Notes", question: "Anything else?" },
+		];
+		const receiver = serve(b, controller);
+		await receiver.presence.flush();
+		const view = account(a);
+		await until(() => projectOf(view)?.online === true, "project listed online");
+		const tasks = runner(view);
+		const id = `remote:project-b:${CHAT}`;
+		const finished: ChatSubagentRun[] = [];
+
+		const asked = await tasks.run(source("Ask", "Do it", { project: "ai-agent-bridge" }), { ...hooks("q1", [], finished), sessionId: "s1" }, token());
+		assert.match(asked, /The agent in project "ai-agent-bridge" asks this agent before it goes on:\n- Branch: Which branch\? Options: main \(recommended\); dev; or own words\.\n- Notes: Anything else\?\n/);
+		assert.ok(asked.includes(`subagent { subagentId: "${id}", prompt: one line per question, "Header: answer" }`), asked);
+		assert.ok(finished[0].steps.some(step => step.kind === "notice" && step.text?.startsWith("The agent there asks: Branch.")));
+		assert.deepStrictEqual(tasks.openFor("s1").map(entry => ({ id: entry.id, pending: entry.pending, question: entry.question })), [{ id, pending: true, question: true }]);
+
+		await assert.rejects(tasks.run(source("", "no headers here", { subagentId: id }), hooks("q2"), token()), /Answer each question on its own line as "Header: answer".*Nothing was sent\./);
+		const report = await tasks.run(source("", "Branch: dev\nNotes: keep it short", { subagentId: id }), hooks("q3"), token());
+		assert.match(report, /Answered: Branch=dev; Notes="keep it short"/);
+		const sent = controller.handled.find(item => (item.message as { type?: string }).type === "answerQuestions");
+		assert.deepStrictEqual((sent?.message as { answers?: unknown }).answers, [
+			{ header: "Branch", selected: ["dev"] },
+			{ header: "Notes", selected: [], freeform: "keep it short" },
+		]);
+		assert.deepStrictEqual(tasks.openFor("s1"), [], "forgotten once its report is in");
+	});
+
+	test("when the user there answers first, the agent's call only collects the report", async () => {
+		const { a, b } = await windows();
+		const controller = new FakeController();
+		controller.withTool = false;
+		controller.ask = [{ header: "Go", question: "Proceed?", options: [{ label: "yes" }, { label: "no" }], allowFreeformInput: false }];
+		const receiver = serve(b, controller);
+		await receiver.presence.flush();
+		const view = account(a);
+		await until(() => projectOf(view)?.online === true, "project listed online");
+		const tasks = runner(view);
+		const id = `remote:project-b:${CHAT}`;
+
+		const asked = await tasks.run(source("Ask", "Do it", { project: "ai-agent-bridge", keepOpen: true }), hooks("u1"), token());
+		assert.match(asked, /- Go: Proceed\? Options: yes; no\.\n/);
+		await assert.rejects(tasks.run(source("", "maybe", { subagentId: id }), hooks("u2"), token()), /"Go" takes one of: yes; no\. Nothing was sent\./);
+
+		controller.pending!.resolve([{ header: "Go", selected: ["yes"] }]);
+		await until(() => !controller.running, "the turn there finished");
+		const report = await tasks.run(source("", "yes", { subagentId: id }), hooks("u3"), token());
+		assert.match(report, /Answered: Go=yes/);
+		assert.ok(!controller.handled.some(item => (item.message as { type?: string }).type === "answerQuestions"), "nothing was answered twice");
+
+		// Kept open: the next call is a new task again, not an answer.
+		controller.answerText = "Next done.";
+		const next = await tasks.run(source("", "Now do Z", { subagentId: id }), hooks("u4"), token());
+		assert.match(next, /Next done\./);
+		assert.ok(controller.handled.some(item => (item.message as { type?: string; text?: string }).type === "send" && (item.message as { text?: string }).text === "Now do Z"));
+	});
+
+	test("answers map onto the offered labels", () => {
+		const question = {
+			id: "q",
+			items: [{ header: "Pick", question: "Which?", options: ["Alpha", "Beta", "Gamma"], multiSelect: true, freeform: true }],
+		};
+		assert.deepStrictEqual(parseAnswers(question, "beta"), [{ header: "Pick", selected: ["Beta"] }]);
+		assert.deepStrictEqual(parseAnswers(question, "Pick: alpha; gamma"), [{ header: "Pick", selected: ["Alpha", "Gamma"] }]);
+		assert.deepStrictEqual(parseAnswers(question, "something else\non two lines"), [{ header: "Pick", selected: [], freeform: "something else\non two lines" }]);
+	});
+
 	test("cancelling stops the remote turn and rejects with CancellationError", async () => {
 		const { a, b } = await windows();
 		const controller = new FakeController();
@@ -401,7 +509,7 @@ suite("remote tasks sender", () => {
 		const tasks = runner(view);
 
 		const listed = await tasks.describeProjects();
-		assert.match(listed, /- "ai-agent-bridge" on laptop — online, tasks: allow; models: m1 \(Model One\)/);
+		assert.match(listed, /- "ai-agent-bridge" on laptop — online, SubHarness test, tasks: allow; models:\n {2}- m1 \(Model One\)/);
 		assert.match(listed, /call subagent with project "<name>".*model "<id>"/);
 
 		await receiver.setAccept("ask");
@@ -410,5 +518,265 @@ suite("remote tasks sender", () => {
 
 		const off = runner(view, { account: () => undefined });
 		assert.match(await off.describeProjects(), /Remote is off or not connected/);
+	});
+
+	test("check pings the window without running a model", async () => {
+		const { a, b } = await windows();
+		const controller = new FakeController();
+		const receiver = serve(b, controller, { status: async () => ({ app: "vscode/2.2.2", acceptTasks: "allow", models: 3, running: 1 }) });
+		await receiver.presence.flush();
+		const view = account(a);
+		await until(() => projectOf(view)?.online === true, "project listed online");
+		const listed = await runner(view).describeProjects(undefined, { check: true });
+		assert.match(listed, /Connection check \(no model ran\):\n- "ai-agent-bridge": answered in \d+ ms \(channel \d+ ms\); SubHarness 2\.2\.2, tasks: allow, 3 task models, 1 chat running/);
+		assert.strictEqual(controller.delegated.length, 0);
+		assert.ok(!(await runner(view).describeProjects()).includes("Connection check"), "no check unless asked");
+	});
+
+	test("a window that does not know ping is reported as older", async () => {
+		const { a, b } = await windows();
+		const controller = new FakeController();
+		const receiver = serve(b, controller);
+		await receiver.presence.flush();
+		// An older window: its host drops the unknown request.
+		receiver.host.dispose();
+		const silent = b.endpoint.onChannel(() => undefined);
+		cleanups.push(() => silent.dispose());
+		const view = account(a);
+		await until(() => projectOf(view)?.online === true, "project listed online");
+		const listed = await runner(view, { pingTimeoutMs: 300 }).describeProjects("ai-agent-bridge", { check: true, diagnose: true });
+		assert.match(listed, /- "ai-agent-bridge": channel opened in \d+ ms, no answer to the check \(SubHarness there is older than 2\.2\.2\)/);
+		assert.match(listed, /Remote events of "ai-agent-bridge": no answer \(SubHarness there is older than 2\.2\.2\)\./);
+	});
+
+	test("diagnose reads the other window's Remote events without their content", async () => {
+		const { a, b } = await windows();
+		const controller = new FakeController();
+		const events = new RemoteEventTail(() => Date.UTC(2026, 11, 4, 10, 58, 45));
+		events.record("remote.chat_host.viewer_left", { reason: "peer" });
+		events.record("remote.chat.refused", { type: "saveDraft", message: "private draft" });
+		events.record("remote.chat.refused", { type: "saveDraft", message: "private draft" });
+		events.record("chat.turn.started", { model: "x" });
+		const receiver = serve(b, controller, { diagnostics: limit => events.tail(limit) });
+		await receiver.presence.flush();
+		const view = account(a);
+		await until(() => projectOf(view)?.online === true, "project listed online");
+		const listed = await runner(view).describeProjects("ai-agent-bridge", { diagnose: true });
+		assert.match(listed, /Remote events of "ai-agent-bridge", last 2, oldest first \(UTC on that window's clock; names and codes only\):\n2026-12-04 10:58:45 remote\.chat_host\.viewer_left reason=peer\n10:58:45-10:58:45 remote\.chat\.refused type=saveDraft \(x2\)/);
+		assert.ok(!listed.includes("private draft") && !listed.includes("chat.turn"), listed);
+		assert.match(await runner(view).describeProjects(undefined, { diagnose: true }), /diagnose reads one window's events: name it with project\./);
+	});
+
+	test("files go with a task and come back with its report", async () => {
+		const { a, b } = await windows();
+		const controller = new FakeController();
+		const inbox: Array<{ taskId: string; names: string[] }> = [];
+		const receiver = serve(b, controller, {
+			saveTaskFiles: async (taskId, files) => {
+				inbox.push({ taskId, names: files.map(file => file.name) });
+				return files.map(file => `.subharness/remote/${taskId}/in/${file.name}`);
+			},
+			outbox: async taskId => taskId === inbox[0]?.taskId ? [{ name: "result.txt", data: Buffer.from("done").toString("base64") }] : [],
+		});
+		await receiver.presence.flush();
+		const view = account(a);
+		await until(() => projectOf(view)?.online === true, "project listed online");
+		const received: Array<{ taskId: string; text: string }> = [];
+		const tasks = runner(view, {
+			readFiles: async paths => paths.map(file => ({ name: file.split("/").at(-1)!, data: Buffer.from(`content of ${file}`).toString("base64") })),
+			saveReceived: async (taskId, files) => {
+				received.push(...files.map(file => ({ taskId, text: Buffer.from(file.data, "base64").toString() })));
+				return files.map(file => `.subharness/remote/${taskId}/received/${file.name}`);
+			},
+		});
+		const report = await tasks.run(source("With files", "Use the spec", { project: "ai-agent-bridge", files: ["docs/spec.md"] }), hooks("f1"), token());
+
+		assert.deepStrictEqual(inbox.map(entry => entry.names), [["spec.md"]]);
+		const taskId = inbox[0].taskId;
+		assert.strictEqual(controller.delegated[0].taskId, taskId);
+		assert.deepStrictEqual(controller.delegated[0].files, [`.subharness/remote/${taskId}/in/spec.md`]);
+		assert.deepStrictEqual(received, [{ taskId, text: "done" }]);
+		assert.ok(report.includes(`Files sent back, saved here: .subharness/remote/${taskId}/received/result.txt`), report);
+	});
+
+	test("a task names its sender, and the task's chat hands a task back only there, once", async () => {
+		const { a, b } = await windows();
+		const controller = new FakeController();
+		const receiver = serve(b, controller);
+		await receiver.presence.flush();
+		const view = account(a);
+		await until(() => projectOf(view)?.online === true, "project listed online");
+		const tasks = runner(view, { self: () => ({ project: "this-project", machine: "this-laptop", projectKey: "project-a" }) });
+
+		await tasks.run(source("First", "Do it", { project: "ai-agent-bridge" }), hooks("d1"), token());
+		assert.deepStrictEqual(controller.delegated[0].from, { project: "this-project", machine: "this-laptop", ref: `${a.keys.identity.deviceId}/project-a` });
+		assert.strictEqual(controller.delegated[0].depth, 1);
+
+		const sender = { project: "ai-agent-bridge", machine: "laptop", ref: projectOf(view)!.ref };
+		await tasks.run(source("Back", "Do this part there", { project: "ai-agent-bridge" }), { ...hooks("d2"), replyTo: { ...sender, depth: 2 } }, token());
+		assert.strictEqual(controller.delegated[1].depth, 2);
+
+		await assert.rejects(tasks.run(source("x", "y", { project: "elsewhere" }), { ...hooks("d3"), replyTo: { ...sender, depth: 2 } }, token()),
+			/can hand a task back to that project only \(project "ai-agent-bridge"\), not to "elsewhere"/);
+		await assert.rejects(tasks.run(source("x", "y", { project: "ai-agent-bridge" }), { ...hooks("d4"), replyTo: { ...sender, ref: "gone/key", depth: 2 } }, token()),
+			/which sent this task, is not listed now/);
+		await assert.rejects(tasks.run(source("x", "y", { project: "ai-agent-bridge" }), { ...hooks("d5"), replyTo: { ...sender, depth: 3 } }, token()),
+			/declined the task: This task was handed back already; a task goes back to its sender once, not further\./);
+		assert.strictEqual(controller.delegated.length, 2);
+	});
+
+	test("files are refused for a window that would drop them", async () => {
+		const { a, b } = await windows();
+		const controller = new FakeController();
+		const receiver = serve(b, controller);
+		await receiver.presence.flush();
+		const view = account(a);
+		await until(() => projectOf(view)?.online === true, "project listed online");
+		const project = projectOf(view)!;
+		const old: RemoteAccountView = Object.create(view, {
+			machines: { get: () => [{ ...view.machines[0], projects: [{ ...project, app: "vscode/2.2.1" }] }] },
+		});
+		const tasks = runner(view, { account: () => old, readFiles: async () => [] });
+		await assert.rejects(tasks.run(source("x", "y", { project: "ai-agent-bridge", files: ["a.txt"] }), hooks("f2"), token()), /runs vscode\/2\.2\.1, which drops files.*update SubHarness there/);
+		assert.strictEqual(controller.delegated.length, 0);
+	});
+
+	/** A workspace state stand-in: what a reload would read back. */
+	function memoryStore(initial?: unknown): RemoteTaskStore & { saved: StoredRemoteSubagent[] } {
+		const store = {
+			saved: (initial ?? []) as StoredRemoteSubagent[],
+			load: () => structuredClone(store.saved),
+			save: (entries: readonly StoredRemoteSubagent[]) => { store.saved = structuredClone([...entries]); },
+		};
+		return store;
+	}
+
+	test("a running task survives a reload of the sender, and the next call collects its report", async () => {
+		const { a, b } = await windows();
+		const controller = new FakeController();
+		controller.hang = true;
+		const receiver = serve(b, controller);
+		await receiver.presence.flush();
+		const view = account(a);
+		await until(() => projectOf(view)?.online === true, "project listed online");
+		const before = memoryStore();
+		const first = runner(view, { store: before });
+		const stop = new vscode.CancellationTokenSource();
+		cleanups.push(() => stop.dispose());
+		const running = first.run(source("Long", "Run for a while", { project: "ai-agent-bridge" }), { ...hooks("r1"), sessionId: "chat-here" }, stop.token);
+		await until(() => controller.running && before.saved.length === 1, "task kept while it runs");
+		const id = `remote:project-b:${CHAT}`;
+		assert.deepStrictEqual(before.saved.map(entry => [entry.id, entry.pending, entry.keepOpen, entry.sessionId]), [[id, true, false, "chat-here"]]);
+
+		// The reload: a new runner reads what the old one saved.
+		const after = memoryStore(before.saved);
+		const second = runner(view, { store: after });
+		assert.deepStrictEqual(second.openFor("chat-here").map(entry => [entry.id, entry.pending]), [[id, true]]);
+		assert.deepStrictEqual(second.openFor("other-chat"), []);
+		const sends = controller.handled.filter(item => (item.message as { type?: string }).type === "send").length;
+		const report = await second.run(source("", "report please", { subagentId: id }), hooks("r2"), token());
+		assert.match(report, /Done: fixed X/);
+		assert.strictEqual(controller.handled.filter(item => (item.message as { type?: string }).type === "send").length, sends, "collecting sends no new task");
+		assert.deepStrictEqual(after.saved, [], "a collected task that was not kept open is forgotten");
+
+		stop.cancel();
+		await assert.rejects(running, (error: unknown) => error instanceof vscode.CancellationError);
+	});
+
+	test("keepOpen is saved, and a window gone mid-task leaves the subagent to collect later", async () => {
+		const { a, b } = await windows();
+		const controller = new FakeController();
+		const receiver = serve(b, controller);
+		await receiver.presence.flush();
+		const view = account(a);
+		await until(() => projectOf(view)?.online === true, "project listed online");
+		const store = memoryStore();
+		const tasks = runner(view, { store, offlineGraceMs: 100 });
+		const id = `remote:project-b:${CHAT}`;
+
+		await tasks.run(source("Plain", "Do it", { project: "ai-agent-bridge" }), hooks("p1"), token());
+		assert.strictEqual(store.saved.length, 0, "a finished task without keepOpen is not kept");
+		await tasks.run(source("Kept", "Do it", { project: "ai-agent-bridge", keepOpen: true }), hooks("p2"), token());
+		assert.deepStrictEqual(store.saved.map(entry => [entry.id, entry.pending, entry.keepOpen]), [[id, false, true]]);
+
+		controller.hang = true;
+		const follow = tasks.run(source("", "Now fix Y", { subagentId: id }), hooks("p3"), token());
+		await until(() => controller.running && store.saved[0]?.pending === true, "follow-up running");
+		b.connection.stop();
+		await assert.rejects(follow, new RegExp(`went offline before the task finished.*call subagent with subagentId "${id}"`));
+		assert.deepStrictEqual(store.saved.map(entry => [entry.id, entry.pending, entry.keepOpen]), [[id, true, true]]);
+	});
+});
+
+suite("remote tasks list", () => {
+	const NOW = Date.UTC(2026, 11, 4, 12, 0);
+	const PAID = "Paid API model, billed per use";
+
+	function listed(extra: Partial<RemoteProject>): RemoteProject {
+		return {
+			ref: `dev/${extra.projectKey ?? "key"}`, deviceId: "dev", projectKey: "key", project: "app", machine: "box", app: "vscode/2.2.2",
+			protocol: 1, online: true, compatible: true, chats: [], acceptTasks: "allow", taskModels: [{ id: "m1", label: "Model One" }],
+			updatedAt: NOW, ...extra,
+		};
+	}
+
+	test("online windows first, models grouped by note, long groups cut", () => {
+		const paid = Array.from({ length: 10 }, (_, index) => ({ id: `p${index}`, label: `p${index}`, useWhen: PAID }));
+		const text = formatProjects([
+			listed({ projectKey: "old", project: "old-one", online: false, updatedAt: NOW - 3 * 3_600_000 }),
+			listed({ projectKey: "c2c", project: "c2c", taskModels: [{ id: "ds", label: "DeepSeek", useWhen: "Cheap" }, ...paid] }),
+			listed({ projectKey: "empty", project: "No folder", online: false, acceptTasks: "off", taskModels: [] }),
+		], NOW);
+		const lines = text.split("\n");
+		assert.strictEqual(lines[0], "- \"c2c\" on box — online, SubHarness 2.2.2, tasks: allow; models:");
+		assert.strictEqual(lines[1], "  - ds (DeepSeek) — Cheap");
+		assert.strictEqual(lines[2], `  - p0, p1, p2, p3, p4, p5 and 4 more (remote_projects with project "c2c" lists them) — ${PAID}`);
+		assert.strictEqual(lines[3], "Closed, no tasks until reopened: \"old-one\" on box (seen 3 h ago).");
+		assert.strictEqual(lines[4], "1 closed window that takes no tasks is not shown.");
+		assert.strictEqual(text.split(PAID).length, 2, "a note is written once");
+
+		const full = formatProjects([listed({ project: "c2c", taskModels: paid })], NOW, "c2c");
+		assert.match(full, /p0, p1, p2, p3, p4, p5, p6, p7, p8, p9 — /);
+		assert.match(formatProjects([listed({})], NOW, "nope"), /Unknown project "nope"\. Projects in other windows: app\./);
+	});
+
+	test("same-name windows get names that tell them apart", () => {
+		const text = formatProjects([
+			listed({ projectKey: "aaaaaaaa1", machine: "box" }),
+			listed({ projectKey: "bbbbbbbb2", machine: "box" }),
+			listed({ projectKey: "cccccccc3", machine: "other" }),
+		], NOW);
+		assert.match(text, /"app@box#aaaaaa"/);
+		assert.match(text, /"app@box#bbbbbb"/);
+		assert.match(text, /"app@other" on other/);
+		assert.match(formatProjects([listed({ projectKey: "aaaaaaaa1" }), listed({ projectKey: "bbbbbbbb2" })], NOW, "app@box#bbbbbb"), /^- "app@box#bbbbbb"/);
+	});
+
+	test("a window that takes no tasks shows no models", () => {
+		assert.match(formatProjects([listed({ acceptTasks: "off" })], NOW), /^- "app" on box — online, SubHarness 2\.2\.2; takes no tasks$/m);
+	});
+
+	test("a project's description is quoted under its name", () => {
+		const lines = formatProjects([listed({ about: "The \"server\" and web UI of nodividin.ee" })], NOW).split("\n");
+		assert.deepStrictEqual(lines.slice(0, 4), [
+			"- \"app\" on box — online, SubHarness 2.2.2, tasks: allow",
+			"  about: \"The 'server' and web UI of nodividin.ee\"",
+			"  models:",
+			"  - m1 (Model One)",
+		]);
+		assert.match(formatProjects([listed({ acceptTasks: "off", about: "Docs" })], NOW), /takes no tasks\n {2}about: "Docs"/);
+	});
+
+	test("a turn that ended on a tool call still reports its last text or error", () => {
+		assert.match(fallbackReport([
+			{ kind: "text", text: "Found the cause in a.ts." },
+			{ kind: "toolCall", callId: "c1", name: "edit", input: {} },
+		]), /without a final report\. Its last text:\nFound the cause in a\.ts\./);
+		assert.match(fallbackReport([
+			{ kind: "toolCall", callId: "c1", name: "edit", input: {} },
+			{ kind: "notice", level: "error", text: "Model limit reached" },
+		]), /It ended with an error: Model limit reached/);
+		assert.match(fallbackReport([{ kind: "toolCall", callId: "c1", name: "edit", input: {} }]), /after 1 tool call without any text/);
+		assert.strictEqual(fallbackReport([]), "The task finished without a report.");
 	});
 });

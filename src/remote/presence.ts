@@ -7,9 +7,53 @@
 import { RemoteRequestError, type RemoteConnection } from "./connection";
 import { seal, sealedSize, type DeviceKeys } from "./crypto";
 import type { DeviceDirectory } from "./devices";
-import { REMOTE_LIMITS, REMOTE_PROTOCOL_VERSION, type BlobKind, type PresenceDescriptor, type RemoteChatSummary, type SealedBlob } from "./protocol";
+import { isObject, REMOTE_LIMITS, REMOTE_PROTOCOL_VERSION, type BlobKind, type PresenceDescriptor, type RemoteChatSummary, type SealedBlob } from "./protocol";
 
 const BLOB_PART_CHARS = 900_000;
+/** JSON a shortened offline copy may hold: base64 makes the ciphertext a third larger, and the header takes some. */
+const SHORT_COPY_SHARE = 0.7;
+
+/**
+ * A chat's init snapshot with only its newest messages, from the start of a turn, so its JSON stays within
+ * `bytes`; a notice in front says how many were left out. Undefined when it is no init or not even the last turn
+ * fits.
+ */
+export function shortenSnapshot(snapshot: unknown, bytes: number): { snapshot: unknown; kept: number; total: number } | undefined {
+	if (!isObject(snapshot) || !Array.isArray(snapshot.messages)) {
+		return undefined;
+	}
+	const messages = snapshot.messages as unknown[];
+	const encoder = new TextEncoder();
+	const size = (value: unknown): number => encoder.encode(JSON.stringify(value)).length;
+	// Room for the notice and the commas between messages.
+	let budget = bytes - size({ ...snapshot, messages: [] }) - 600;
+	let start = messages.length;
+	for (let index = messages.length - 1; index >= 0; index--) {
+		const cost = size(messages[index]) + 1;
+		if (cost > budget) {
+			break;
+		}
+		budget -= cost;
+		start = index;
+	}
+	while (start < messages.length && !(isObject(messages[start]) && (messages[start] as Record<string, unknown>).role === "user")) {
+		start++;
+	}
+	if (start >= messages.length) {
+		return undefined;
+	}
+	const kept = messages.slice(start);
+	const first = kept[0] as Record<string, unknown>;
+	const notice = {
+		id: "offline-copy-shortened", role: "assistant",
+		turn: typeof first.turn === "number" ? first.turn : 0, createdAt: typeof first.createdAt === "number" ? first.createdAt : 0,
+		parts: [{
+			kind: "notice", level: "info",
+			text: `This offline copy holds the newest ${kept.length} of ${messages.length} messages: the whole chat is too large to store. Open the chat while its window is online to see all of it.`,
+		}],
+	};
+	return { snapshot: { ...snapshot, messages: [notice, ...kept] }, kept: kept.length, total: messages.length };
+}
 
 export interface PresenceSource {
 	projectKey: string;
@@ -19,6 +63,8 @@ export interface PresenceSource {
 	chats(): Promise<RemoteChatSummary[]>;
 	acceptTasks(): PresenceDescriptor["acceptTasks"];
 	taskModels(): PresenceDescriptor["taskModels"];
+	/** What the project is, for the other windows' agents; undefined when it says nothing. */
+	about?(): string | undefined;
 	/** The init message of a shared chat, as JSON-ready data; undefined when it is no longer shared. */
 	snapshot(chatId: string): Promise<unknown>;
 }
@@ -37,6 +83,8 @@ export interface PresencePublisherOptions {
 	retryMs?: number;
 	/** Offline copies stopped being saved (the text says why), or work again after a reset (undefined). */
 	onStorage?(problem: string | undefined): void;
+	/** Largest sealed blob (default the relay's 16 MiB); tests use less. */
+	blobBytes?: number;
 }
 
 /** How a failed blob request is handled. */
@@ -241,9 +289,10 @@ export class PresencePublisher {
 
 	private async descriptor(): Promise<PresenceDescriptor> {
 		const source = this.options.source;
+		const about = source.about?.();
 		return {
 			projectKey: source.projectKey, project: source.project(), machine: source.machine(), app: source.app, protocol: REMOTE_PROTOCOL_VERSION,
-			chats: await source.chats(), acceptTasks: source.acceptTasks(), taskModels: source.taskModels(),
+			chats: await source.chats(), acceptTasks: source.acceptTasks(), taskModels: source.taskModels(), ...(about ? { about } : {}),
 		};
 	}
 
@@ -361,11 +410,19 @@ export class PresencePublisher {
 			if (snapshot === undefined) {
 				continue;
 			}
+			const limit = this.options.blobBytes ?? REMOTE_LIMITS.blobBytes;
 			const text = JSON.stringify(snapshot);
-			// Sealing never shrinks the text: a chat already over the limit is not encrypted only to be dropped.
-			const sealed = text.length > REMOTE_LIMITS.blobBytes ? undefined : await seal(this.options.keys, { kind: "chat", key }, text, this.options.directory.trustedIdentities());
-			if (!sealed || sealedSize(sealed) > REMOTE_LIMITS.blobBytes) {
-				this.log("remote.snapshots.too_large", { size: sealed ? sealedSize(sealed) : text.length });
+			let sealed = await this.sealWithin(key, text, limit);
+			if (!sealed) {
+				// Too large whole: the newest turns that fit, so the chat still opens offline.
+				const short = shortenSnapshot(snapshot, Math.floor(limit * SHORT_COPY_SHARE));
+				sealed = short ? await this.sealWithin(key, JSON.stringify(short.snapshot), limit) : undefined;
+				if (short && sealed) {
+					this.log("remote.snapshots.shortened", { kept: short.kept, total: short.total, size: sealedSize(sealed) });
+				}
+			}
+			if (!sealed) {
+				this.log("remote.snapshots.too_large", { size: text.length });
 				this.stored.set(chat.id, made);
 				this.setProblem(`"${chat.title}" is over 16 MiB.`);
 				continue;
@@ -388,6 +445,15 @@ export class PresencePublisher {
 				throw error;
 			}
 		}
+	}
+
+	/** The sealed text when it fits the limit; sealing never shrinks text, so text over the limit is not sealed at all. */
+	private async sealWithin(key: string, text: string, limit: number): Promise<SealedBlob | undefined> {
+		if (text.length > limit) {
+			return undefined;
+		}
+		const sealed = await seal(this.options.keys, { kind: "chat", key }, text, this.options.directory.trustedIdentities());
+		return sealedSize(sealed) <= limit ? sealed : undefined;
 	}
 
 	/**

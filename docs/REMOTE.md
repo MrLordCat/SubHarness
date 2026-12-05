@@ -70,7 +70,8 @@ on the computer.
 
 When the window is closed, the phone shows the last saved copy of each shared
 chat, read-only. A window saves the copies after changes and again after every
-connect. A chat over 16 MiB is not saved, and an account keeps at most
+connect. A chat over 16 MiB is saved shortened: its newest turns that fit,
+with a note saying how many messages the copy holds. An account keeps at most
 512 MiB in at most 4096 copies; when that is reached, the status bar tooltip
 and a message say that offline copies are not saved. Copies of a device that
 has not connected for 90 days are deleted.
@@ -93,11 +94,30 @@ With Remote on in several VS Code windows of the same account, the agent of
 one project can hand a task to another project:
 
 - `remote_projects` lists the other projects' windows: online or not, whether
-  they take tasks, and the models they run tasks with (their subagent models).
+  they take tasks, the models they run tasks with (their subagent models) and
+  what each project is. That line comes from `llamacpp.remote.projectDescription`,
+  else the project's `package.json` description or the start of its README.
+  Long model lists are shortened; with `project` it lists one project with all
+  its models, and `check: true` checks the connection to the windows (answer
+  time, version, task mode) without running a model. `diagnose: true` with
+  `project` shows that window's recent Remote events (names, times and codes
+  only, no content), to see why it drops or declines. Two windows of the same
+  name get `name@machine`, or `name@machine#key` when both are on one machine.
 - `subagent` with `project` set to a listed name and `model` to one of its
   models sends the task. It works like any subagent: the card here shows the
   steps, `background` and `wait_subagents` work as usual, and the report comes
-  back at the end.
+  back at the end. Until the other window starts the task, the card says what it
+  waits for: the hand-over, the user's **Accept**, or a window that cannot be
+  reached.
+- A task keeps running in the other window when this one reloads or loses it.
+  The remote subagent is saved with the workspace: after a reload the agent
+  sees it among its open subagents, and `subagent` with its `subagentId`
+  collects the report (the prompt is not sent). A subagent kept open with
+  `keepOpen` survives a reload too.
+- `files` sends workspace files with the task (at most 20, 10 MiB in all).
+  The other project saves them in `.subharness/remote/<task>/in/`; files its
+  agent puts in `out/` come back with the report into `received/` here.
+  `.subharness/` carries its own `.gitignore`, so the files stay out of git.
 
 The other window decides with `llamacpp.remote.acceptTasks`:
 
@@ -107,11 +127,17 @@ The other window decides with `llamacpp.remote.acceptTasks`:
 | `ask` | A notification offers **Accept**, **Show Task** and **Decline**; no answer within 10 minutes declines |
 | `off` | Tasks are declined |
 
+A window without a folder takes no tasks, whatever the setting says.
+
 An accepted task runs there as a new shared chat **⇄ …** with that window's
 model and tools. You can follow it and answer its approvals and questions
-there or on a linked phone or browser. A chat that
-runs a task cannot hand tasks on. Tasks come only from VS Code windows, not
-from phones or browsers.
+there or on a linked phone or browser. A question goes to the agent that sent
+the task first: its `subagent` call returns with the question, and a call with
+the same `subagentId` answers it. Approvals only you can give. A chat that
+runs a task can hand one back to the window that sent it, for work that
+belongs there, but to no other project; the chat that runs such a returned
+task hands nothing on. Tasks come only from VS Code windows, not from phones
+or browsers.
 
 ## Devices and accounts
 
@@ -140,6 +166,7 @@ anew.
 | `llamacpp.remote.enabled` | `false` | Connect this VS Code profile to the relay (user setting only) |
 | `llamacpp.remote.serverUrl` | `https://remote.nodividin.ee` | Relay base URL; change it only for a development relay |
 | `llamacpp.remote.acceptTasks` | `allow` | Tasks from other projects: `ask`, `allow` or `off` |
+| `llamacpp.remote.projectDescription` | empty | What this project is, for the agents of your other windows; empty: `package.json` description or README |
 | `llamacpp.remote.push` | `true` | Notifications to linked phones and browsers |
 
 ## Commands

@@ -90,9 +90,9 @@ Requires **VS Code 1.131+** on Windows x64 or Linux x64.
 
    ```sh
    # Windows x64
-   code --install-extension llama-vscode-chat-v2.2.0-win32-x64.vsix
+   code --install-extension llama-vscode-chat-v2.2.2-win32-x64.vsix
    # Linux x64
-   code --install-extension llama-vscode-chat-v2.2.0-linux-x64.vsix
+   code --install-extension llama-vscode-chat-v2.2.2-linux-x64.vsix
    ```
 
 3. Run **Developer: Reload Window**.
@@ -232,16 +232,16 @@ See [development and release workflow](docs/DEVELOPMENT_WORKFLOW.md) and
 [provider contracts](docs/ARCHITECTURE.md#provider-contracts) for the current
 maintenance contracts.
 
-**Latest release: 2.2.0. Current build: 2.2.1.**
+**Latest release: 2.2.2. Current build: 2.2.2.**
 
 ```sh
 npm ci
 npm run compile
 npm run check:metadata
 npm run lint
-npm test              # 1807 extension-host tests passed on VS Code 1.143.1 in the 2.2.1 build
+npm test              # 1838 extension-host tests passed on VS Code 1.143.1 in the 2.2.2 build
 npm run package       # builds the local VSIX
-code --install-extension ./llama-vscode-chat-2.2.1.vsix --force
+code --install-extension ./llama-vscode-chat-2.2.2.vsix --force
 ```
 
 The extension ID is `mrlordcat.llama-vscode-chat`; settings and commands retain

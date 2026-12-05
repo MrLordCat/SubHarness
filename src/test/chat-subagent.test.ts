@@ -470,4 +470,21 @@ suite("chat subagent", () => {
 		assert.strictEqual(finishes[0].status, "failed");
 		assert.ok(finishes[0].steps.some(step => step.kind === "notice" && step.level === "warning" && step.text === "Codex limit reached."));
 	});
+
+	test("a DeepSeek subagent asks for the deepest reasoning level, a Claude one for none", async () => {
+		const deepseek: vscode.LanguageModelChatInformation = {
+			...MODEL, id: "deepseek::flash", name: "Flash (DeepSeek)", family: "deepseek",
+			configurationSchema: { properties: { reasoningEffort: { type: "string", enum: ["high", "max"], default: "high" } } },
+		} as vscode.LanguageModelChatInformation;
+		const backend = new FakeBackend([progress => progress.report(new vscode.LanguageModelTextPart("REPORT"))]);
+		await runChatSubagent({
+			backend, model: deepseek, request: { description: "Check", prompt: "Inspect a.txt" }, callId: "call-deep", conversationId: "chat-1",
+			tools: { tools: [], invoke: async () => ({ text: "ok", isError: false }) }, token: NONE, onUpdate: () => undefined, onFinish: () => undefined,
+		});
+		assert.strictEqual(backend.requests[0].options.modelOptions?.reasoningEffort, "max");
+
+		const claude = new FakeBackend([progress => progress.report(new vscode.LanguageModelTextPart("REPORT"))]);
+		await subagentRun(claude, { onFinish: () => undefined });
+		assert.strictEqual(claude.requests[0].options.modelOptions?.reasoningEffort, undefined);
+	});
 });

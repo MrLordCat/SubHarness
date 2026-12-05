@@ -40,6 +40,8 @@ export interface RemoteProject {
 	chats: RemoteChatSummary[];
 	acceptTasks: PresenceDescriptor["acceptTasks"];
 	taskModels: RemoteTaskModel[];
+	/** What the project says it is: its setting, package.json or README. */
+	about?: string;
 	/** When the window connected (online) or last wrote its directory (offline), epoch ms. */
 	updatedAt: number;
 }
@@ -70,9 +72,10 @@ export function parsePresenceDescriptor(text: string): PresenceDescriptor | unde
 	const chats = (value.chats as unknown[]).filter((chat): chat is RemoteChatSummary => isObject(chat) && isText(chat.id, 64) && isText(chat.title, 500)
 		&& typeof chat.state === "string" && states.has(chat.state) && typeof chat.updatedAt === "number").slice(0, 500);
 	const taskModels = (value.taskModels as unknown[]).filter((model): model is RemoteTaskModel => isObject(model) && isText(model.id) && isText(model.label)).slice(0, 100);
+	const about = isText(value.about, 300) && value.about.trim() ? value.about.trim() : undefined;
 	return {
 		projectKey: value.projectKey, project: value.project, machine: value.machine, app: value.app, protocol: value.protocol,
-		chats, acceptTasks: value.acceptTasks, taskModels,
+		chats, acceptTasks: value.acceptTasks, taskModels, ...(about ? { about } : {}),
 	};
 }
 
@@ -350,6 +353,7 @@ export class RemoteAccountView {
 			protocol: descriptor.protocol, online, ...(endpointId ? { endpointId } : {}),
 			compatible: descriptor.protocol >= REMOTE_MIN_PROTOCOL_VERSION && descriptor.protocol <= REMOTE_PROTOCOL_VERSION,
 			chats: [...descriptor.chats].sort((a, b) => b.updatedAt - a.updatedAt), acceptTasks: descriptor.acceptTasks, taskModels: descriptor.taskModels,
+			...(descriptor.about ? { about: descriptor.about } : {}),
 			updatedAt,
 		};
 	}

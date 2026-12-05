@@ -170,6 +170,8 @@ export interface PresenceDescriptor {
 	chats: RemoteChatSummary[];
 	acceptTasks: "off" | "ask" | "allow";
 	taskModels: RemoteTaskModel[];
+	/** What the project is, at most 200 characters (since 2.2.2; older readers drop it). */
+	about?: string;
 }
 
 export interface PresenceEntry {

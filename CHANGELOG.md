@@ -1,5 +1,65 @@
 # Changelog
 
+## 2.2.2 (stable release) - 2026-12-05
+
+- Changed: `remote_projects` is short. Online windows come first, closed ones
+  share one line, and models with the same note are listed once with it; a
+  long group (paid API models, for one) shows six and a count. Pass `project`
+  for one project with all its models. Each window also shows its SubHarness
+  version.
+- Fixed: a VS Code window without a folder offered its models for tasks and
+  filled the list. It still shares its chats but takes no tasks.
+- Fixed: two windows of the same project on one machine had the same name, so
+  neither could get a task. They are now told apart as `name@machine#key`.
+- Fixed: a task whose turn ended on a tool call reported only "The task
+  finished without a report". The report now carries the turn's last text or
+  error.
+- Changed: until the other window starts a task, its card says what it waits
+  for: the hand-over, the user's **Accept** there, or a window that cannot be
+  reached.
+- Fixed: a task in another project was lost when this window reloaded, and so
+  were remote subagents kept open (`keepOpen`). They are now saved with the
+  workspace: after a reload the agent sees them in its open subagents, and a
+  `subagent` call with the id collects the report of a task that ran on
+  meanwhile, without sending a new one. A task whose window went offline
+  mid-way stays the same way and says how to collect it.
+- Added: `remote_projects` with `check: true` checks the connection to the
+  other windows without running a model: whether each answers and how fast,
+  its version, task mode and running chats. A window before 2.2.2 shows as not
+  answering.
+- Added: `remote_projects` with `project` and `diagnose: true` shows that
+  window's recent Remote events (connection, viewers, tasks), so an agent can
+  find why the other window drops or declines without asking someone at that
+  machine. Only event names, times and codes leave the window: no messages,
+  titles, paths or chat content. Repeats are counted on one line.
+- Changed: a question the agent of another project asks during a task goes to
+  the agent that sent it first. The `subagent` call returns with the questions,
+  and a call with the same `subagentId` answers them ("Header: answer" per
+  line; an offered option by its label). The user there can still answer
+  first; the call then only collects the report. Approvals stay with the user.
+- Added: a chat that runs a task from another project can hand a task back to
+  the window that sent it, for work that belongs there (`subagent` with that
+  project). It cannot go to any other project, and the chat that runs the
+  returned task hands nothing on.
+- Added: `remote_projects` says what each project is, so an agent picks the
+  right one for a task. The line comes from the new
+  `llamacpp.remote.projectDescription` setting, else the project's
+  `package.json` description, else the first paragraph of its README (at most
+  200 characters).
+- Added: files with tasks. `subagent` with `project` takes `files` (workspace
+  paths, at most 20 and 10 MiB); the other project gets them in
+  `.subharness/remote/<task>/in/`, and the files its agent puts in `out/` come
+  back with the report into this project's `received/`. The folder hides itself
+  from git. A window before 2.2.2 would drop the files, so such a task is
+  refused with a hint to update.
+- Changed: subagents on Codex and DeepSeek reason at the deepest level their
+  model offers: Extra high for Codex Luna and Terra, Max for DeepSeek (also
+  through OpenCode). A task from another project runs at that level too. Before,
+  subagents got the provider's default (High). Other models keep their default.
+- Fixed: a shared chat over 16 MiB had no offline copy, so a phone could not
+  open it while its window was closed. It is now saved with its newest turns
+  that fit and a note saying how many messages the copy holds.
+
 ## 2.2.1 (stable release) - 2026-12-04
 
 - Fixed: a window whose relay connection dropped and came back kept the chat
