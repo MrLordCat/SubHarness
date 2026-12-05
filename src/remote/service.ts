@@ -13,16 +13,17 @@ import { onSubagentModelProfilesChanged } from "../subagent-guidance";
 import type { RemoteChatSummary, RemoteTaskModel } from "./protocol";
 import { RemoteAccountView } from "./client-session";
 import type { RemoteTaskDecision } from "./chat-host";
-import type { RemoteTaskRequest } from "./chat-protocol";
+import type { RemoteTaskChat, RemoteTaskRequest } from "./chat-protocol";
 import { PushSender } from "./push";
 import type { RemoteEventTail } from "./diagnostics";
 import { RemoteTaskRunner } from "./tasks";
 import { readOutbox, readTaskFiles, saveTaskFiles } from "./task-files";
+import { readWorkspaceFile } from "./workspace-files";
 import { nodividinIssuerOverride, REMOTE_CALLBACK_PATH, registerNodividinAuth, type NodividinAuthProvider } from "./auth";
 import { ChannelEndpoint } from "./channel";
 import { ChatChannelHost } from "./chat-host";
 import { isAccountReset, RemoteConnection, type RemoteConnectionState } from "./connection";
-import { formatLinkCode, newLinkCode, parseLinkSecret, type DeviceKeys } from "./crypto";
+import { formatFingerprint, formatLinkCode, newLinkCode, parseLinkSecret, type DeviceKeys } from "./crypto";
 import { blockedOnServer, DeviceDirectory, forgetDeviceKeys, loadDeviceKeys, type DeviceDirectorySnapshot, type KeyStore, type RemoteDevice } from "./devices";
 import { LinkError, runLink } from "./linking";
 import { PresencePublisher } from "./presence";
@@ -52,6 +53,11 @@ export interface RemoteChatSource {
 	readonly onDidChangeRemoteChats: vscode.Event<void>;
 	/** Turn ends, approvals, questions and limits in Remote chats: they become pushes. */
 	readonly onRemoteNotice: vscode.Event<RemoteChatNotice>;
+	/** The newest chats, shared or not, for another window's task into one of them. */
+	taskChats(limit: number): Promise<RemoteTaskChat[]>;
+	taskChat(chatId: string): Promise<RemoteTaskChat | undefined>;
+	/** Shows a chat in this window's chat view. */
+	openSession(sessionId: string): Promise<void>;
 }
 
 export interface RemoteServiceDeps {
@@ -124,6 +130,12 @@ function taskMode(): ReturnType<typeof remoteAcceptTasks> {
 	return (vscode.workspace.workspaceFolders?.length ?? 0) > 0 ? remoteAcceptTasks() : "off";
 }
 
+function declinedBy(project: string, answer: "decline" | "timeout"): RemoteTaskDecision {
+	return answer === "timeout"
+		? { accept: false, reason: `The user in project "${project}" did not answer within 10 minutes.`, code: "timeout" }
+		: { accept: false, reason: `The user in project "${project}" declined the task.`, code: "declined" };
+}
+
 /** Task files live under the first folder, where the agents' relative paths point. */
 function workspaceRoot(): string | undefined {
 	const folder = vscode.workspace.workspaceFolders?.[0];
@@ -145,6 +157,8 @@ export class RemoteService implements vscode.Disposable {
 	private disposed = false;
 	/** A revocation offer for blocked devices is on screen. */
 	private offeringRevoke = false;
+	/** The user was told once in this session that this device waits to be linked. */
+	private pendingNotified = false;
 	/** Runs subagent tasks in other projects' windows; the chat controller and remote_projects use it. */
 	readonly tasks: RemoteTaskRunner;
 
@@ -245,7 +259,7 @@ export class RemoteService implements vscode.Disposable {
 			offline: "Offline, retrying",
 			refused: live && isAccountReset(live.connection.state) ? "Reset on nodividin.ee, reconnect to start again" : "Refused by the relay",
 			update: "Update needed",
-			pending: "Link this device",
+			pending: "Not linked: click for Link This Device…",
 			online: live && live.host.count > 0 ? `Online · ${live.host.count} viewer${live.host.count === 1 ? "" : "s"}` : "Online",
 		};
 		return {
@@ -446,6 +460,13 @@ export class RemoteService implements vscode.Disposable {
 				return root ? readOutbox(root, taskId) : [];
 			},
 			diagnostics: limit => this.deps.events?.tail(limit) ?? [],
+			chats: async limit => taskMode() === "off" ? undefined : this.deps.chats.taskChats(limit),
+			openAnyChat: () => taskMode() !== "off",
+			readFile: (target, base) => readWorkspaceFile(target, base, {
+				folders: () => (vscode.workspace.workspaceFolders ?? []).filter(folder => folder.uri.scheme === "file").map(folder => folder.uri.fsPath),
+				find: async (relative, limit) => (await vscode.workspace.findFiles(`**/${relative}`, "**/{node_modules,.git}/**", limit))
+					.filter(uri => uri.scheme === "file").map(uri => uri.fsPath),
+			}),
 		});
 		await this.refreshAbout();
 		const projectKey = this.projectKey();
@@ -473,6 +494,7 @@ export class RemoteService implements vscode.Disposable {
 				},
 				acceptTasks: () => taskMode(),
 				taskModels: () => taskMode() === "off" ? [] : this.deps.taskModels(),
+				taskTargets: () => taskMode() === "off" ? undefined : ["new", "chat"],
 				about: () => this.projectAbout,
 				snapshot: chatId => chats.remoteSnapshot(chatId),
 			},
@@ -529,13 +551,16 @@ export class RemoteService implements vscode.Disposable {
 		const mode = remoteAcceptTasks();
 		const project = vscode.workspace.name ?? "this window";
 		if (taskMode() === "off" && mode !== "off") {
-			return { accept: false, reason: "That VS Code window has no folder open, so it takes no tasks." };
+			return { accept: false, reason: "That VS Code window has no folder open, so it takes no tasks.", code: "tasks_off" };
 		}
 		if (mode === "off") {
-			return { accept: false, reason: `Project "${project}" does not take tasks from other projects (its llamacpp.remote.acceptTasks setting is off).` };
+			return { accept: false, reason: `Project "${project}" does not take tasks from other projects (its llamacpp.remote.acceptTasks setting is off).`, code: "tasks_off" };
 		}
 		if (peer.kind !== "vscode") {
 			return { accept: false, reason: "Tasks come only from VS Code windows; a phone or browser opens a chat instead." };
+		}
+		if (task.chatId) {
+			return this.decideChatTask(task, task.chatId, mode, project);
 		}
 		const model = this.deps.taskModels().find(candidate => candidate.id === task.model);
 		if (!model) {
@@ -549,15 +574,38 @@ export class RemoteService implements vscode.Disposable {
 			return { accept: true, modelId: model.id };
 		}
 		void this.live?.push.send({ category: "task_request", title: `Task for ${project}`, text: `From ${task.from.project}: ${task.description}`, taskId: task.taskId });
-		const accepted = await this.askTask(task, model.label);
-		this.log("remote.task.asked", { accepted });
-		return accepted ? { accept: true, modelId: model.id } : { accept: false, reason: `The user in project "${project}" declined the task, or did not answer within 10 minutes.` };
+		const answer = await this.askTask(task, `Project "${task.from.project}" on ${task.from.machine} asks this window to run a task with ${model.label}: ${task.description}`);
+		this.log("remote.task.asked", { answer });
+		return answer === "accept" ? { accept: true, modelId: model.id } : declinedBy(project, answer);
+	}
+
+	/** A task into an existing chat: that chat's model, the same setting, and a notice that names the chat. */
+	private async decideChatTask(task: RemoteTaskRequest, chatId: string, mode: "ask" | "allow", project: string): Promise<RemoteTaskDecision> {
+		const chat = await this.deps.chats.taskChat(chatId);
+		if (!chat) {
+			return { accept: false, reason: `Project "${project}" has no such chat any more.`, code: "chat_not_found" };
+		}
+		if (chat.delegated) {
+			return { accept: false, reason: `Chat "${chat.title}" in project "${project}" runs a task from another project, so it takes no tasks.`, code: "chat_delegated" };
+		}
+		if (mode === "allow") {
+			this.log("remote.task.allowed", { chat: true });
+			void vscode.window.showInformationMessage(`Project "${task.from.project}" added a task to chat "${chat.title}": ${task.description}`, "Open").then(choice => {
+				if (choice === "Open") {
+					void Promise.resolve(vscode.commands.executeCommand("llamacpp.chat.focus")).catch(() => undefined).then(() => this.deps.chats.openSession(chat.id));
+				}
+			});
+			return { accept: true, modelId: "" };
+		}
+		void this.live?.push.send({ category: "task_request", title: `Task for ${project}`, text: `From ${task.from.project} into "${chat.title}": ${task.description}`, taskId: task.taskId });
+		const answer = await this.askTask(task, `Project "${task.from.project}" wants to add a task to chat "${chat.title}": ${task.description}`);
+		this.log("remote.task.asked", { answer, chat: true });
+		return answer === "accept" ? { accept: true, modelId: "" } : declinedBy(project, answer);
 	}
 
 	/** Accept, Decline or Show Task, until the user answers or 10 minutes pass. */
-	private async askTask(task: RemoteTaskRequest, modelLabel: string): Promise<boolean> {
+	private async askTask(task: RemoteTaskRequest, message: string): Promise<"accept" | "decline" | "timeout"> {
 		const deadline = Date.now() + TASK_DECISION_MS;
-		const message = `Project "${task.from.project}" on ${task.from.machine} asks this window to run a task with ${modelLabel}: ${task.description}`;
 		for (;;) {
 			let timer: ReturnType<typeof setTimeout> | undefined;
 			const choice = await Promise.race([
@@ -565,7 +613,7 @@ export class RemoteService implements vscode.Disposable {
 				new Promise<"timeout">(resolve => { timer = setTimeout(() => resolve("timeout"), Math.max(0, deadline - Date.now())); }),
 			]).finally(() => clearTimeout(timer));
 			if (choice !== "Show Task") {
-				return choice === "Accept";
+				return choice === "Accept" ? "accept" : choice === "timeout" ? "timeout" : "decline";
 			}
 			const document = await vscode.workspace.openTextDocument({ language: "markdown", content: `# ${task.description}\n\nFrom project "${task.from.project}" on ${task.from.machine}\n\n${task.prompt}\n` });
 			await vscode.window.showTextDocument(document, { preview: true });
@@ -729,6 +777,20 @@ export class RemoteService implements vscode.Disposable {
 			return;
 		}
 		const status = this.status();
+		if (status.state === "online") {
+			this.pendingNotified = false;
+		}
+		if (status.state === "pending" && !this.pendingNotified) {
+			this.pendingNotified = true;
+			void vscode.window.showInformationMessage(
+				"SubHarness Remote: this VS Code is not linked yet. Link it from a device that already works.",
+				"Link This Device…",
+			).then(choice => {
+				if (choice === "Link This Device…") {
+					void this.linkThisDevice();
+				}
+			});
+		}
 		const icons: Record<RemoteStatus["state"], string> = {
 			off: "", connecting: "$(sync~spin)", signedOut: "$(account)", offline: "$(debug-disconnect)", refused: "$(error)",
 			update: "$(warning)", pending: "$(link)", online: "$(broadcast)",
@@ -741,6 +803,7 @@ export class RemoteService implements vscode.Disposable {
 				`**SubHarness Remote:** ${status.summary}`,
 				status.account ? `Account: ${status.account}` : undefined,
 				status.state === "online" ? `${status.sharedChats} shared chat${status.sharedChats === 1 ? "" : "s"} · ${status.devices} linked device${status.devices === 1 ? "" : "s"}` : undefined,
+				status.state === "online" && status.sharedChats === 0 ? "No chats shared yet: click ⇅ on a chat in the chat history to share it." : undefined,
 				this.live?.presence.storageProblem ? `$(warning) Offline copies of shared chats are not saved: ${this.live.presence.storageProblem}` : undefined,
 				"Click for Remote actions.",
 			].filter(Boolean).join("\n\n"));
@@ -840,14 +903,14 @@ export class RemoteService implements vscode.Disposable {
 		const abort = new AbortController();
 		await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: "Link this VS Code", cancellable: true }, async (progress, token) => {
 			token.onCancellationRequested(() => abort.abort());
-			progress.report({ message: `Open SubHarness Remote on a linked device and enter ${code}. The code works for 5 minutes.` });
+			progress.report({ message: `Enter ${code} on a device that already works: nodividin.ee/remote → Link a device, or another VS Code → Remote → Link Another Device…. The code works for 5 minutes.` });
 			try {
 				const result = await runLink({
 					connection: live.connection, directory: live.directory, keys: live.keys, secret, mode: "open", role: "new", signal: abort.signal,
 					log: (event, data) => this.log(event, data),
-					onJoined: () => progress.report({ message: "The other device joined. Confirm the comparison code there." }),
+					onJoined: () => progress.report({ message: "The other device joined." }),
 					compare: async comparison => {
-						progress.report({ message: `Confirm on the other device that it shows ${comparison.slice(0, 3)} ${comparison.slice(3)}.` });
+						progress.report({ message: `Check that the other device shows ${comparison.slice(0, 3)} ${comparison.slice(3)} and confirm there.` });
 						return true;
 					},
 				});
@@ -868,7 +931,7 @@ export class RemoteService implements vscode.Disposable {
 		}
 		const typed = await vscode.window.showInputBox({
 			title: "Link a Device",
-			prompt: "Enter the code the new device shows, e.g. ABCDE-12345.",
+			prompt: "Enter the 10-character link code the new device shows (e.g. ABCDE-12345).",
 			ignoreFocusOut: true,
 			validateInput: value => !value.trim() || parseLinkSecret(value) ? undefined : "Ten letters and digits, as the new device shows them.",
 		});
@@ -928,7 +991,7 @@ export class RemoteService implements vscode.Disposable {
 				kindLabel(device.identity.kind), device.self ? "this device" : undefined, device.trusted ? undefined : "not linked",
 				!device.self && device.relayState === "revoked" ? "blocked on nodividin.ee" : undefined,
 			].filter(Boolean).join(" · "),
-			detail: `Fingerprint ${device.fingerprint.slice(0, 16)} · added ${new Date(device.identity.createdAt).toLocaleDateString()}`,
+			detail: `Fingerprint ${formatFingerprint(device.fingerprint)} · added ${new Date(device.identity.createdAt).toLocaleDateString()}`,
 			device,
 		}));
 		const picked = await vscode.window.showQuickPick(items, { title: "Remote Devices", placeHolder: "Pick a device to rename or remove it" });

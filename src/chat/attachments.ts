@@ -1,7 +1,7 @@
 import { attachmentLabel } from "./shared/attachment-label";
-import type { ChatAttachment, ChatToolImage } from "./shared/protocol";
+import { IMAGE_ATTACHMENT_MAX_BYTES, type ChatAttachment, type ChatToolImage } from "./shared/protocol";
 
-export { attachmentLabel };
+export { attachmentLabel, IMAGE_ATTACHMENT_MAX_BYTES };
 
 export interface AttachmentContent {
 	attachment: ChatAttachment;
@@ -13,8 +13,6 @@ export interface AttachmentContent {
 
 export const ATTACHMENT_MAX_CHARS = 60_000;
 export const ATTACHMENTS_TOTAL_MAX_CHARS = 150_000;
-/** The view_image limit; providers reject larger images. */
-export const IMAGE_ATTACHMENT_MAX_BYTES = 3_750_000;
 
 /** Fence names for common VS Code language ids. */
 const FENCE_LANGUAGES: Record<string, string> = {

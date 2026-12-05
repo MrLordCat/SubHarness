@@ -22,12 +22,12 @@ const SEARCH_LIMIT = 20;
 const WINDOWS_ABSOLUTE = /^[A-Za-z]:[\\/]/;
 const GLOB_CHARACTERS = /[*?[\]{}!]/;
 
-function isAbsolutePath(value: string): boolean {
+export function isAbsolutePath(value: string): boolean {
 	return WINDOWS_ABSOLUTE.test(value) || path.isAbsolute(value);
 }
 
 /** The relative path as a search suffix; undefined when it cannot be searched safely. */
-function searchSuffix(relative: string): string | undefined {
+export function searchSuffix(relative: string): string | undefined {
 	const segments = relative.replace(/\\/g, "/").split("/").filter(segment => segment.length > 0 && segment !== ".");
 	if (segments.length === 0 || segments.includes("..") || segments.some(segment => GLOB_CHARACTERS.test(segment))) {
 		return undefined;

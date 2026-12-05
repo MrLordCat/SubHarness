@@ -2,8 +2,6 @@ import type { ComponentChildren, TargetedDragEvent } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { attachmentLabel, attachmentTitle, imageMimeType } from "../shared/attachment-label";
 import {
-	PASTED_FILE_MAX_BYTES,
-	PASTED_FILES_LIMIT,
 	type ChatApprovalKind,
 	type ChatAttachment,
 	type ChatContextSettings,
@@ -17,6 +15,7 @@ import {
 import { ContextIndicator } from "./context-popup";
 import { formatQuotaExhausted, parseUriList, type CacheHitLabel } from "./format";
 import { ModelPicker } from "./model-picker";
+import { readPastedFiles } from "./pasted-files";
 import { QuotaIndicator } from "./quota-indicator";
 import { ThinkingPicker } from "./thinking-picker";
 import { ToolPicker } from "./tool-picker";
@@ -85,38 +84,6 @@ function carriesAttachments(transfer: DataTransfer | null): boolean {
 function fileUris(transfer: DataTransfer): string[] {
 	const payload = transfer.getData("application/vnd.code.uri-list") || transfer.getData("text/uri-list");
 	return parseUriList(payload).filter(uri => /^(file|untitled):/i.test(uri));
-}
-
-function toBase64(buffer: ArrayBuffer): string {
-	const bytes = new Uint8Array(buffer);
-	let binary = "";
-	for (let offset = 0; offset < bytes.length; offset += 0x8000) {
-		binary += String.fromCharCode(...bytes.subarray(offset, offset + 0x8000));
-	}
-	return btoa(binary);
-}
-
-/** The webview gets pasted files without a path, so their bytes go to the host. */
-async function readPastedFiles(files: readonly File[]): Promise<{ read: ChatPastedFile[]; skipped: string[] }> {
-	const read: ChatPastedFile[] = [];
-	const skipped: string[] = [];
-	for (const file of files.slice(0, PASTED_FILES_LIMIT)) {
-		const name = file.name || "file";
-		if (file.size === 0 || file.size > PASTED_FILE_MAX_BYTES) {
-			skipped.push(name);
-			continue;
-		}
-		try {
-			read.push({ name: file.name, mimeType: file.type, data: toBase64(await file.arrayBuffer()) });
-		} catch {
-			// A pasted folder has no readable bytes.
-			skipped.push(name);
-		}
-	}
-	if (files.length > PASTED_FILES_LIMIT) {
-		skipped.push(`${files.length - PASTED_FILES_LIMIT} more`);
-	}
-	return { read, skipped };
 }
 
 function attachmentIcon(attachment: ChatAttachment): string {

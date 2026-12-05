@@ -5,11 +5,14 @@
 import type { RemoteChatConnection, RemoteChatViewer } from "../chat/chat-controller";
 import type { HostMessage } from "../chat/shared/protocol";
 import type { Channel, ChannelEndpoint } from "./channel";
-import { parseChatChannelRequest, REMOTE_TASK_MAX_DEPTH, type ChatChannelEvent, type RemotePong, type RemoteTaskFile, type RemoteTaskRequest } from "./chat-protocol";
+import {
+	parseChatChannelRequest, REMOTE_TASK_MAX_DEPTH, type ChatChannelEvent, type RemoteFileAnswer, type RemotePong, type RemoteTaskChat, type RemoteTaskDeclineCode,
+	type RemoteTaskFile, type RemoteTaskRequest,
+} from "./chat-protocol";
 import type { RemoteDiagnosticEvent } from "./diagnostics";
 import type { DeviceIdentity } from "./protocol";
 
-export type RemoteTaskDecision = { accept: true; modelId: string } | { accept: false; reason: string };
+export type RemoteTaskDecision = { accept: true; modelId: string } | { accept: false; reason: string; code?: RemoteTaskDeclineCode };
 
 export interface ChatChannelHostOptions {
 	endpoint: ChannelEndpoint;
@@ -29,6 +32,12 @@ export interface ChatChannelHostOptions {
 	outbox?(taskId: string): Promise<RemoteTaskFile[]>;
 	/** The newest `limit` Remote events of this window, names and codes only; without it `diagnostics` answers none. */
 	diagnostics?(limit: number): RemoteDiagnosticEvent[];
+	/** A text file of the workspace a chat link names; without it `file.read` is answered with a refusal. */
+	readFile?(target: string, base: string | undefined): Promise<RemoteFileAnswer>;
+	/** The newest chats for another window's task into one of them; undefined while this window takes no tasks. */
+	chats?(limit: number): Promise<RemoteTaskChat[] | undefined>;
+	/** Whether another VS Code window may open chats that are not shared, to follow its task in one (tasks on). */
+	openAnyChat?(): boolean;
 }
 
 type TextDelta = Extract<HostMessage, { type: "textDelta" }>;
@@ -87,7 +96,7 @@ interface Viewer {
 	queue: Promise<void>;
 }
 
-type TaskOutcome = { chatId: string; starter: Viewer } | { reason: string };
+type TaskOutcome = { chatId: string; starter: Viewer } | { reason: string; code?: RemoteTaskDeclineCode };
 
 /** One task by its sender's device and id: a resent task.start (after a lost channel) joins it instead of asking again. */
 interface TaskRun {
@@ -157,6 +166,7 @@ export class ChatChannelHost {
 				outbox.flush();
 				outbox.send({ t: "closed", chatId, reason });
 			},
+			...(channel.peer.identity.kind === "vscode" ? { opensAnyChat: () => this.options.openAnyChat?.() === true } : {}),
 		});
 		const viewer: Viewer = { channel, outbox, connection, queue: Promise.resolve() };
 		this.viewers.set(channel, viewer);
@@ -243,6 +253,29 @@ export class ChatChannelHost {
 				viewer.outbox.send({ t: "task.files", taskId: request.taskId, files });
 				return;
 			}
+			case "file.read": {
+				const answer: RemoteFileAnswer = await this.options.readFile?.(request.target, request.base).catch(error => {
+					this.log("remote.chat_host.file_failed", { message: error instanceof Error ? error.message : String(error) });
+					return { reason: "The file could not be read in that window." };
+				}) ?? { reason: "That window does not open files for other devices." };
+				this.log("remote.chat_host.file_read", { outcome: answer.file ? "file" : answer.candidates ? "candidates" : "refused", truncated: answer.file?.truncated === true });
+				viewer.outbox.send({ t: "file", target: request.target, ...answer });
+				return;
+			}
+			case "chats.list": {
+				// Phones and browsers see the shared chats only, in presence.
+				const chats = viewer.channel.peer.identity.kind === "vscode"
+					? await this.options.chats?.(request.limit).catch(error => {
+						this.log("remote.chat_host.chats_failed", { message: error instanceof Error ? error.message : String(error) });
+						return undefined;
+					})
+					: undefined;
+				this.log("remote.chat_host.chats_listed", { chats: chats?.length ?? 0 });
+				viewer.outbox.send(chats
+					? { t: "chats.listed", chats: chats.slice(0, request.limit) }
+					: { t: "chats.listed", chats: [], reason: viewer.channel.peer.identity.kind === "vscode" ? "That window takes no tasks." : "Only VS Code windows list chats for tasks." });
+				return;
+			}
 			case "diagnostics": {
 				const events = this.options.diagnostics?.(request.limit) ?? [];
 				viewer.outbox.send({ t: "diagnostics", now: Date.now(), events });
@@ -295,8 +328,8 @@ export class ChatChannelHost {
 		}
 		viewer.outbox.flush();
 		if ("reason" in outcome) {
-			this.log("remote.task.declined", {});
-			viewer.outbox.send({ t: "task.declined", taskId: task.taskId, reason: outcome.reason });
+			this.log("remote.task.declined", { code: outcome.code ?? "declined" });
+			viewer.outbox.send({ t: "task.declined", taskId: task.taskId, reason: outcome.reason, ...(outcome.code ? { code: outcome.code } : {}) });
 			return;
 		}
 		this.log("remote.task.accepted", {});
@@ -306,18 +339,18 @@ export class ChatChannelHost {
 	/** Asks for the decision once, then starts the chat on the connection of a viewer still waiting. */
 	private async runTask(task: RemoteTaskRequest, peer: DeviceIdentity, waiting: Set<Viewer>): Promise<TaskOutcome> {
 		if (!this.options.tasks) {
-			return { reason: "This window does not take tasks from other projects." };
+			return { reason: "This window does not take tasks from other projects.", code: "tasks_off" };
 		}
-		this.log("remote.task.received", { promptChars: task.prompt.length, depth: task.depth ?? 1 });
+		this.log("remote.task.received", { promptChars: task.prompt.length, depth: task.depth ?? 1, chat: task.chatId !== undefined });
 		if ((task.depth ?? 1) > REMOTE_TASK_MAX_DEPTH) {
-			return { reason: "This task was handed back already; a task goes back to its sender once, not further." };
+			return { reason: "This task was handed back already; a task goes back to its sender once, not further.", code: "declined" };
 		}
 		const decision = await this.options.tasks(task, peer);
 		if (!decision.accept) {
-			return { reason: decision.reason };
+			return { reason: decision.reason, ...(decision.code ? { code: decision.code } : {}) };
 		}
-		const starter = [...waiting].find(viewer => !viewer.channel.closed && viewer.connection.startDelegated);
-		if (!starter?.connection.startDelegated) {
+		const starter = [...waiting].find(viewer => !viewer.channel.closed && (task.chatId ? viewer.connection.addTask : viewer.connection.startDelegated));
+		if (!starter) {
 			return { reason: "The sender left before the task started." };
 		}
 		let inbox: string[] = [];
@@ -334,6 +367,16 @@ export class ChatChannelHost {
 			project: task.from.project, machine: task.from.machine,
 			...(task.from.projectKey ? { ref: `${peer.deviceId}/${task.from.projectKey}` } : {}),
 		};
+		if (task.chatId && starter.connection.addTask) {
+			const added = await starter.connection.addTask({
+				chatId: task.chatId, description: task.description, prompt: task.prompt, from, taskId: task.taskId, depth: task.depth ?? 1,
+				...(inbox.length > 0 ? { files: inbox } : {}),
+			});
+			return "chatId" in added ? { chatId: added.chatId, starter } : { reason: added.reason, code: added.code };
+		}
+		if (!starter.connection.startDelegated) {
+			return { reason: "The task could not start in this window." };
+		}
 		const chatId = await starter.connection.startDelegated({
 			description: task.description, prompt: task.prompt, modelId: decision.modelId, from, taskId: task.taskId, depth: task.depth ?? 1,
 			...(inbox.length > 0 ? { files: inbox } : {}),

@@ -1,7 +1,7 @@
 import * as assert from "node:assert";
 import {
 	addSealedReaders, answerHandshake, ChannelSequenceError, comparisonCode, computeTrust, confirmHandshake, createDeviceKeys,
-	decodeHandshake, deriveLinkKeys, encodeHandshake, endorseDevice, exportDeviceKeys, finishHandshake, formatLinkCode, fromB64u,
+	decodeHandshake, deriveLinkKeys, encodeHandshake, endorseDevice, exportDeviceKeys, finishHandshake, formatFingerprint, formatLinkCode, fromB64u,
 	importDeviceKeys, newLinkCode, newLinkQr, openIdentity, openLinkMessage, openSealed, parseLinkSecret, revokeDevice, seal,
 	sealedSize, sealLinkMessage, signHello, signText, startHandshake, toB64u, verifyHello, verifySealed, type DeviceKeys,
 } from "../remote/crypto";
@@ -30,6 +30,12 @@ suite("Remote crypto", () => {
 		assert.strictEqual(toB64u(new Uint8Array([251, 255])), "-_8");
 		assert.throws(() => fromB64u("a+b"));
 		assert.throws(() => fromB64u("abcde"));
+	});
+
+	test("a fingerprint is shown as its first 16 characters in groups of four", () => {
+		assert.strictEqual(formatFingerprint("AbCdEfGhIjKlMnOpQrSt"), "AbCd EfGh IjKl MnOp");
+		assert.strictEqual(formatFingerprint("AbCdEf"), "AbCd Ef");
+		assert.strictEqual(formatFingerprint(""), "");
 	});
 
 	test("a device identity verifies, survives export and import, and rejects tampering", async () => {

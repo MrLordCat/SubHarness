@@ -12,14 +12,16 @@ import type { DeviceDirectory } from "./devices";
 import { getBlobPatiently } from "./presence";
 import {
 	isObject, REMOTE_MIN_PROTOCOL_VERSION, REMOTE_PROTOCOL_VERSION,
-	type DeviceIdentity, type PresenceDescriptor, type PresenceEntry, type RemoteChatSummary, type RemoteTaskModel, type SealedBlob,
+	type DeviceIdentity, type PresenceDescriptor, type PresenceEntry, type RemoteChatSummary, type RemoteTaskModel, type RemoteTaskTarget, type SealedBlob,
 } from "./protocol";
-import type { RemoteTaskRequest } from "./chat-protocol";
+import type { RemoteFileAnswer, RemoteTaskRequest } from "./chat-protocol";
 
 type Listener<T> = (value: T) => void;
 
 /** How long a window has to answer subscribe or newChat on a fresh channel. */
 const ATTACH_TIMEOUT_MS = 20_000;
+/** A file of up to 1 MiB comes back over the relay; a window that does not know file.read stays silent. */
+const FILE_READ_TIMEOUT_MS = 20_000;
 /** A task waits for the other window's user to accept it (that window gives up after 10 minutes). */
 const TASK_DECISION_TIMEOUT_MS = 11 * 60_000;
 
@@ -42,6 +44,8 @@ export interface RemoteProject {
 	taskModels: RemoteTaskModel[];
 	/** What the project says it is: its setting, package.json or README. */
 	about?: string;
+	/** Where its window takes tasks; without "chat" (before 2.2.3) only into new chats. */
+	taskTargets: RemoteTaskTarget[];
 	/** When the window connected (online) or last wrote its directory (offline), epoch ms. */
 	updatedAt: number;
 }
@@ -73,9 +77,12 @@ export function parsePresenceDescriptor(text: string): PresenceDescriptor | unde
 		&& typeof chat.state === "string" && states.has(chat.state) && typeof chat.updatedAt === "number").slice(0, 500);
 	const taskModels = (value.taskModels as unknown[]).filter((model): model is RemoteTaskModel => isObject(model) && isText(model.id) && isText(model.label)).slice(0, 100);
 	const about = isText(value.about, 300) && value.about.trim() ? value.about.trim() : undefined;
+	const taskTargets = Array.isArray(value.taskTargets)
+		? [...new Set((value.taskTargets as unknown[]).filter((target): target is RemoteTaskTarget => target === "new" || target === "chat"))]
+		: [];
 	return {
 		projectKey: value.projectKey, project: value.project, machine: value.machine, app: value.app, protocol: value.protocol,
-		chats, acceptTasks: value.acceptTasks, taskModels, ...(about ? { about } : {}),
+		chats, acceptTasks: value.acceptTasks, taskModels, ...(about ? { about } : {}), ...(taskTargets.length > 0 ? { taskTargets } : {}),
 	};
 }
 
@@ -354,6 +361,7 @@ export class RemoteAccountView {
 			compatible: descriptor.protocol >= REMOTE_MIN_PROTOCOL_VERSION && descriptor.protocol <= REMOTE_PROTOCOL_VERSION,
 			chats: [...descriptor.chats].sort((a, b) => b.updatedAt - a.updatedAt), acceptTasks: descriptor.acceptTasks, taskModels: descriptor.taskModels,
 			...(descriptor.about ? { about: descriptor.about } : {}),
+			taskTargets: descriptor.taskTargets ?? ["new"],
 			updatedAt,
 		};
 	}
@@ -431,6 +439,17 @@ export class RemoteChatView {
 	onState(listener: Listener<RemoteChatViewState>): { dispose(): void } {
 		this.stateListeners.add(listener);
 		return { dispose: () => { this.stateListeners.delete(listener); } };
+	}
+
+	/**
+	 * A text file of the window's workspace that a link in this chat names; undefined when the chat is not live or
+	 * the window does not answer (SubHarness there is older than 2.2.3).
+	 */
+	async readFile(target: string, base?: string): Promise<RemoteFileAnswer | undefined> {
+		if (this.current !== "online" || !this.client) {
+			return undefined;
+		}
+		return this.client.readFile(target, base, FILE_READ_TIMEOUT_MS);
 	}
 
 	/** Sends a chat command; false when the chat is not live. */

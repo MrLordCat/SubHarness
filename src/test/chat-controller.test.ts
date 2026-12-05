@@ -5263,6 +5263,30 @@ suite("chat controller remote viewers", () => {
 		}
 	});
 
+	test("a viewer attaches the files it uploaded and nothing else of this machine", async () => {
+		const fake = new FakeAttachments();
+		const uploaded: ChatAttachment = { id: "u1", kind: "file", path: "photo.jpg", uri: "file:///paste/u1/photo.jpg" };
+		fake.pasted = [uploaded];
+		const current = start(new FakeBackend([textRound("first"), textRound("seen")]), undefined, { attachments: fake });
+		const { shared } = await sharedAndLocal(current);
+		const viewer = new FakeRemoteViewer();
+		const connection = current.controller.connectRemote(viewer);
+		try {
+			assert.ok(await connection.subscribe(shared));
+			assert.strictEqual(await connection.handle({ type: "pasteFiles", files: [{ name: "photo.jpg", mimeType: "image/jpeg", data: "AAAA" }] }), true);
+			await waitFor(() => viewer.ofType("attachmentsAdded").length === 1, "the upload comes back to the viewer");
+			assert.deepStrictEqual(viewer.ofType("attachmentsAdded")[0].attachments, [uploaded]);
+			assert.strictEqual(current.webview.ofType("attachmentsAdded").length, 0, "the window's composer is left alone");
+
+			const foreign: ChatAttachment = { id: "x", kind: "file", path: "secret.txt", uri: "file:///home/me/secret.txt" };
+			assert.ok(await connection.handle({ type: "send", text: "look", attachments: [{ ...uploaded, path: "renamed.txt" }, foreign] }));
+			await waitFor(() => fake.reads.some(read => read.length > 0), "the turn reads its attachments");
+			assert.deepStrictEqual(fake.reads.find(read => read.length > 0), [uploaded], "the window's own copy, without the foreign file");
+		} finally {
+			connection.dispose();
+		}
+	});
+
 	const subagentModels = { models: () => [{ id: "codex::fast", label: "Fast (Codex)", useWhen: "tests" }] };
 
 	test("a delegated task starts a shared chat named after it; that chat hands a task back only to its sender, once", async () => {
@@ -5307,6 +5331,85 @@ suite("chat controller remote viewers", () => {
 			assert.strictEqual(await connection.startDelegated?.({ description: "x", prompt: "y", modelId: "missing::model", from: { project: "A", machine: "M" } }), undefined, "an unknown model starts nothing");
 		} finally {
 			connection.dispose();
+		}
+	});
+
+	test("a task into an existing chat waits for the turn there, then runs as a marked turn of its own that hands back only to its sender", async () => {
+		const gate = deferred();
+		const calls: Array<RemoteSubagentHooks["replyTo"]> = [];
+		const remoteTasks: RemoteSubagentRunner = {
+			run: async (_request, hooks) => { calls.push(hooks.replyTo); return "remote report"; },
+			close: async id => `Closed ${id}`,
+		};
+		const source = createChatToolSource({ enabledTools: () => [createSubagentTool(subagentModels)], groups: () => [], setEnabled: async () => undefined });
+		const backend = new FakeBackend([
+			textRound("first"),
+			async progress => { await gate.promise; progress.report(new vscode.LanguageModelTextPart("my answer")); },
+			progress => progress.report(new vscode.LanguageModelToolCallPart("back", SUBAGENT_TOOL_NAME, { prompt: "Do that part there", project: "A" })),
+			textRound("Task done"),
+		]);
+		const current = start(backend, source, { remoteTasks });
+		const { local } = await sharedAndLocal(current);
+		const viewer = Object.assign(new FakeRemoteViewer(), { opensAnyChat: () => true });
+		const connection = current.controller.connectRemote(viewer);
+		try {
+			current.webview.receive({ type: "send", text: "my own question" });
+			await waitFor(() => backend.requests.length === 2, "the window's own turn");
+			const outcome = await connection.addTask?.({
+				chatId: local, description: "Fix the parser", prompt: "Fix the parser bug", from: { project: "A", machine: "M", ref: "dev/key-a" }, taskId: "t-1",
+			});
+			assert.deepStrictEqual(outcome, { chatId: local, queued: true }, "the chat works, so the task waits");
+			assert.strictEqual(viewer.ofType("init").at(-1)?.session.id, local, "the window that sent it follows the chat, although it is not shared");
+			gate.resolve();
+			await waitFor(() => calls.length === 1, "the task's turn hands a part back");
+			await waitFor(() => backend.requests.length === 4 && current.webview.ofType("run").at(-1)?.run.running === false, "the task's turn done");
+			assert.deepStrictEqual(calls, [{ project: "A", machine: "M", ref: "dev/key-a", depth: 2 }]);
+			await current.store.flush();
+			const users = (await current.store.load(local)).filter(message => message.role === "user")
+				.map(message => message.parts.map(part => part.kind === "text" ? part.text : "").join(""));
+			assert.strictEqual(users.length, 2, "a turn of its own, not merged into the user's");
+			assert.strictEqual(users[0], "my own question");
+			assert.ok(users[1].startsWith("⇄ Task from the agent of project \"A\" (M):") && users[1].includes("Fix the parser bug") && users[1].includes("Do it in this chat"), users[1]);
+			assert.strictEqual(current.state.get<string>(ACTIVE_SESSION_KEY), local);
+		} finally {
+			connection.dispose();
+		}
+	});
+
+	test("tasks into chats are refused when the chat is unknown, runs another project's task or may not be opened; a waiting one can be withdrawn", async () => {
+		const gate = deferred();
+		const backend = new FakeBackend([textRound("first"), async progress => { await gate.promise; progress.report(new vscode.LanguageModelTextPart("busy answer")); }, textRound("never")]);
+		const current = start(backend);
+		const { shared, local } = await sharedAndLocal(current);
+		const phone = current.controller.connectRemote(new FakeRemoteViewer());
+		const window = current.controller.connectRemote(Object.assign(new FakeRemoteViewer(), { opensAnyChat: () => true }));
+		try {
+			const task = { description: "x", prompt: "y", from: { project: "A", machine: "M" }, taskId: "t-2" };
+			const code = async (connection: typeof phone, chatId: string): Promise<string | undefined> => {
+				const outcome = await connection.addTask?.({ ...task, chatId });
+				return outcome && "code" in outcome ? outcome.code : undefined;
+			};
+			assert.strictEqual(await code(phone, local), "chat_not_found", "a phone opens only shared chats");
+			assert.strictEqual(await code(window, "00000000-0000-4000-8000-000000000000"), "chat_not_found");
+			await current.store.updateMeta(shared, { delegatedFrom: { project: "B", machine: "N" } });
+			assert.strictEqual(await code(window, shared), "chat_delegated");
+
+			current.webview.receive({ type: "send", text: "busy" });
+			await waitFor(() => backend.requests.length === 2, "the window's turn");
+			assert.deepStrictEqual(await window.addTask?.({ ...task, chatId: local }), { chatId: local, queued: true });
+			assert.strictEqual(await window.handle({ type: "removeQueued", id: "t-2" }), true);
+			await new Promise<void>(resolve => setTimeout(resolve, 20));
+			gate.resolve();
+			await waitFor(() => current.webview.ofType("run").at(-1)?.run.running === false, "the window's turn done");
+			await new Promise<void>(resolve => setTimeout(resolve, 100));
+			assert.strictEqual(backend.requests.length, 2, "the withdrawn task never ran");
+
+			const chats = await current.controller.taskChats(20);
+			assert.deepStrictEqual(chats.map(chat => ({ id: chat.id, shared: chat.shared, delegated: chat.delegated })).sort((a, b) => a.id.localeCompare(b.id)),
+				[{ id: shared, shared: true, delegated: true }, { id: local, shared: false, delegated: false }].sort((a, b) => a.id.localeCompare(b.id)));
+		} finally {
+			phone.dispose();
+			window.dispose();
 		}
 	});
 

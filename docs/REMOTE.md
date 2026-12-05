@@ -28,45 +28,76 @@ devices are connected and when, not what the chats say.
    menu.
 3. The status bar shows **Remote**. Click it for every Remote action.
 
-The first device of an account trusts itself. Every later device has to be
-linked by a device that is already trusted.
+## Link devices
 
-## Link a phone or a browser
+The first device of an account trusts itself. Every later device is let in by
+a device that already works.
 
-1. On the phone, open `https://nodividin.ee/remote` and sign in to the same
-   nodividin account. The page shows a code of ten letters and digits.
-2. In VS Code, run **SubHarness: Link Another Device to Remote** and enter the
-   code.
-3. Both devices show the same six-digit comparison code. If they match, click
-   **Link** in VS Code.
+A phone or browser at `https://nodividin.ee/remote`, signed in to the same
+account, is a new device:
 
-The phone keeps its keys in the browser; it is linked once. A browser that is
-already linked can link another device the same way (**Link a device** above
-its list).
+1. On the phone, click **Show a link code**. The page shows a **link code** of
+   ten characters, like `ABCDE-12345`. It works for 5 minutes.
+2. In VS Code, run **SubHarness: Link Another Device to Remote**, or click
+   **Remote** in the status bar and choose **Link Another Device…**. Enter the
+   link code there.
+3. Both screens show the same **comparison code**: six digits, like
+   `123 456`. Compare them; the code is not entered anywhere. On the VS Code
+   side, click **Link** if they match.
 
-Another VS Code on a different computer links the other way round: its Remote
-menu offers **Link This Device**, which shows a code to enter on a device that
-is already linked. Windows of one VS Code profile share their keys and count
-as one device.
+The phone keeps its keys in the browser; it is linked once. A linked browser
+can link another device the same way: **Link a device** above its list.
+
+A second VS Code links the other way round:
+
+1. In the new VS Code, open the Remote menu and choose **Link This Device…**.
+   That window shows the **link code**.
+2. On a device that already works, enter the code: in a linked browser click
+   **Link a device**; in another VS Code, use **Remote → Link Another
+   Device…** or **SubHarness: Link Another Device to Remote**.
+3. Compare the **comparison code** on both screens and click **Link** on the
+   working device.
+
+The new device is linked only after the working device confirms the comparison
+code. Windows of one VS Code profile share their keys and count as one device.
+
+Every device has a **fingerprint**: the first 16 characters of its key
+fingerprint in groups of four, like `AbCd EfGh IjKl MnOp`. The phone shows it
+below the link code; VS Code shows it for every device in **SubHarness: Show
+Remote Devices**.
 
 ## Share a chat
 
-Chats are shared one by one. In the chat history, **⇅** on a row shares the
-chat with your linked devices and marks it **remote**; a second click stops
-sharing. The phone lists your computers, their projects and the shared chats.
+Chats are shared one by one. In VS Code, open the chat history and click **⇅**
+on a chat row: the chat is marked **remote** and appears on your linked phones
+and browsers; a second click stops sharing. On the phone, **New chat** starts
+a shared chat in an open project as well.
+
+The phone lists your computers, their projects and the shared chats.
 
 While the VS Code window is open, a shared chat is live on the phone:
 
 - read the answer as it is written, with tool calls, changes and subagents;
-- send messages (attachments only from VS Code), edit a sent message, retry,
-  stop, pick the model and the thinking level;
+- send messages, edit a sent message, retry, stop, pick the model and the
+  thinking level;
+- attach pictures and files: the paperclip opens the phone's or browser's own
+  file chooser (the camera too), and pasting or dropping works in a browser.
+  A photo over 3.75 MB, more than models take, is scaled down first. The
+  window keeps the files with its pasted files; a phone can attach only the
+  files it sent itself, never other files of the computer;
+- open a file an answer links to, such as a Markdown report: the window reads
+  it and the phone shows it, Markdown formatted and other text as is, with
+  **Back** through the files opened from it. Only text files inside the
+  window's folders open this way, at most 1 MiB, and not files whose names
+  suggest secrets (`.env`, keys);
 - approve or deny a command, and answer the agent's questions. An approval
   from the phone counts once: **Always allow** is granted only in VS Code;
 - Keep or Undo changed files, rename the chat, close open subagents;
 - start a new chat in a project whose window is open (**New chat**).
 
-The phone cannot open files, change settings, memory or tools, or choose files
-on the computer.
+The phone cannot change settings, memory or tools, open files in VS Code's
+editor, or choose files on the computer. Attachments and opening files need
+SubHarness 2.2.3 or later in the window.
 
 When the window is closed, the phone shows the last saved copy of each shared
 chat, read-only. A window saves the copies after changes and again after every
@@ -78,6 +109,16 @@ has not connected for 90 days are deleted.
 
 **SubHarness: Disconnect All Remote Viewers** closes every phone and browser
 connected to this window at once.
+
+## A chat does not show up
+
+- It is not shared: in VS Code, click **⇅** on its row in the chat history. A
+  phone or browser shows only shared chats.
+- Its VS Code window is closed: the phone then shows the last saved copy,
+  read-only, if there is one. The chat is live only while the window is open.
+- Remote is off in VS Code: run **SubHarness: Turn Remote On or Off**.
+- The device is not linked: link it first, with **Show a link code** (phone or
+  browser) or **Remote → Link This Device…** (VS Code).
 
 ## Notifications
 
@@ -114,6 +155,18 @@ one project can hand a task to another project:
   sees it among its open subagents, and `subagent` with its `subagentId`
   collects the report (the prompt is not sent). A subagent kept open with
   `keepOpen` survives a reload too.
+- `chat` adds the task to one of the other project's existing chats instead of
+  starting a new one, so its agent works with what that chat already knows.
+  `remote_projects` with `project` lists that window's newest chats (shared or
+  not) with their ids; `chat` takes an id, or a title only one chat has. The
+  task runs on that chat's model, so `model` is left out. It goes into the
+  chat as a message marked **⇄ Task from** the project; while that chat works,
+  the task waits and then runs as a turn of its own, and the card says it is
+  queued. Stop here withdraws a task that still waits, or stops only the
+  task's turn. The report names that turn's answer and the files it changed.
+  The other window keeps its open chat and gets a notice with **Open** (or the
+  **Accept** question in `ask` mode). It needs SubHarness 2.2.3 there; an older
+  window is reported as such, and no new chat is started instead.
 - `files` sends workspace files with the task (at most 20, 10 MiB in all).
   The other project saves them in `.subharness/remote/<task>/in/`; files its
   agent puts in `out/` come back with the report into `received/` here.

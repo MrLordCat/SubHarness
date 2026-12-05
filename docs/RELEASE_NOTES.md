@@ -1,12 +1,12 @@
-# SubHarness 2.2.2
+# SubHarness 2.2.3
 
-A patch release on the 2.2 line for tasks between projects. A task to another
-VS Code window now survives a reload of the window that sent it, can carry
-files both ways, sends the other agent's questions to the agent that asked for
-the work, and may come back once. An agent can check the connection to the
-other windows and read their recent Remote events without a model running.
+A patch release on the 2.2 line. Large shared chats get their offline copies
+at last, a phone or browser can attach pictures and files and open the files
+an answer links to, and a task to another project can go into one of its
+existing chats.
 
-Earlier notes: [2.2.1](https://github.com/MrLordCat/SubHarness/blob/157c950/docs/RELEASE_NOTES.md),
+Earlier notes: [2.2.2](https://github.com/MrLordCat/SubHarness/blob/32797d6/docs/RELEASE_NOTES.md),
+[2.2.1](https://github.com/MrLordCat/SubHarness/blob/157c950/docs/RELEASE_NOTES.md),
 [2.2.0](https://github.com/MrLordCat/SubHarness/blob/77a9aca/docs/RELEASE_NOTES.md),
 [2.1.7](https://github.com/MrLordCat/SubHarness/blob/05891cd/docs/RELEASE_NOTES.md),
 [2.1.0 and before](https://github.com/MrLordCat/SubHarness/blob/1d11dd2682eb41be560d7ae9c7f271c90b55def3/docs/RELEASE_NOTES.md).
@@ -14,66 +14,54 @@ Every change is listed in the [changelog](https://github.com/MrLordCat/SubHarnes
 
 ## Upgrade notes
 
-- 2.0.5 and later offer 2.2.2 at their next update check; Quick Access →
+- 2.0.5 and later offer 2.2.3 at their next update check; Quick Access →
   **SubHarness** → **Install Update** installs it right away. Versions before
   2.0.5 need one manual install from
   https://github.com/MrLordCat/SubHarness/releases/latest
-  (`llama-vscode-chat-v2.2.2-win32-x64.vsix` or
-  `llama-vscode-chat-v2.2.2-linux-x64.vsix`), then **Developer: Reload
+  (`llama-vscode-chat-v2.2.3-win32-x64.vsix` or
+  `llama-vscode-chat-v2.2.3-linux-x64.vsix`), then **Developer: Reload
   Window**.
-- Update every machine that takes tasks. The connection check, remote
-  diagnostics and files need 2.2.2 on both sides: a window on 2.2.1 shows as
-  "older than 2.2.2", and a task with files to it is refused with a hint to
-  update.
-- New setting `llamacpp.remote.projectDescription`: a sentence on what the
-  project is, for the agents of your other windows. Left empty, the project's
-  `package.json` description or the start of its README is used.
-- The web client changes nothing visible. nodividin.ee can install it with
-  `scripts/update-subharness-remote-web.ps1 -Version 2.2.2 -Prune`.
-
-## Tasks between projects
-
-- A task keeps running in the other window when the window that sent it
-  reloads, and so does a remote subagent kept open with `keepOpen`. After the
-  reload the agent sees it among its open subagents, and `subagent` with its
-  id collects the report without sending the prompt again.
-- `subagent` with `project` takes `files`: up to 20 workspace files, 10 MiB in
-  all. The other project gets them in `.subharness/remote/<task>/in/`, and the
-  files its agent puts in `out/` come back with the report. The folder keeps
-  itself out of git. A file that links outside the workspace is refused.
-- A question the other agent asks goes to the agent that sent the task first.
-  The `subagent` call returns with the question, and a call with the same
-  `subagentId` answers it. The user there can still answer first. Approvals
-  always stay with the user.
-- A chat that runs a task can hand one task back to the window that sent it,
-  for work that belongs there, and to no other project. The chat that runs the
-  returned task hands nothing on.
-- `remote_projects` is short and says more: online windows first, closed ones
-  on one line, long model lists cut, and for each window its SubHarness
-  version and what the project is.
-- `remote_projects` with `check: true` checks the connection to the windows:
-  whether each answers and how fast, its version, task mode and running chats.
-  With `project` and `diagnose: true` it shows that window's recent Remote
-  events, names, times and codes only, so an agent can find why a window drops
-  or declines. No model runs for either.
-- Until the other window starts a task, its card says what it waits for: the
-  hand-over, the user's **Accept** there, or a window that cannot be reached.
-- Fixed: a task whose turn ended on a tool call reported "The task finished
-  without a report"; the report now carries the turn's last text or error.
-- Fixed: a VS Code window without a folder offered its models for tasks; it
-  still shares its chats but takes no tasks.
-- Fixed: two windows of one project on one machine had the same name, so
-  neither could get a task; they are now told apart as `name@machine#key`.
-
-## Subagents
-
-- Subagents on Codex and DeepSeek reason at the deepest level their model
-  offers: Extra high for Codex Luna and Terra, Max for DeepSeek, also through
-  OpenCode. Tasks from other projects run at that level too. Other models keep
-  their default.
+- Update every VS Code window that serves Remote chats or takes tasks:
+  attachments from a phone, opening files and tasks into existing chats need
+  2.2.3 in that window.
+- nodividin.ee needs the new web client for attachments and opening files:
+  `scripts/update-subharness-remote-web.ps1 -Version 2.2.3 -Prune`.
 
 ## Remote
 
-- A shared chat over 16 MiB gets an offline copy with its newest turns that
-  fit and a note saying how many messages it holds. Before, it had none, and a
-  phone could not open it while its window was closed.
+- Offline copies of shared chats over about 900,000 characters never reached
+  the relay: each part of the upload went out as a request of its own and
+  timed out. All parts now go under one request, so large chats, and the
+  shortened copies of chats over 16 MiB, are saved.
+- Pictures and files can be attached on a phone or in a browser. The paperclip
+  opens the device's own file chooser, the camera too, and pasting or dropping
+  works in a browser. A photo over 3.75 MB, more than models take, is scaled
+  down first, in the VS Code chat too. A phone can attach only the files it
+  sent itself, never other files of the computer.
+- A file an answer links to, such as a Markdown report, opens on the phone or
+  in the browser: Markdown formatted, other text as is, with **Back** through
+  the files opened from it. Only text files inside the window's folders open
+  this way, at most 1 MiB, and not files whose names suggest secrets.
+- Linking names its two codes the way nodividin.ee does: the link code the
+  new device shows, and the comparison code both screens show. Device
+  fingerprints read like the site's (`AbCd EfGh IjKl MnOp`), the lists explain
+  how to share a chat with **⇅**, and a VS Code that is not linked yet says so
+  once, with **Link This Device…**.
+- A sign-in asks for `email` and the scopes the relay publishes, and the
+  nodividin sign-in page opens in VS Code's language when the site has it
+  (English, Estonian, Russian).
+
+## Tasks between projects
+
+- A task can go into one of the other project's existing chats, so its agent
+  works with what that chat already knows. `remote_projects` with `project`
+  lists that window's newest chats, and `subagent` with `project` and `chat`
+  (an id or a unique title) adds the task; it runs on that chat's model.
+- The task goes into the chat as a message marked **⇄ Task from** the
+  project. While the chat works, the task waits and then runs as a turn of its
+  own, and the card says it is queued. Stop withdraws a task that still waits,
+  or stops only the task's turn. The report names that turn's answer and the
+  files it changed.
+- The other window keeps its open chat and shows a notice with **Open**, or
+  the **Accept** question in `ask` mode. An older window is reported as such,
+  and no new chat starts instead.

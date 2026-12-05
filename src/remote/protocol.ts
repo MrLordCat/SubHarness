@@ -172,7 +172,11 @@ export interface PresenceDescriptor {
 	taskModels: RemoteTaskModel[];
 	/** What the project is, at most 200 characters (since 2.2.2; older readers drop it). */
 	about?: string;
+	/** Where a task may go (since 2.2.3): a new chat, and with "chat" an existing one. Absent means ["new"]. */
+	taskTargets?: RemoteTaskTarget[];
 }
+
+export type RemoteTaskTarget = "new" | "chat";
 
 export interface PresenceEntry {
 	endpointId: string;

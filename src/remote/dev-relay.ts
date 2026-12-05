@@ -684,7 +684,7 @@ export async function startDevRelay(options: DevRelayOptions & { port?: number; 
 				service: "nodividin-remote",
 				...(options.config?.issuer ? { issuer: options.config.issuer } : {}),
 				...(options.config?.clientId ? { clientId: options.config.clientId } : {}),
-				scopes: ["openid", "profile", "offline_access"],
+				scopes: ["openid", "profile", "email", "offline_access"],
 				protocol: REMOTE_PROTOCOL_VERSION,
 				minProtocol: REMOTE_MIN_PROTOCOL_VERSION,
 			});

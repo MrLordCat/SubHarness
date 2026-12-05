@@ -253,6 +253,45 @@ export class RemoteConnection {
 		});
 	}
 
+	/**
+	 * Sends the parts of one request under a single `rid`, which the relay joins, and resolves with the one answer
+	 * after the last part. An answer before that (a refusal) settles it, and the remaining parts are not sent.
+	 */
+	requestParts(frames: readonly RemoteRequest[], timeoutMs = this.options.requestTimeoutMs ?? 15_000): Promise<RelayFrame> {
+		if (frames.length === 1) {
+			return this.request(frames[0], timeoutMs);
+		}
+		if (frames.length === 0 || !this.online || !this.socket) {
+			return Promise.reject(new RemoteRequestError(frames.length === 0 ? "bad_frame" : "offline", frames.length === 0 ? "Nothing to send." : "Not connected to the relay."));
+		}
+		const rid = `${this.ridPrefix}${(++this.ridCounter).toString(36)}`;
+		return new Promise<RelayFrame>((resolve, reject) => {
+			const timer = this.timeout(() => {
+				this.pending.delete(rid);
+				reject(new RemoteRequestError("timeout", `The relay did not answer ${frames[0].t}.`));
+			}, timeoutMs);
+			this.pending.set(rid, { resolve, reject, timer });
+			const fail = (error: unknown): void => {
+				if (this.pending.delete(rid)) {
+					this.clear(timer);
+					reject(error instanceof Error ? error : new Error(String(error)));
+				}
+			};
+			void (async () => {
+				for (const frame of frames) {
+					if (!this.pending.has(rid)) {
+						return;
+					}
+					if (!this.send({ ...frame, rid } as ClientFrame)) {
+						throw new RemoteRequestError("offline", "Not connected to the relay.");
+					}
+					// Lets an early refusal arrive before the next part goes out.
+					await new Promise<void>(next => setTimeout(next, 0));
+				}
+			})().catch(fail);
+		});
+	}
+
 	private async connect(): Promise<void> {
 		if (!this.running) {
 			return;

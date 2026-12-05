@@ -244,6 +244,8 @@ export interface ChatContinuation {
 /** Each pasted file; larger ones are not attached. */
 export const PASTED_FILE_MAX_BYTES = 20 * 1024 * 1024;
 export const PASTED_FILES_LIMIT = 10;
+/** The view_image limit; providers reject larger images. */
+export const IMAGE_ATTACHMENT_MAX_BYTES = 3_750_000;
 
 /** A file pasted into the composer; the webview has its bytes but no path. */
 export interface ChatPastedFile {

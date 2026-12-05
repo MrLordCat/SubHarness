@@ -10,6 +10,7 @@ import {
 	NODIVIDIN_SIGNED_IN_PAGE,
 	NodividinAuthProvider,
 	parseRelayConfig,
+	signInLocale,
 	REMOTE_CALLBACK_PATH,
 	type NodividinAuthDeps,
 } from "../remote/auth";
@@ -184,7 +185,7 @@ class FakeOidcServer {
 			this.requests.config += 1;
 			const answer = this.config ?? {
 				status: 200,
-				body: { service: "nodividin-remote", issuer: this.origin, clientId: this.clientId, scopes: ["openid", "profile", "offline_access"], protocol: 1, minProtocol: 1 },
+				body: { service: "nodividin-remote", issuer: this.origin, clientId: this.clientId, scopes: ["openid", "profile", "offline_access", "groups"], protocol: 1, minProtocol: 1 },
 			};
 			response.writeHead(answer.status, { "Content-Type": "application/json", "Cache-Control": "public, max-age=300" });
 			response.end(JSON.stringify(answer.body));
@@ -376,7 +377,8 @@ suite("Remote auth", () => {
 		assert.strictEqual(params.get("client_id"), server.clientId, "the client id the relay publishes");
 		assert.strictEqual(params.get("redirect_uri"), "vscode://mrlordcat.llama-vscode-chat/remote/callback");
 		assert.strictEqual(params.get("code_challenge_method"), "S256");
-		assert.strictEqual(params.get("scope"), "openid profile offline_access");
+		assert.ok(["en", "et", "ru"].includes(params.get("ui_locales") ?? ""), "the sign-in page in a language of the site");
+		assert.strictEqual(params.get("scope"), "openid profile email offline_access groups", "the defaults with what the relay asks for");
 		const state = params.get("state");
 		const nonce = params.get("nonce");
 		const challenge = params.get("code_challenge");
@@ -436,6 +438,8 @@ suite("Remote auth", () => {
 	test("parses the relay's configuration strictly", () => {
 		assert.deepStrictEqual(parseRelayConfig({ service: "nodividin-remote", issuer: "https://id.example/", clientId: "42", protocol: 1 }, "https://relay"), { issuer: "https://id.example", clientId: "42" });
 		assert.deepStrictEqual(parseRelayConfig({ service: "nodividin-remote" }, "https://relay"), {});
+		assert.deepStrictEqual(["ru", "et-EE", "en-US", "de", "zh-cn"].map(signInLocale), ["ru", "et", "en", "en", "en"]);
+		assert.deepStrictEqual(parseRelayConfig({ service: "nodividin-remote", scopes: ["openid", "email", "bad scope", 7, "q\"uote"] }, "https://relay"), { scopes: ["openid", "email"] });
 		assert.throws(() => parseRelayConfig({ service: "nodividin-remote", issuer: "http://id.example" }, "https://relay"), /must use https/);
 		assert.throws(() => parseRelayConfig({ service: "nodividin-remote", clientId: "" }, "https://relay"), /invalid client id/);
 		assert.throws(() => parseRelayConfig({ service: "nodividin-remote", clientId: 42 }, "https://relay"), /invalid client id/);

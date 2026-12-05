@@ -222,6 +222,48 @@ suite("Remote chat channel", () => {
 		assert.strictEqual(controller.delegated.length, 1);
 	});
 
+	test("a viewer reads a workspace file a chat link names, and an older window does not answer", async () => {
+		const { window, phone, windowEndpoint } = await pair();
+		const controller = new FakeController();
+		const asked: Array<{ target: string; base: string | undefined }> = [];
+		const chatHost = new ChatChannelHost({
+			endpoint: window.endpoint, controller, mergeMs: 30,
+			readFile: async (target, base) => {
+				asked.push({ target, base });
+				return target === "docs/a.md"
+					? { file: { path: "docs/a.md", text: "# A\n\nSee [b](b.md).", markdown: true, truncated: false } }
+					: { candidates: ["docs/b.md", "src/b.md"] };
+			},
+		});
+		cleanups.push(() => chatHost.dispose());
+		const client = await RemoteChatClient.connect(phone.endpoint, windowEndpoint);
+		assert.deepStrictEqual(await client.readFile("docs/a.md", undefined, 5_000), { file: { path: "docs/a.md", text: "# A\n\nSee [b](b.md).", markdown: true, truncated: false } });
+		assert.deepStrictEqual(await client.readFile("b.md", "docs/a.md", 5_000), { candidates: ["docs/b.md", "src/b.md"] });
+		assert.deepStrictEqual(asked, [{ target: "docs/a.md", base: undefined }, { target: "b.md", base: "docs/a.md" }]);
+		client.close();
+
+		chatHost.dispose();
+		const older = host(window, controller);
+		const again = await RemoteChatClient.connect(phone.endpoint, windowEndpoint);
+		assert.deepStrictEqual(await again.readFile("docs/a.md", undefined, 5_000), { reason: "That window does not open files for other devices." }, "a window without a reader refuses");
+		older.dispose();
+		const silent = window.endpoint.onChannel(() => undefined);
+		cleanups.push(() => silent.dispose());
+		const oldest = await RemoteChatClient.connect(phone.endpoint, windowEndpoint);
+		assert.strictEqual(await oldest.readFile("docs/a.md", undefined, 300), undefined, "a window before 2.2.3 stays silent");
+	});
+
+	test("only VS Code windows get the window's chat list", async () => {
+		const { window, phone, windowEndpoint } = await pair();
+		const chatHost = new ChatChannelHost({
+			endpoint: window.endpoint, controller: new FakeController(), mergeMs: 30,
+			chats: async () => [{ id: "chat-1", title: "Private", state: "idle", updatedAt: 1, shared: false, delegated: false }],
+		});
+		cleanups.push(() => chatHost.dispose());
+		const client = await RemoteChatClient.connect(phone.endpoint, windowEndpoint);
+		assert.deepStrictEqual(await client.listChats(20, 5_000), { chats: [], reason: "Only VS Code windows list chats for tasks." });
+	});
+
 	test("a window without a task decision declines every task", async () => {
 		const { window, phone: sender, windowEndpoint } = await pair();
 		const controller = new FakeController();

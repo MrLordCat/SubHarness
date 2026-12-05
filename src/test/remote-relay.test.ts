@@ -321,7 +321,7 @@ suite("Remote dev relay", () => {
 			assert.strictEqual(response.headers.get("content-type"), "application/json");
 			assert.strictEqual(response.headers.get("cache-control"), "public, max-age=300");
 			assert.deepStrictEqual(await response.json(), {
-				service: "nodividin-remote", scopes: ["openid", "profile", "offline_access"],
+				service: "nodividin-remote", scopes: ["openid", "profile", "email", "offline_access"],
 				protocol: REMOTE_PROTOCOL_VERSION, minProtocol: REMOTE_MIN_PROTOCOL_VERSION,
 			});
 		} finally {
@@ -334,7 +334,7 @@ suite("Remote dev relay", () => {
 			assert.strictEqual(response.status, 200);
 			assert.deepStrictEqual(await response.json(), {
 				service: "nodividin-remote", issuer: "https://id.example", clientId: "4101",
-				scopes: ["openid", "profile", "offline_access"], protocol: REMOTE_PROTOCOL_VERSION, minProtocol: REMOTE_MIN_PROTOCOL_VERSION,
+				scopes: ["openid", "profile", "email", "offline_access"], protocol: REMOTE_PROTOCOL_VERSION, minProtocol: REMOTE_MIN_PROTOCOL_VERSION,
 			});
 		} finally {
 			await configured.close();

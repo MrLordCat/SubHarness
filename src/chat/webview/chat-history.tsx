@@ -268,6 +268,10 @@ export function ChatHistory({ title, sessions, activeId, activity, activeRunning
 										const active = entry.session.id === activeId;
 										const selected = entry.index === highlight;
 										const state = activityById.get(entry.session.id) ?? (active && activeRunning ? "running" : undefined);
+										const shareTitle = entry.session.remote ? "Stop sharing with Remote" : "Share with Remote (phone and browser)";
+										const shareHint = remoteEnabled
+											? shareTitle
+											: `${shareTitle}. Remote is off: run "SubHarness: Turn Remote On or Off" to turn it on.`;
 										return (
 											<div
 												key={entry.session.id}
@@ -310,8 +314,8 @@ export function ChatHistory({ title, sessions, activeId, activity, activeRunning
 														type="button"
 														class={`history-share${entry.session.remote ? " history-share-on" : ""}`}
 														aria-pressed={entry.session.remote === true}
-														aria-label={entry.session.remote ? `Stop sharing chat "${entry.session.title}"` : `Share chat "${entry.session.title}" with your devices`}
-														title={entry.session.remote ? "Stop sharing with your devices" : "Share with your devices"}
+														aria-label={shareTitle}
+														title={shareHint}
 														onClick={() => onSetRemote(entry.session.id, entry.session.remote !== true)}
 													>
 														⇅

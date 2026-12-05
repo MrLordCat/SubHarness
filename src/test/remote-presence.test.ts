@@ -1,9 +1,9 @@
 import * as assert from "node:assert";
 import { RemoteConnection, RemoteRequestError, type RelayEvent } from "../remote/connection";
-import { createDeviceKeys, openSealed, type DeviceKeys } from "../remote/crypto";
+import { createDeviceKeys, openSealed, seal, type DeviceKeys } from "../remote/crypto";
 import { startDevRelay } from "../remote/dev-relay";
 import { DeviceDirectory } from "../remote/devices";
-import { getBlobPatiently, PresencePublisher, shortenSnapshot } from "../remote/presence";
+import { getBlob, getBlobPatiently, PresencePublisher, putBlob, shortenSnapshot } from "../remote/presence";
 import type { DeviceKind, PresenceDescriptor, RemoteChatSummary, SealedBlob } from "../remote/protocol";
 
 async function until(condition: () => boolean, what: string, ms = 5_000): Promise<void> {
@@ -336,6 +336,36 @@ suite("Remote presence and snapshots", () => {
 		assert.strictEqual(shortenSnapshot(snapshot, 2_000), undefined);
 		assert.strictEqual(shortenSnapshot({ type: "other" }, 2_000), undefined);
 		assert.strictEqual(shortenSnapshot(snapshot, 20_000)?.kept, 1);
+	});
+
+	test("a blob of several parts goes up under one rid and comes back whole", async () => {
+		const window = await side("vscode");
+		const key = `${window.keys.identity.deviceId}/project-1/11111111-1111-4111-8111-111111111111`;
+		const text = JSON.stringify({ type: "init", filler: "x".repeat(2_200_000) });
+		const sealed = await seal(window.keys, { kind: "chat", key }, text, []);
+		assert.ok(JSON.stringify(sealed).length > 2 * 900_000, "three parts or more");
+		const sent: number[] = [];
+		const send = window.connection.send.bind(window.connection);
+		window.connection.send = frame => {
+			if (frame.t === "blob.put") {
+				sent.push(frame.part);
+			}
+			return send(frame);
+		};
+		await putBlob(window.connection, "chat", key, sealed);
+		const parts = Math.ceil(JSON.stringify(sealed).length / 900_000);
+		assert.deepStrictEqual(sent, Array.from({ length: parts }, (_, part) => part));
+		const stored = JSON.parse(await getBlob(window.connection, "chat", key)) as SealedBlob;
+		assert.strictEqual((await openSealed(window.keys, stored, window.keys.identity, { kind: "chat", key })).text, text);
+	});
+
+	test("a refusal of the first part settles a multi-part upload at once", async () => {
+		const window = await side("vscode");
+		const key = "33333333-3333-4333-8333-333333333333/project-1/22222222-2222-4222-8222-222222222222";
+		const sealed = await seal(window.keys, { kind: "chat", key }, "y".repeat(2_000_000), []);
+		const started = Date.now();
+		await assert.rejects(putBlob(window.connection, "chat", key, sealed), (error: unknown) => error instanceof RemoteRequestError && error.code === "forbidden");
+		assert.ok(Date.now() - started < 5_000, "answered, not timed out");
 	});
 
 	test("rate_limited uploads are tried again after a pause, the directory too", async () => {

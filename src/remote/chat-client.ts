@@ -4,7 +4,10 @@
  */
 import type { HostMessage, WebviewMessage } from "../chat/shared/protocol";
 import type { Channel, ChannelCloseReason, ChannelEndpoint } from "./channel";
-import { parseChatChannelEvent, type ChatChannelEvent, type ChatChannelRequest, type RemotePong, type RemoteTaskFile, type RemoteTaskRequest } from "./chat-protocol";
+import {
+	parseChatChannelEvent, type ChatChannelEvent, type ChatChannelRequest, type RemoteFileAnswer, type RemotePong, type RemoteTaskChat, type RemoteTaskFile,
+	type RemoteTaskRequest,
+} from "./chat-protocol";
 import type { RemoteDiagnosticEvent } from "./diagnostics";
 
 type Listener<T> = (value: T) => void;
@@ -100,6 +103,20 @@ export class RemoteChatClient {
 	/** The files a task's agent left for the sender; undefined when the window does not answer in time. */
 	taskFiles(taskId: string, timeoutMs: number): Promise<RemoteTaskFile[] | undefined> {
 		return this.request({ t: "task.files", taskId }, event => event.t === "task.files" && event.taskId === taskId ? event.files : undefined, timeoutMs);
+	}
+
+	/** A text file of the window's workspace a chat link names; undefined when it does not answer in time (an older window). */
+	readFile(target: string, base: string | undefined, timeoutMs: number): Promise<RemoteFileAnswer | undefined> {
+		return this.request(
+			{ t: "file.read", target, ...(base ? { base } : {}) },
+			event => event.t === "file" && event.target === target ? { ...(event.file ? { file: event.file } : {}), ...(event.candidates ? { candidates: event.candidates } : {}), ...(event.reason ? { reason: event.reason } : {}) } : undefined,
+			timeoutMs,
+		);
+	}
+
+	/** The window's newest chats for a task into one; undefined when it does not answer in time (before 2.2.3). */
+	listChats(limit: number, timeoutMs: number): Promise<{ chats: RemoteTaskChat[]; reason?: string } | undefined> {
+		return this.request({ t: "chats.list", limit }, event => event.t === "chats.listed" ? { chats: event.chats, ...(event.reason ? { reason: event.reason } : {}) } : undefined, timeoutMs);
 	}
 
 	/** The tail of the window's Remote events; undefined when it does not answer in time (an older window). */

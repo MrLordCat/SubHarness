@@ -1,5 +1,39 @@
 # Changelog
 
+## 2.2.3 (stable release) - 2026-12-05
+
+- Fixed: offline copies of shared chats over about 900,000 characters never
+  reached the relay, because each part of the upload went out as a request of
+  its own and timed out. All parts now go under one request, so large chats,
+  and the shortened copies of chats over 16 MiB, are saved.
+- Added: pictures and files can be attached on a phone or in a browser. The
+  paperclip opens the device's own file chooser (the camera too), and pasting
+  or dropping works in a browser. A photo over 3.75 MB, more than models take,
+  is scaled down first, in the VS Code chat too. A viewer can attach only the
+  files it uploaded, never other files of the computer.
+- Added: a file an answer links to, such as a Markdown report, opens on the
+  phone or in the browser: the window reads it, Markdown is formatted, other
+  text is shown as is, and **Back** returns through the files opened from it.
+  Only text files inside the window's folders open, at most 1 MiB, and not
+  files whose names suggest secrets.
+- Added: a task to another project can go into one of its existing chats, so
+  its agent works with what that chat knows. `remote_projects` with `project`
+  lists that window's newest chats, and `subagent` with `project` and `chat`
+  (an id or a unique title) adds the task; it runs on that chat's model. A busy
+  chat runs the task as a turn of its own when it is free; Stop withdraws a
+  task that still waits. The report names only that turn's answer and files.
+  The other window keeps its open chat and shows a notice with **Open**. It
+  needs 2.2.3 there; an older window is reported, and no new chat starts
+  instead.
+- Changed: linking names its two codes the way nodividin.ee does: the link
+  code the new device shows and the comparison code both screens show. Device
+  fingerprints read like the site's (`AbCd EfGh IjKl MnOp`), the lists explain
+  how to share a chat with **⇅**, and a VS Code that is not linked yet says
+  so once, with **Link This Device…**.
+- Changed: a sign-in asks for `email` and the scopes the relay publishes, and
+  the nodividin sign-in page opens in VS Code's language when the site has it
+  (English, Estonian, Russian).
+
 ## 2.2.2 (stable release) - 2026-12-05
 
 - Changed: `remote_projects` is short. Online windows come first, closed ones

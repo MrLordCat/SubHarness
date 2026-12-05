@@ -4,8 +4,10 @@
  */
 import * as assert from "node:assert";
 import * as vscode from "vscode";
-import type { RemoteChatConnection, RemoteChatViewer, RemoteDelegatedTask, RemoteSubagentHooks } from "../chat/chat-controller";
-import type { ChatMessage, ChatQuestion, ChatQuestionAnswer, ChatQuestionRequest, ChatSubagentRun, HostMessage } from "../chat/shared/protocol";
+import type { RemoteChatConnection, RemoteChatTask, RemoteChatTaskOutcome, RemoteChatViewer, RemoteDelegatedTask, RemoteSubagentHooks } from "../chat/chat-controller";
+import type { ChatChangeSet, ChatMessage, ChatQuestion, ChatQuestionAnswer, ChatQuestionRequest, ChatSubagentRun, HostMessage } from "../chat/shared/protocol";
+import { parseSubagentInput } from "../chat/tools/subagent-tool";
+import type { RemoteTaskChat } from "../remote/chat-protocol";
 import type { SubagentRequest } from "../chat/tools/types";
 import { ChannelEndpoint } from "../remote/channel";
 import { ChatChannelHost, type ChatChannelHostOptions, type RemoteTaskDecision } from "../remote/chat-host";
@@ -67,6 +69,16 @@ class FakeController {
 	withTool = true;
 	/** The next turn asks these first and waits for the answers. */
 	ask?: ChatQuestion[];
+	/** Where tasks may go, as presence says; undefined like a window before 2.2.3. */
+	targets: Array<"new" | "chat"> | undefined;
+	/** The chats a chats.list answers with. */
+	readonly listed: RemoteTaskChat[] = [];
+	readonly chatTasks: RemoteChatTask[] = [];
+	/** A task into a chat waits there (the chat is busy) and never starts. */
+	queueTasks = false;
+	/** The chat's change set before a task's turn, and after it. */
+	initChanges?: ChatChangeSet;
+	turnChanges?: ChatChangeSet;
 	/** The question the running turn waits on, with the turn's messages so far. */
 	pending?: { request: ChatQuestionRequest; live: ChatMessage[]; resolve(answers: ChatQuestionAnswer[] | undefined): void };
 
@@ -125,6 +137,23 @@ class FakeConnection implements RemoteChatConnection {
 		return type === "stop";
 	}
 
+	async addTask(task: RemoteChatTask): Promise<RemoteChatTaskOutcome> {
+		this.controller.chatTasks.push(task);
+		const chat = this.controller.listed.find(item => item.id === task.chatId);
+		if (!chat) {
+			return { code: "chat_not_found", reason: "No such chat." };
+		}
+		this.controller.chats.set(task.chatId, chat.title);
+		this.sessionId = task.chatId;
+		this.viewer.post(initMessage(task.chatId, chat.title, structuredClone(this.controller.history), this.controller.initChanges ? { changes: this.controller.initChanges } : {}));
+		if (this.controller.queueTasks) {
+			this.viewer.post({ type: "run", run: { running: true } });
+			return { chatId: task.chatId, queued: true };
+		}
+		void this.answer(task.prompt);
+		return { chatId: task.chatId, queued: false };
+	}
+
 	async startDelegated(task: RemoteDelegatedTask): Promise<string | undefined> {
 		this.controller.delegated.push(task);
 		const title = `⇄ ${task.description}`;
@@ -153,6 +182,9 @@ class FakeConnection implements RemoteChatConnection {
 		if (this.controller.withTool) {
 			viewer.post({ type: "partAdded", messageId: assistant, part: { kind: "toolCall", callId: `c-${turn}`, name: "read_file", input: { path: "src/a.ts" } } });
 			viewer.post({ type: "partAdded", messageId: assistant, part: { kind: "toolResult", callId: `c-${turn}`, text: "contents of a" } });
+		}
+		if (this.controller.turnChanges) {
+			viewer.post({ type: "changes", changes: this.controller.turnChanges });
 		}
 		let reply = this.controller.answerText;
 		const questions = this.controller.ask;
@@ -240,7 +272,11 @@ suite("remote tasks sender", () => {
 
 	function serve(window: Side, controller: FakeController, extra: Partial<ChatChannelHostOptions> = {}): Receiver {
 		const accept = { mode: "allow" as "off" | "ask" | "allow" };
-		const host = new ChatChannelHost({ endpoint: window.endpoint, controller, mergeMs: 5, tasks: async () => controller.decision, ...extra });
+		const host = new ChatChannelHost({
+			endpoint: window.endpoint, controller, mergeMs: 5, tasks: async () => controller.decision,
+			chats: async limit => controller.targets?.includes("chat") ? controller.listed.slice(0, limit) : undefined, openAnyChat: () => true,
+			...extra,
+		});
 		const presence = new PresencePublisher({
 			connection: window.connection, directory: window.directory, keys: window.keys, presenceMs: 5, snapshotMs: 5,
 			source: {
@@ -248,6 +284,7 @@ suite("remote tasks sender", () => {
 				chats: async () => [...controller.chats].map(([id, title], index) => ({ id, title, state: "idle" as const, updatedAt: index })),
 				acceptTasks: () => accept.mode,
 				taskModels: () => [{ id: "m1", label: "Model One" }],
+				taskTargets: () => controller.targets,
 				snapshot: async chatId => initMessage(chatId, controller.chats.get(chatId) ?? "Shown chat"),
 			},
 		});
@@ -475,6 +512,81 @@ suite("remote tasks sender", () => {
 		assert.deepStrictEqual(parseAnswers(question, "beta"), [{ header: "Pick", selected: ["Beta"] }]);
 		assert.deepStrictEqual(parseAnswers(question, "Pick: alpha; gamma"), [{ header: "Pick", selected: ["Alpha", "Gamma"] }]);
 		assert.deepStrictEqual(parseAnswers(question, "something else\non two lines"), [{ header: "Pick", selected: [], freeform: "something else\non two lines" }]);
+	});
+
+	/** A window that takes tasks into its chats, with one earlier turn in the chat "Parser work". */
+	async function chatWindow(extraChats: RemoteTaskChat[] = []): Promise<{ controller: FakeController; tasks: RemoteTaskRunner; view: RemoteAccountView }> {
+		const { a, b } = await windows();
+		const controller = new FakeController();
+		controller.targets = ["new", "chat"];
+		controller.withTool = false;
+		controller.listed.push({ id: CHAT, title: "Parser work", state: "idle", updatedAt: Date.now(), model: "GPT-6 Luna", shared: false, delegated: false }, ...extraChats);
+		const earlier = (id: string, role: ChatMessage["role"], text: string): ChatMessage => ({ id, role, turn: 1, createdAt: 0, parts: [{ kind: "text", text }] });
+		controller.history.push(earlier("u-0", "user", "Earlier question"), earlier("a-0", "assistant", "Earlier answer"));
+		const receiver = serve(b, controller);
+		await receiver.presence.flush();
+		const view = account(a);
+		await until(() => projectOf(view)?.taskTargets.includes("chat") === true, "chat tasks listed");
+		return { controller, tasks: runner(view), view };
+	}
+
+	test("a task goes into an existing chat named by its title and reports only its own turn and files", async () => {
+		const { controller, tasks } = await chatWindow();
+		controller.initChanges = { files: [{ id: "f-old", path: "src/old.ts", status: "modified", additions: 1 }], sinceTurn: [] };
+		controller.turnChanges = { files: [...controller.initChanges.files, { id: "f-new", path: "src/new.ts", status: "added", additions: 3 }], sinceTurn: [] };
+		const listed = await tasks.describeProjects("ai-agent-bridge");
+		assert.match(listed, new RegExp(`Chats of "ai-agent-bridge", newest first\\..*\\n- ${CHAT} "Parser work": idle, just now; GPT-6 Luna`));
+
+		const report = await tasks.run(source("Fix", "Fix the parser", { project: "ai-agent-bridge", chat: "parser work" }), hooks("c-1"), token());
+		assert.match(report, /Done: fixed X/);
+		assert.ok(!report.includes("Earlier answer"), report);
+		assert.match(report, /Changed files: src\/new\.ts\n/);
+		assert.deepStrictEqual(controller.chatTasks.map(task => ({ chatId: task.chatId, prompt: task.prompt })), [{ chatId: CHAT, prompt: "Fix the parser" }]);
+		assert.strictEqual(controller.delegated.length, 0, "no new chat");
+	});
+
+	test("a task into a chat of a window before 2.2.3 fails at once and starts nothing", async () => {
+		const { a, b } = await windows();
+		const controller = new FakeController();
+		const receiver = serve(b, controller);
+		await receiver.presence.flush();
+		const view = account(a);
+		await until(() => projectOf(view)?.online === true, "project listed online");
+		await assert.rejects(runner(view).run(source("x", "y", { project: "ai-agent-bridge", chat: "Parser work" }), hooks("c-2"), token()),
+			/runs SubHarness test, which takes tasks only into new chats; tasks into existing chats need SubHarness 2\.2\.3 there/);
+		assert.strictEqual(controller.delegated.length + controller.chatTasks.length, 0);
+		assert.ok(!(await runner(view).describeProjects("ai-agent-bridge")).includes("Chats of"), "no chat list from an older window");
+	});
+
+	test("an ambiguous or unknown title and a chat that runs another project's task are refused before anything is sent", async () => {
+		const other = "22222222-2222-4222-8222-222222222222";
+		const delegated = "33333333-3333-4333-8333-333333333333";
+		const { controller, tasks } = await chatWindow([
+			{ id: other, title: "parser work", state: "running", updatedAt: 0, shared: true, delegated: false },
+			{ id: delegated, title: "⇄ Their task", state: "idle", updatedAt: 0, shared: true, delegated: true },
+		]);
+		await assert.rejects(tasks.run(source("x", "y", { project: "ai-agent-bridge", chat: "Parser work" }), hooks("c-3"), token()),
+			new RegExp(`Several chats of project "ai-agent-bridge" are titled "Parser work": ${CHAT} "Parser work"; ${other} "parser work"\\. Pass chat with one of these ids\\.`));
+		await assert.rejects(tasks.run(source("x", "y", { project: "ai-agent-bridge", chat: delegated }), hooks("c-4"), token()), /runs a task from another project, so it takes no tasks/);
+		await assert.rejects(tasks.run(source("x", "y", { project: "ai-agent-bridge", chat: "Nothing" }), hooks("c-5"), token()), /has no chat "Nothing" among its newest/);
+		assert.strictEqual(controller.chatTasks.length, 0);
+		assert.throws(() => parseSubagentInput({ prompt: "p", project: "x", chat: "c", model: "m" }, []), /runs on that chat's model/);
+		assert.throws(() => parseSubagentInput({ prompt: "p", chat: "c" }, []), /chat goes with project/);
+	});
+
+	test("Stop withdraws a task still waiting in a busy chat instead of stopping the turn there", async () => {
+		const { controller, tasks } = await chatWindow();
+		controller.queueTasks = true;
+		const stop = new vscode.CancellationTokenSource();
+		cleanups.push(() => stop.dispose());
+		const updates: ChatSubagentRun[] = [];
+		const running = tasks.run(source("Fix", "Fix it", { project: "ai-agent-bridge", chat: CHAT }), hooks("c-6", updates), stop.token);
+		await until(() => updates.some(run => run.steps.some(step => step.kind === "notice" && step.text?.startsWith("Queued in chat \"Parser work\""))), "the queued notice");
+		stop.cancel();
+		await assert.rejects(running, (error: unknown) => error instanceof vscode.CancellationError);
+		const taskId = controller.chatTasks[0].taskId;
+		await until(() => controller.handled.some(item => (item.message as { type?: string; id?: string }).type === "removeQueued" && (item.message as { id?: string }).id === taskId), "the task withdrawn");
+		assert.ok(!controller.handled.some(item => (item.message as { type?: string }).type === "stop"), "the turn there runs on");
 	});
 
 	test("cancelling stops the remote turn and rejects with CancellationError", async () => {
@@ -716,7 +828,7 @@ suite("remote tasks list", () => {
 		return {
 			ref: `dev/${extra.projectKey ?? "key"}`, deviceId: "dev", projectKey: "key", project: "app", machine: "box", app: "vscode/2.2.2",
 			protocol: 1, online: true, compatible: true, chats: [], acceptTasks: "allow", taskModels: [{ id: "m1", label: "Model One" }],
-			updatedAt: NOW, ...extra,
+			taskTargets: ["new"], updatedAt: NOW, ...extra,
 		};
 	}
 

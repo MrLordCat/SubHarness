@@ -21,7 +21,7 @@ import { CLOSE_SUBAGENT_TOOL_NAME, REMOTE_SUBAGENT_PREFIX, SUBAGENT_TOOL_NAME, s
 import { LIST_TOOLS_TOOL_NAME, MAX_REQUESTED_TOOLS, REQUEST_TOOLS_TOOL_NAME, shortToolDescription, toolsArriveMidTurn } from "./tools/tool-access-tools";
 import { groupModels, modelProvider, subagentThinking, thinkingOptions } from "./shared/model-groups";
 import type { RemoteChatSummary } from "../remote/protocol";
-import { REMOTE_TASK_MAX_DEPTH, REMOTE_VIEWER_COMMANDS } from "../remote/chat-protocol";
+import { REMOTE_TASK_MAX_DEPTH, REMOTE_VIEWER_COMMANDS, type RemoteTaskChat, type RemoteTaskDeclineCode } from "../remote/chat-protocol";
 import {
 	appendChatText,
 	CHAT_MEMORY_CONTENT_MAX_CHARS,
@@ -260,6 +260,8 @@ interface RunningTurn {
 	cleaningRetryAt?: number;
 	/** Run-status line, e.g. which background subagents the finished answer still waits for. */
 	detail?: string;
+	/** The turn runs a task another project's agent added to this chat; it hands tasks on as a ⇄ chat would. */
+	delegated?: { project: string; machine: string; ref?: string; depth: number };
 }
 
 interface SessionRuntime {
@@ -279,6 +281,8 @@ interface SessionRuntime {
 	finished: boolean;
 	/** Messages sent while the chat worked; each goes out after the current tool round. */
 	queued: ChatQueuedMessage[];
+	/** Tasks other projects added while the chat worked; each runs as a turn of its own once the chat is free. */
+	tasks: RemoteChatTask[];
 	/** Attempts before the auto-continuation now running; undefined while a turn the user started runs. */
 	autoAttempt?: number;
 	/** Subagents kept open for follow-up tasks, by id; saved beside the chat log. */
@@ -786,6 +790,8 @@ export interface RemoteChatViewer {
 	post(message: HostMessage): void;
 	/** The open chat went away: it was deleted, or it is no longer shared. */
 	closed?(sessionId: string, reason: "deleted" | "unshared"): void;
+	/** Another VS Code window that may add tasks here: it opens any chat, shared or not. */
+	opensAnyChat?(): boolean;
 }
 
 /** One remote viewer's connection to this window's chats. */
@@ -807,6 +813,11 @@ export interface RemoteChatConnection extends vscode.Disposable {
 	 * first message; the chat id, or undefined when Remote is off or the model is unknown.
 	 */
 	startDelegated?(task: RemoteDelegatedTask): Promise<string | undefined>;
+	/**
+	 * Adds a task to an existing chat and opens it for this viewer, without switching the window's chat. A busy chat
+	 * runs it as a turn of its own once it is free.
+	 */
+	addTask?(task: RemoteChatTask): Promise<RemoteChatTaskOutcome>;
 }
 
 export interface RemoteSubagentHooks {
@@ -857,6 +868,15 @@ export interface RemoteDelegatedTask {
 	files?: string[];
 }
 
+/** A task from another project's agent into an existing chat of this window (since 2.2.3); it runs on that chat's model. */
+export interface RemoteChatTask extends Omit<RemoteDelegatedTask, "modelId" | "taskId"> {
+	chatId: string;
+	/** The sender's task id; Stop there removes a task that still waits by it. */
+	taskId: string;
+}
+
+export type RemoteChatTaskOutcome = { chatId: string; queued: boolean } | { code: RemoteTaskDeclineCode; reason: string };
+
 /** Something in a chat marked Remote wants the user; RemoteService turns it into a push. */
 export interface RemoteChatNotice {
 	sessionId: string;
@@ -866,15 +886,17 @@ export interface RemoteChatNotice {
 }
 
 /** The first message of a delegated chat: who asks, the task, its files, and the report the sender's agent waits for. */
-export function delegatedTaskText(task: Pick<RemoteDelegatedTask, "prompt" | "from" | "taskId" | "files" | "depth">): string {
+export function delegatedTaskText(task: Pick<RemoteDelegatedTask, "prompt" | "from" | "taskId" | "files" | "depth">, inChat = false): string {
 	const folder = task.taskId ? `.subharness/remote/${task.taskId}` : undefined;
 	return [
-		`Task from the agent of project "${task.from.project}" on ${task.from.machine}:`,
+		inChat
+			? `⇄ Task from the agent of project "${task.from.project}" (${task.from.machine}):`
+			: `Task from the agent of project "${task.from.project}" on ${task.from.machine}:`,
 		"",
 		task.prompt,
 		"",
 		...(task.files?.length ? [`Files sent with the task: ${task.files.join(", ")}.`, ""] : []),
-		"Do it in this project. End with a short report for that agent: what you did, what you found, which files you changed, and what is left open.",
+		`${inChat ? "Do it in this chat, with what you know from it." : "Do it in this project."} End with a short report for that agent: what you did, what you found, which files you changed, and what is left open.`,
 		"Questions you ask with ask_questions reach that agent first; its user may answer them too.",
 		...((task.depth ?? 1) < REMOTE_TASK_MAX_DEPTH
 			? [`Work that belongs in that project can go back to it as a task: subagent with project "${task.from.project}" (that task cannot go further).`]
@@ -886,23 +908,14 @@ export function delegatedTaskText(task: Pick<RemoteDelegatedTask, "prompt" | "fr
 /** Kept here for the window's callers; the allowlist itself lives with the chat channel protocol. */
 export { REMOTE_VIEWER_COMMANDS };
 
-/**
- * What a remote command may carry. Always allow is granted only at the desktop, and attachments are dropped:
- * an attachment names a file on this machine, which a viewer elsewhere has no business choosing.
- */
-function remoteSafe(message: WebviewMessage): WebviewMessage {
-	switch (message.type) {
-		case "approve":
-			return { ...message, always: false };
-		case "send":
-		case "editMessage": {
-			const copy = { ...message };
-			delete copy.attachments;
-			return copy;
-		}
-		default:
-			return message;
-	}
+/** Uploads a viewer may still attach; older ones drop out of its list (the files stay with the pasted files). */
+const MAX_REMOTE_UPLOADS = 50;
+
+function chatState(runtime: SessionRuntime | undefined): RemoteChatSummary["state"] {
+	return !runtime ? "idle"
+		: runtime.approvals.size > 0 ? "approval"
+			: runtime.questions.size > 0 ? "question"
+				: runtime.running || runtime.preparing || runtime.busy ? "running" : "idle";
 }
 
 interface RemoteClient {
@@ -910,6 +923,8 @@ interface RemoteClient {
 	sessionId?: string;
 	/** Command types already refused for this client; an old web client keeps sending drafts, say it once. */
 	refused?: Set<string>;
+	/** Files this viewer uploaded with pasteFiles, by uri: the only attachments its send may carry. */
+	uploads?: Map<string, ChatAttachment>;
 }
 
 /** Where a command came from: the window's webviews share the window's open chat, a remote viewer has its own. */
@@ -1046,8 +1061,8 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 			client.sessionId = undefined;
 			if (sessionId !== undefined) {
 				await this._ensureModels();
-				const meta = await this._deps.store.get(sessionId);
-				if (meta?.remote) {
+				const meta = await this._deps.store.get(sessionId).catch(() => undefined);
+				if (meta?.remote || (meta && client.viewer.opensAnyChat?.() === true)) {
 					const runtime = await this._runtime(meta);
 					if (runtime.running) {
 						this._flushDelta(runtime.running);
@@ -1101,6 +1116,27 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 				this._log("remote.task.started", { promptChars: task.prompt.length });
 				return await this._handleRemote(client, { type: "send", text: delegatedTaskText(task) }) ? shared.id : undefined;
 			},
+			addTask: async task => {
+				if (disposed || this._disposed || !this._remoteEnabled()) {
+					return { code: "tasks_off", reason: "Remote is off in that window." };
+				}
+				const meta = await this._deps.store.get(task.chatId).catch(() => undefined);
+				if (meta?.delegatedFrom) {
+					return { code: "chat_delegated", reason: `Chat "${meta.title}" runs a task from project "${meta.delegatedFrom.project}"; it takes no tasks from other projects.` };
+				}
+				const runtime = meta && await open(meta.id) ? this._runtimes.get(meta.id) : undefined;
+				if (!runtime) {
+					return { code: "chat_not_found", reason: "That chat is not in that window any more." };
+				}
+				const queued = runtime.busy || runtime.running !== undefined || runtime.preparing !== undefined || runtime.queued.length > 0 || runtime.tasks.length > 0;
+				if (queued) {
+					runtime.tasks.push(task);
+				} else {
+					void this._runTask(runtime, task).catch(error => this._log("remote.task.run_failed", { message: errorMessage(error) }));
+				}
+				this._log("remote.task.added", { queued, promptChars: task.prompt.length });
+				return { chatId: runtime.meta.id, queued };
+			},
 			handle: message => {
 				const parsed = parseWebviewMessage(message);
 				if (!parsed) {
@@ -1131,12 +1167,30 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 		const listed = await this._deps.store.list();
 		return listed.filter(meta => meta.remote).map(meta => {
 			const runtime = this._runtimes.get(meta.id);
-			const state: RemoteChatSummary["state"] = !runtime ? "idle"
-				: runtime.approvals.size > 0 ? "approval"
-					: runtime.questions.size > 0 ? "question"
-						: runtime.running || runtime.preparing ? "running" : "idle";
-			return { id: meta.id, title: runtime?.meta.title ?? meta.title, state, updatedAt: runtime?.meta.updatedAt ?? meta.updatedAt };
+			return { id: meta.id, title: runtime?.meta.title ?? meta.title, state: chatState(runtime), updatedAt: runtime?.meta.updatedAt ?? meta.updatedAt };
 		});
+	}
+
+	/** The newest chats, shared or not, for another VS Code window of the account that adds a task to one. */
+	async taskChats(limit: number): Promise<RemoteTaskChat[]> {
+		await this._ensureModels();
+		return (await this._deps.store.list()).slice(0, limit).map(meta => this._taskChat(meta));
+	}
+
+	/** One chat as taskChats lists it; undefined when there is no such chat. */
+	async taskChat(chatId: string): Promise<RemoteTaskChat | undefined> {
+		const meta = await this._deps.store.get(chatId).catch(() => undefined);
+		return meta ? this._taskChat(meta) : undefined;
+	}
+
+	private _taskChat(meta: ChatSessionMeta): RemoteTaskChat {
+		const runtime = this._runtimes.get(meta.id);
+		const modelId = runtime?.meta.modelId ?? meta.modelId;
+		const model = modelId === undefined ? undefined : this._models.find(candidate => candidate.id === modelId)?.name ?? modelId;
+		return {
+			id: meta.id, title: runtime?.meta.title ?? meta.title, state: chatState(runtime), updatedAt: runtime?.meta.updatedAt ?? meta.updatedAt,
+			...(model ? { model } : {}), shared: meta.remote === true, delegated: meta.delegatedFrom !== undefined,
+		};
 	}
 
 	/**
@@ -1185,10 +1239,62 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 		this._log("remote.chat.command", { type: message.type });
 		// Runs like a command from the window's webview: a turn takes as long as it takes, and the viewer's next
 		// command (an approval, Stop) must not wait behind it.
-		void this._handle({ kind: "remote", client }, remoteSafe(message)).catch(error => {
+		void this._handle({ kind: "remote", client }, this._remoteSafe(client, message)).catch(error => {
 			this._log("remote.chat.handler_failed", { type: message.type, message: errorMessage(error) });
 		});
 		return true;
+	}
+
+	/**
+	 * What a remote command may carry. Always allow is granted only at the desktop. An attachment names a file on
+	 * this machine, which a viewer elsewhere has no business choosing: it keeps only the files it uploaded itself
+	 * and, in an edit, the ones the message already had.
+	 */
+	private _remoteSafe(client: RemoteClient, message: WebviewMessage): WebviewMessage {
+		switch (message.type) {
+			case "approve":
+				return { ...message, always: false };
+			case "send": {
+				const { attachments: given, ...rest } = message;
+				const attachments = this._remoteAttachments(client, given);
+				return attachments.length > 0 ? { ...rest, attachments } : rest;
+			}
+			case "editMessage": {
+				const { attachments: given, ...rest } = message;
+				if (given === undefined) {
+					return rest;
+				}
+				const runtime = client.sessionId ? this._runtimes.get(client.sessionId) : undefined;
+				const had = runtime?.messages.find(item => item.id === message.messageId)?.attachments ?? [];
+				return { ...rest, attachments: this._remoteAttachments(client, given, had) };
+			}
+			default:
+				return message;
+		}
+	}
+
+	/** The window's own copies of the attachments a viewer names, matched by uri; any other is dropped. */
+	private _remoteAttachments(client: RemoteClient, given: readonly ChatAttachment[] | undefined, had: readonly ChatAttachment[] = []): ChatAttachment[] {
+		const known = new Map<string, ChatAttachment>(had.map(attachment => [attachment.uri, attachment]));
+		for (const [uri, attachment] of client.uploads ?? []) {
+			known.set(uri, attachment);
+		}
+		const kept = (given ?? []).flatMap(attachment => known.get(attachment.uri) ?? []);
+		if (kept.length < (given?.length ?? 0)) {
+			this._log("remote.chat.attachments_dropped", { dropped: (given?.length ?? 0) - kept.length });
+		}
+		return kept;
+	}
+
+	private _rememberUploads(client: RemoteClient, attachments: readonly ChatAttachment[]): void {
+		const uploads = client.uploads ?? (client.uploads = new Map());
+		for (const attachment of attachments) {
+			uploads.delete(attachment.uri);
+			uploads.set(attachment.uri, attachment);
+		}
+		for (const uri of [...uploads.keys()].slice(0, Math.max(0, uploads.size - MAX_REMOTE_UPLOADS))) {
+			uploads.delete(uri);
+		}
 	}
 
 	private _watchedRemotely(sessionId: string): boolean {
@@ -1211,7 +1317,8 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 	/** Remote viewers of a chat that was deleted or is no longer shared lose it. */
 	private _closeRemoteViewers(sessionId: string, reason: "deleted" | "unshared"): void {
 		for (const client of this._remoteClients) {
-			if (client.sessionId !== sessionId) {
+			// Another window following a task there may keep a chat that is no longer shared with phones.
+			if (client.sessionId !== sessionId || (reason === "unshared" && client.viewer.opensAnyChat?.() === true)) {
 				continue;
 			}
 			client.sessionId = undefined;
@@ -1481,7 +1588,7 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 
 	/** A chat that still works stays in memory; an idle untouched one would only clutter the history. */
 	private async _leave(runtime: SessionRuntime): Promise<void> {
-		if (runtime.running || runtime.busy || runtime.approvals.size > 0 || runtime.questions.size > 0 || runtime.queued.length > 0) {
+		if (runtime.running || runtime.busy || runtime.approvals.size > 0 || runtime.questions.size > 0 || runtime.queued.length > 0 || runtime.tasks.length > 0) {
 			return;
 		}
 		// Another view still shows it: the window, or a remote viewer.
@@ -1586,6 +1693,12 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 				return;
 			case "removeQueued": {
 				const runtime = await target();
+				const tasks = runtime?.tasks.filter(task => task.taskId !== message.id);
+				if (runtime && tasks && tasks.length !== runtime.tasks.length) {
+					runtime.tasks = tasks;
+					this._log("remote.task.withdrawn", {});
+					return;
+				}
 				const queued = runtime?.queued.filter(entry => entry.id !== message.id);
 				if (runtime && queued && queued.length !== runtime.queued.length) {
 					runtime.queued = queued;
@@ -1609,6 +1722,10 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 			}
 			case "pasteFiles": {
 				const added = await this._deps.attachments?.savePasted?.(message.files) ?? [];
+				if (source.kind === "remote") {
+					this._rememberUploads(source.client, added);
+					this._log("remote.chat.uploaded", { files: added.length });
+				}
 				if (added.length) {
 					this._reply(source, { type: "attachmentsAdded", attachments: added, ...(message.target ? { target: message.target } : {}) });
 				}
@@ -1826,10 +1943,15 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 
 	/** Sends what was queued during the turn just gone; the chat may be working in the background. */
 	private _deliverQueued(runtime: SessionRuntime): void {
-		if (this._disposed || runtime.busy || runtime.running || runtime.queued.length === 0) {
+		if (this._disposed || runtime.busy || runtime.running || (runtime.queued.length === 0 && runtime.tasks.length === 0)) {
 			return;
 		}
 		if (this._runtimes.get(runtime.meta.id) !== runtime) {
+			return;
+		}
+		const task = runtime.queued.length === 0 ? runtime.tasks.shift() : undefined;
+		if (task) {
+			void this._runTask(runtime, task).catch(error => this._log("remote.task.run_failed", { message: errorMessage(error) }));
 			return;
 		}
 		const taken = runtime.queued;
@@ -1854,6 +1976,20 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 				}
 			}
 		})().catch(error => this._log("chat.queue.deliver_failed", { message: errorMessage(error) }));
+	}
+
+	/** A task another project added, as a turn of its own in its chat: the chat's model, marked as that project's. */
+	private async _runTask(runtime: SessionRuntime, task: RemoteChatTask): Promise<void> {
+		runtime.busy = true;
+		try {
+			this._log("remote.task.turn", { promptChars: task.prompt.length });
+			await this._sendTurn(runtime, delegatedTaskText(task, true), undefined, undefined, undefined, undefined, {
+				project: task.from.project, machine: task.from.machine, ...(task.from.ref ? { ref: task.from.ref } : {}), depth: task.depth ?? 1,
+			});
+		} finally {
+			runtime.busy = false;
+			this._deliverQueued(runtime);
+		}
 	}
 
 	private async _resolveChanges(runtime: SessionRuntime | undefined, action: "keep" | "undo", ids: readonly string[] | undefined): Promise<void> {
@@ -2024,6 +2160,7 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 		continuation?: ChatContinuation,
 		/** A model other than the selected one; auto-continue keeps the model that hit the limit. */
 		modelOverride?: string,
+		delegated?: RunningTurn["delegated"],
 	): Promise<void> {
 		await this._ensureModels();
 		const messages = runtime.messages;
@@ -2106,6 +2243,7 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 				persistedParts: 0,
 				buffer: undefined,
 				timer: undefined,
+				...(delegated ? { delegated } : {}),
 			};
 			runtime.running = running;
 			runtime.preparing = undefined;
@@ -2604,7 +2742,7 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 	/** A subagent task in another project's window; its card shows that chat's tool calls and text. */
 	private async _runRemoteSubagent(running: RunningTurn, callId: string, request: SubagentRequest, token: vscode.CancellationToken, onWaiting?: (waiting: string | undefined) => void): Promise<string> {
 		const runtime = running.runtime;
-		const from = runtime.meta.delegatedFrom;
+		const from = runtime.meta.delegatedFrom ?? running.delegated;
 		if (from && (from.depth ?? 1) >= REMOTE_TASK_MAX_DEPTH) {
 			throw new Error(`This chat runs a task that project "${from.project}" handed back, so it cannot hand tasks on. Do the work here, or report back what is needed.`);
 		}
@@ -3811,6 +3949,7 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 			questions: new Map(),
 			finished: false,
 			queued: [],
+			tasks: [],
 			subagents: new Map((await this._loadSubagents(meta.id)).map(entry => [entry.id, entry])),
 		};
 		this._runtimes.set(meta.id, runtime);

@@ -1,14 +1,19 @@
 /** The client's screens: connection state, linking, machines → projects → chats, and the chat itself. */
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 
+import type { ChatAttachmentTarget } from "../chat/shared/protocol";
 import { App } from "../chat/webview/app";
+import { readPastedFiles } from "../chat/webview/pasted-files";
 import { ChatStore } from "../chat/webview/store";
 import { REMOTE_VIEWER_COMMANDS } from "../remote/chat-protocol";
 import type { RemoteChatView, RemoteChatViewState, RemoteMachine, RemoteProject } from "../remote/client-session";
 import { isAccountReset, type RemoteConnectionState } from "../remote/connection";
+import { formatFingerprint } from "../remote/crypto";
 import { LinkError } from "../remote/linking";
 import { REMOTE_PROTOCOL_VERSION, type DeviceIdentity, type RemoteChatSummary } from "../remote/protocol";
 import type { RemoteClient } from "./client";
+import { pickFiles } from "./file-picker";
+import { FileViewer, type OpenedFile } from "./file-viewer";
 import { forgetKeys } from "./keys";
 import { setChatSink } from "./vscode-shim";
 
@@ -135,7 +140,7 @@ function Stopped({ client, state }: { client: RemoteClient; state: Extract<Remot
 	return (
 		<div class="remote-card">
 			<p>The relay refused this device: {state.message}</p>
-			<p class="remote-muted">If this device was removed from your account, forget it and link it again.</p>
+			<p class="remote-muted">If it was removed by one of your devices or blocked on nodividin.ee, forget this device, then link it again from a device that already works.</p>
 			<button class="remote-button" onClick={() => void forgetKeys(client.host).then(() => location.reload())}>Forget this device</button>
 		</div>
 	);
@@ -147,6 +152,7 @@ function LinkThisDevice({ client }: { client: RemoteClient }) {
 	const [error, setError] = useState<string | undefined>(undefined);
 	const abort = useRef<AbortController | undefined>(undefined);
 	useEffect(() => () => abort.current?.abort(), []);
+	const fingerprint = client.directory.current?.devices.find(device => device.self)?.fingerprint;
 	const start = (): void => {
 		abort.current?.abort();
 		const controller = new AbortController();
@@ -163,19 +169,20 @@ function LinkThisDevice({ client }: { client: RemoteClient }) {
 	return (
 		<div class="remote-card">
 			<h2>Link this {kindLabel(client.keys.identity.kind)}</h2>
-			<p>Your chats are end-to-end encrypted. A device you already use has to let this one in.</p>
+			<p>Your chats are end-to-end encrypted. The first device of an account trusts itself; every later device is let in by a device that already works.</p>
 			{code ? (
 				<>
-					<p>In VS Code, run <b>SubHarness: Link Another Device to Remote</b> and enter:</p>
+					<p><b>1.</b> This is the link code. It works for 5 minutes.</p>
 					<p class="remote-code">{code}</p>
+					<p><b>2.</b> Enter it on a device that already works: in VS Code <b>Remote → Link Another Device…</b> (or <b>SubHarness: Link Another Device to Remote</b>), in a linked browser <b>Link a device</b>.</p>
 					{comparison
-						? <p>Check that VS Code shows <b class="remote-code-small">{comparison.slice(0, 3)} {comparison.slice(3)}</b>, then confirm there.</p>
-						: <p class="remote-muted">The code works for 5 minutes.</p>}
+						? <p><b>3.</b> Both screens show the same 6 digits: <b class="remote-code-small">{comparison.slice(0, 3)} {comparison.slice(3)}</b>. Compare them and confirm on the other device; here they are not entered.</p>
+						: <p><b>3.</b> Both screens will show the same 6 digits. Compare them and confirm on the other device; here they are not entered.</p>}
 					<button class="remote-button remote-button-secondary" onClick={() => { abort.current?.abort(); setCode(undefined); }}>Cancel</button>
 				</>
 			) : <button class="remote-button" onClick={start}>Show a link code</button>}
 			{error && <p class="remote-error">{error}</p>}
-			<p class="remote-muted">Device ID: {client.keys.identity.deviceId.slice(0, 8)}</p>
+			{fingerprint ? <p class="remote-muted">Fingerprint: {formatFingerprint(fingerprint)}</p> : null}
 		</div>
 	);
 }
@@ -206,7 +213,7 @@ function LinkAnother({ client, onDone }: { client: RemoteClient; onDone(): void 
 			<h2>Link a device</h2>
 			{question ? (
 				<>
-					<p>Link this {kindLabel(question.peer.kind)} only if it shows <b class="remote-code-small">{question.code.slice(0, 3)} {question.code.slice(3)}</b>.</p>
+					<p>The new {kindLabel(question.peer.kind)} must show <b class="remote-code-small">{question.code.slice(0, 3)} {question.code.slice(3)}</b>. Link only if both match.</p>
 					<p class="remote-muted">A linked device reads your shared chats and acts in them, including approving commands.</p>
 					<div class="remote-row">
 						<button class="remote-button" onClick={() => answer(true)}>Link</button>
@@ -215,7 +222,7 @@ function LinkAnother({ client, onDone }: { client: RemoteClient; onDone(): void 
 				</>
 			) : (
 				<form onSubmit={submit}>
-					<p>Enter the code the new device shows.</p>
+					<p>Enter the 10-character link code the new device shows.</p>
 					<input class="remote-input" value={typed} placeholder="ABCDE-12345" autocapitalize="characters" autocomplete="off"
 						onInput={event => setTyped((event.target as HTMLInputElement).value)} disabled={busy} />
 					<div class="remote-row">
@@ -241,8 +248,8 @@ function Lists({ client, machines, now, onOpen }: { client: RemoteClient; machin
 			)}
 			{machines.length === 0 && (
 				<div class="remote-card">
-					<p>No shared chats yet.</p>
-					<p class="remote-muted">In VS Code, turn on Remote and mark a chat with ⇅ in the chat history.</p>
+					<p>No shared chats yet. In VS Code, open the chat history and click ⇅ on a chat to share it.</p>
+					<p class="remote-muted">Only shared chats appear here, and they are live while their VS Code window is open.</p>
 				</div>
 			)}
 			{machines.map(machine => (
@@ -268,6 +275,7 @@ function Project({ project, now, onOpen }: { project: RemoteProject; now: number
 					<button class="remote-button remote-button-small" onClick={() => onOpen({ ref: project.ref, create: true, title: "New chat" })}>New chat</button>
 				)}
 			</div>
+			{project.chats.length === 0 && <p class="remote-muted">No shared chats yet: click ⇅ on a chat in VS Code.{project.online && project.compatible ? " New chat creates a shared chat." : ""}</p>}
 			<ul class="remote-chats">
 				{project.chats.map(chat => (
 					<li key={chat.id}>
@@ -295,8 +303,57 @@ function ChatScreen({ client, target, onBack }: { client: RemoteClient; target: 
 	const store = useMemo(() => new ChatStore(), [target]);
 	const view = useMemo<RemoteChatView>(() => "create" in target ? client.account.newChat(target.ref) : client.account.openChat(target.ref, target.chatId), [client, target]);
 	const [state, setState] = useState<RemoteChatViewState>(view.state);
+	const [files, setFiles] = useState<OpenedFile[]>([]);
+	const opened = useRef<OpenedFile[]>([]);
+	const [note, setNote] = useState<string | undefined>(undefined);
+	useEffect(() => {
+		if (!note) {
+			return;
+		}
+		const timer = setTimeout(() => setNote(undefined), 6_000);
+		return () => clearTimeout(timer);
+	}, [note]);
+	const showFiles = (next: OpenedFile[]): void => {
+		opened.current = next;
+		setFiles(next);
+	};
+	const openFile = (target: string): void => {
+		const base = opened.current.at(-1)?.answer?.file?.path;
+		const entry: OpenedFile = { target, ...(base ? { base } : {}) };
+		showFiles([...opened.current, entry]);
+		const settle = (patch: Partial<OpenedFile>): void => showFiles(opened.current.map(item => item === entry ? { ...item, ...patch } : item));
+		if (view.state !== "online") {
+			settle({ failed: "Files open only while the chat's VS Code window is online." });
+			return;
+		}
+		void view.readFile(target, base).then(answer => settle(answer
+			? { answer }
+			: { failed: "The window did not answer. SubHarness there may be older than 2.2.3, which opens files for phones and browsers." }));
+	};
+	// Runs inside the paperclip's click: a browser opens its file chooser only then.
+	const attachFiles = (target: ChatAttachmentTarget | undefined): void => {
+		if (view.state !== "online") {
+			setNote("Files can be attached only while the chat's VS Code window is online.");
+			return;
+		}
+		void pickFiles().then(readPastedFiles).then(async ({ read, skipped }) => {
+			if (read.length > 0 && !await view.command({ type: "pasteFiles", files: read, ...(target ? { target } : {}) })) {
+				setNote("The window is not connected, so nothing was attached.");
+			} else if (skipped.length > 0) {
+				setNote(`Not attached: ${skipped.join(", ")} (empty, a folder or over 20 MB).`);
+			}
+		});
+	};
 	useEffect(() => {
 		setChatSink(message => {
+			if (message.type === "pickAttachments") {
+				attachFiles(message.target);
+				return;
+			}
+			if (message.type === "openFileReference") {
+				openFile(message.target);
+				return;
+			}
 			// Drafts and the rest of the desktop-only UI stay in this page; the window refuses them otherwise.
 			if (REMOTE_VIEWER_COMMANDS.has(message.type)) {
 				void view.command(message);
@@ -325,9 +382,19 @@ function ChatScreen({ client, target, onBack }: { client: RemoteClient; target: 
 				<span class="remote-title">{project ? `${project.project} · ${project.machine}` : target.title}</span>
 			</header>
 			{banner && <div class={`remote-banner remote-banner-${state}`}>{banner}</div>}
+			{note && <div class="remote-banner" role="status">{note}</div>}
 			<div class={`remote-chat-host ${state === "online" ? "" : "remote-chat-readonly"}`}>
 				<App store={store} />
 			</div>
+			{files.length > 0 && (
+				<FileViewer
+					file={files[files.length - 1]}
+					depth={files.length - 1}
+					onBack={() => showFiles(opened.current.slice(0, -1))}
+					onClose={() => showFiles([])}
+					onPick={openFile}
+				/>
+			)}
 		</div>
 	);
 }

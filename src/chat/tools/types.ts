@@ -62,6 +62,8 @@ export interface SubagentRequest {
 	remoteModel?: string;
 	/** Workspace files sent with a project task; they land in that project's task folder. */
 	files?: string[];
+	/** An existing chat of that project (an id or a unique title) to add the task to; it runs on that chat's model. */
+	chat?: string;
 }
 
 /** What the user did with a request_tools call. */

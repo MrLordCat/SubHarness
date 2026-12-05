@@ -81,14 +81,22 @@ export function parseSubagentInput(input: unknown, models: readonly SubagentMode
 	}
 	const subagentId = stringField(record, "subagentId");
 	const project = stringField(record, "project");
+	const chat = stringField(record, "chat");
+	if (chat && (!project || subagentId)) {
+		throw new Error("chat goes with project, for a new task into one of that project's chats; a follow-up with subagentId goes to its chat already.");
+	}
 	if (project && !subagentId) {
 		const files = record.files === undefined ? [] : record.files;
 		if (!Array.isArray(files) || files.some(file => typeof file !== "string" || !file.trim())) {
 			throw new Error("files must be an array of workspace file paths.");
 		}
+		if (chat && stringField(record, "model")) {
+			throw new Error("A task into an existing chat runs on that chat's model: pass chat without model, or model without chat for a new chat.");
+		}
 		// The model belongs to the other window; that side checks it.
 		return {
 			description: stringField(record, "description") || prompt.split("\n")[0].slice(0, 60), prompt, project, remoteModel: stringField(record, "model"),
+			...(chat ? { chat } : {}),
 			...(record.keepOpen === true ? { keepOpen: true } : {}), ...(record.background === true ? { background: true } : {}),
 			...(files.length > 0 ? { files: (files as string[]).map(file => file.trim()) } : {}),
 		};
@@ -176,6 +184,7 @@ export function createSubagentTool(options: SubagentToolOptions): ChatTool {
 				subagentId: { type: "string", description: "Id of an open subagent to continue with prompt as its next task; it keeps its model and context." },
 				project: { type: "string", description: "Optional: run the task in another project's window, named as remote_projects lists it; model is then one of that project's task models." },
 				files: { type: "array", items: { type: "string" }, description: "Optional, with project: workspace files to send with the task (at most 20, 10 MiB in all). Files the other agent sends back are listed in its report." },
+				chat: { type: "string", description: "Optional, with project and without model: add the task to that project's existing chat (an id remote_projects with project lists), which keeps its model and context." },
 			},
 			required: ["prompt"],
 		},

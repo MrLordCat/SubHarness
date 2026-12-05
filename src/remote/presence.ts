@@ -65,6 +65,8 @@ export interface PresenceSource {
 	taskModels(): PresenceDescriptor["taskModels"];
 	/** What the project is, for the other windows' agents; undefined when it says nothing. */
 	about?(): string | undefined;
+	/** Where tasks may go; undefined leaves the field out (a window that takes no tasks). */
+	taskTargets?(): PresenceDescriptor["taskTargets"];
 	/** The init message of a shared chat, as JSON-ready data; undefined when it is no longer shared. */
 	snapshot(chatId: string): Promise<unknown>;
 }
@@ -120,13 +122,20 @@ export async function getBlobPatiently(connection: RemoteConnection, kind: BlobK
 	}
 }
 
-/** Splits sealed text into blob.put frames and uploads them; the relay stores the joined text. */
+/** Time an upload may take per part beyond the first; the relay reads at 5 MiB/s, a phone's uplink may be slower. */
+const PUT_PART_MS = 10_000;
+
+/**
+ * Splits sealed text into blob.put frames under one rid and uploads them; the relay joins them and answers once,
+ * after the last part. Sealed JSON is ASCII, so characters and bytes count the same.
+ */
 export async function putBlob(connection: RemoteConnection, kind: BlobKind, key: string, sealed: SealedBlob): Promise<void> {
 	const text = JSON.stringify(sealed);
 	const parts = Math.max(1, Math.ceil(text.length / BLOB_PART_CHARS));
-	for (let part = 0; part < parts; part++) {
-		await connection.request({ t: "blob.put", kind, key, part, parts, data: text.slice(part * BLOB_PART_CHARS, (part + 1) * BLOB_PART_CHARS) });
-	}
+	const frames = Array.from({ length: parts }, (_, part) => ({
+		t: "blob.put" as const, kind, key, part, parts, data: text.slice(part * BLOB_PART_CHARS, (part + 1) * BLOB_PART_CHARS),
+	}));
+	await connection.requestParts(frames, 15_000 + (parts - 1) * PUT_PART_MS);
 }
 
 /**
@@ -290,9 +299,11 @@ export class PresencePublisher {
 	private async descriptor(): Promise<PresenceDescriptor> {
 		const source = this.options.source;
 		const about = source.about?.();
+		const taskTargets = source.taskTargets?.();
 		return {
 			projectKey: source.projectKey, project: source.project(), machine: source.machine(), app: source.app, protocol: REMOTE_PROTOCOL_VERSION,
 			chats: await source.chats(), acceptTasks: source.acceptTasks(), taskModels: source.taskModels(), ...(about ? { about } : {}),
+			...(taskTargets?.length ? { taskTargets } : {}),
 		};
 	}
 

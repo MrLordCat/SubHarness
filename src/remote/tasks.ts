@@ -11,7 +11,7 @@ import type {
 } from "../chat/shared/protocol";
 import { REMOTE_SUBAGENT_PREFIX } from "../chat/tools/subagent-tool";
 import type { SubagentRequest } from "../chat/tools/types";
-import { REMOTE_TASK_LIMITS, type RemoteTaskFile, type RemoteTaskRequest } from "./chat-protocol";
+import { REMOTE_TASK_CHATS_LIMIT, REMOTE_TASK_LIMITS, type RemoteTaskChat, type RemoteTaskFile, type RemoteTaskRequest } from "./chat-protocol";
 import { RemoteChatClient } from "./chat-client";
 import { formatDiagnostics } from "./diagnostics";
 import type { RemoteAccountView, RemoteChatView, RemoteChatViewState, RemoteProject } from "./client-session";
@@ -63,6 +63,8 @@ export interface StoredRemoteSubagent {
 	pending: boolean;
 	/** Its agent asked this and waits: the next call with its id answers with the prompt. */
 	question?: RemoteQuestion;
+	/** The task went into this existing chat there (since 2.2.3): follow-ups go in as tasks again. */
+	chatTitle?: string;
 	updatedAt: number;
 }
 
@@ -126,6 +128,8 @@ interface FollowState {
 	questions: Map<string, ChatQuestionRequest>;
 	/** A question for the agent here: the call returns it instead of waiting for the user there. */
 	asked?: ChatQuestionRequest;
+	/** The changed files of an existing chat when the task's turn began, by id: status and line counts. */
+	baseline?: Map<string, string>;
 	/** What hooks.onWaiting gets; undefined when the remote chat does not wait. */
 	waiting?: string;
 	waitingNotice?: string;
@@ -156,6 +160,8 @@ interface FollowContext {
 	collect: boolean;
 	/** The call answers the question the agent there asked; nothing is sent when the user there answered first. */
 	answer?: { id: string; answers: ChatQuestionAnswer[] };
+	/** The task goes into an existing chat there: the user's own, which may be busy and hold other turns. */
+	existing?: { title: string };
 	/** The chat here that runs the subagent. */
 	sessionId?: string;
 	/** The remote subagent this task is kept under, once its chat runs there. */
@@ -204,6 +210,7 @@ export class RemoteTaskRunner implements RemoteSubagentRunner, vscode.Disposable
 		let task: RemoteTaskRequest | undefined;
 		let collect = false;
 		let answer: FollowContext["answer"];
+		let existing: FollowContext["existing"];
 		if (followUp) {
 			const id = request.subagentId ?? "";
 			open = this.open.get(id);
@@ -227,9 +234,19 @@ export class RemoteTaskRunner implements RemoteSubagentRunner, vscode.Disposable
 			project = known;
 			model = open.model;
 			description = open.description;
-			view = account.openChat(open.ref, open.chatId);
-			open.busy = true;
 			collect = open.pending && !answer;
+			if (open.chatTitle !== undefined && !collect && !answer) {
+				// A follow-up into the user's own chat is a task again: marked, queued while that chat works, a turn of its own.
+				existing = { title: open.chatTitle };
+				task = { taskId: randomUUID(), from: this.options.self(), description, prompt: request.prompt, model: "", chatId: open.chatId };
+				view = account.startTask(open.ref, task);
+			} else {
+				view = account.openChat(open.ref, open.chatId);
+				if (open.chatTitle !== undefined) {
+					existing = { title: open.chatTitle };
+				}
+			}
+			open.busy = true;
 			if (!collect && !answer) {
 				// A reload before the report comes back leaves the follow-up to be collected.
 				this.update(open, { pending: true });
@@ -238,8 +255,16 @@ export class RemoteTaskRunner implements RemoteSubagentRunner, vscode.Disposable
 			project = hooks.replyTo
 				? this.resolveReply(account, request.project?.trim() ?? "", hooks.replyTo)
 				: this.resolveProject(account, request.project?.trim() ?? "");
-			this.checkUsable(project);
-			model = this.pickModel(project, request.remoteModel);
+			this.checkUsable(project, !request.chat);
+			let chatId: string | undefined;
+			if (request.chat) {
+				const chat = await this.resolveChat(account, project, request.chat);
+				chatId = chat.id;
+				existing = { title: chat.title };
+				model = { id: "chat", label: chat.model ? `${chat.model} in "${cut(chat.title, 40)}"` : `chat "${cut(chat.title, 40)}"` };
+			} else {
+				model = this.pickModel(project, request.remoteModel);
+			}
 			description = cut(request.description.trim(), REMOTE_TASK_LIMITS.descriptionChars)
 				|| cut(request.prompt.trim().split("\n")[0] ?? "", REMOTE_TASK_LIMITS.descriptionChars)
 				|| "Remote task";
@@ -248,8 +273,8 @@ export class RemoteTaskRunner implements RemoteSubagentRunner, vscode.Disposable
 				throw new Error(`The prompt is ${request.prompt.length.toLocaleString("en-US")} characters long; a task to another project carries at most ${REMOTE_TASK_LIMITS.promptChars.toLocaleString("en-US")}. Shorten it, or write the details in a file and point to it.`);
 			}
 			task = {
-				taskId: randomUUID(), from: this.options.self(), description, prompt: request.prompt, model: model.id,
-				...(hooks.replyTo ? { depth: hooks.replyTo.depth } : {}),
+				taskId: randomUUID(), from: this.options.self(), description, prompt: request.prompt, model: chatId ? "" : model.id,
+				...(chatId ? { chatId } : {}), ...(hooks.replyTo ? { depth: hooks.replyTo.depth } : {}),
 			};
 			if (request.files?.length) {
 				task.files = await this.taskFiles(project, request.files);
@@ -271,6 +296,7 @@ export class RemoteTaskRunner implements RemoteSubagentRunner, vscode.Disposable
 			project, model, description, run, followUp, collect, startedAt, prompt: request.prompt,
 			keepOpen: request.keepOpen === true,
 			...(answer ? { answer } : {}),
+			...(existing ? { existing } : {}),
 			...(hooks.sessionId ? { sessionId: hooks.sessionId } : {}),
 			...(open ? { entryId: open.id } : {}),
 			...(task ? { taskId: task.taskId } : open?.taskId ? { taskId: open.taskId } : {}),
@@ -334,6 +360,9 @@ export class RemoteTaskRunner implements RemoteSubagentRunner, vscode.Disposable
 			return "No other VS Code window of this account is open with SubHarness, so there is no project to hand work to.";
 		}
 		const parts = [formatProjects(projects, this.now(), focus)];
+		if (focus?.trim()) {
+			parts.push(await this.listChats(account, projects, focus));
+		}
 		if (options.check) {
 			parts.push(await this.checkProjects(account, projects, focus));
 		}
@@ -380,6 +409,35 @@ export class RemoteTaskRunner implements RemoteSubagentRunner, vscode.Disposable
 		return ["Connection check (no model ran):", ...lines].join("\n");
 	}
 
+	/** The newest chats of the focused window, for a task into one of them; nothing for a window before 2.2.3. */
+	private async listChats(account: RemoteAccountView, projects: readonly RemoteProject[], focus: string): Promise<string> {
+		const names = displayNames(projects);
+		const blocks = await Promise.all(matchProjects(projects, names, focus).map(async index => {
+			const project = projects[index];
+			if (!project.online || !project.endpointId || project.acceptTasks === "off" || !project.taskTargets.includes("chat")) {
+				return "";
+			}
+			const name = `"${names[index]}"`;
+			const listed = await this.exchangeValue(account, project.endpointId, (client, timeoutMs) => client.listChats(REMOTE_TASK_CHATS_LIMIT, timeoutMs), () => undefined);
+			if (!listed) {
+				return `Chats of ${name}: no answer; the window may be busy or its connection down.`;
+			}
+			if (listed.reason || listed.chats.length === 0) {
+				return `Chats of ${name}: ${listed.reason ?? "none yet"}.`;
+			}
+			const now = this.now();
+			return [
+				`Chats of ${name}, newest first. To add the task to one, which then runs on that chat's model with its context, call subagent with project ${name} and chat "<id>" (no model):`,
+				...listed.chats.map(chat => {
+					const marks = [chat.model, chat.shared ? "shared ⇅" : undefined, chat.delegated ? "⇄ a task from another project, takes no tasks" : undefined].filter(Boolean).join(", ");
+					return `- ${chat.id} "${cut(chat.title, 80)}": ${chat.state}, ${ago(now, chat.updatedAt)}${marks ? `; ${marks}` : ""}`;
+				}),
+			].join("\n");
+		}));
+		this.log("remote.tasks.chats_listed", { windows: blocks.filter(Boolean).length });
+		return blocks.filter(Boolean).join("\n");
+	}
+
 	/** The tail of the focused window's Remote events, for finding why its connection or its tasks fail. */
 	private async diagnoseProjects(account: RemoteAccountView, projects: readonly RemoteProject[], focus: string | undefined): Promise<string> {
 		if (!focus?.trim()) {
@@ -407,10 +465,17 @@ export class RemoteTaskRunner implements RemoteSubagentRunner, vscode.Disposable
 	 * One exchange with a window over a fresh channel, closed afterwards. When no channel opens, the text says why;
 	 * `unreachable` words it for the caller.
 	 */
-	private async exchange(
+	private exchange(
 		account: RemoteAccountView, endpointId: string, use: (client: RemoteChatClient, timeoutMs: number) => Promise<string>,
 		unreachable: (reason: string) => string = reason => reason,
 	): Promise<string> {
+		return this.exchangeValue(account, endpointId, use, unreachable);
+	}
+
+	private async exchangeValue<T>(
+		account: RemoteAccountView, endpointId: string, use: (client: RemoteChatClient, timeoutMs: number) => Promise<T>,
+		unreachable: (reason: string) => T,
+	): Promise<T> {
 		const timeoutMs = this.options.pingTimeoutMs ?? DEFAULT_PING_TIMEOUT_MS;
 		let client: RemoteChatClient | undefined;
 		try {
@@ -483,6 +548,7 @@ export class RemoteTaskRunner implements RemoteSubagentRunner, vscode.Disposable
 			description: context.description, model: context.model, project: context.project.project, machine: context.project.machine,
 			...(context.taskId ? { taskId: context.taskId } : {}),
 			...(context.sessionId ? { sessionId: context.sessionId } : {}),
+			...(context.existing ? { chatTitle: context.existing.title } : {}),
 			keepOpen: context.keepOpen, pending: true, updatedAt: this.now(), busy: true,
 		};
 		this.open.set(id, entry);
@@ -549,7 +615,7 @@ export class RemoteTaskRunner implements RemoteSubagentRunner, vscode.Disposable
 		const state: FollowState = {
 			messages: [], turnUser: -1, assistantSeen: false, runningSeen: false, finished: false,
 			// A new task's chat holds the task from its start, whichever init this side sees first.
-			...(context.followUp ? {} : { requiredUsers: 1 }),
+			...(context.followUp || context.existing ? {} : { requiredUsers: 1 }),
 			approvals: new Map(), questions: new Map(),
 			...(context.followUp && view.chatId ? { chatId: view.chatId } : {}),
 		};
@@ -585,7 +651,8 @@ export class RemoteTaskRunner implements RemoteSubagentRunner, vscode.Disposable
 			this.onViewState(view, state, context);
 			schedule();
 		});
-		let sent = !context.followUp || context.collect;
+		// A task into an existing chat carries its prompt in task.start; a follow-up sends it once the chat is live.
+		let sent = !context.followUp || context.collect || context.existing !== undefined;
 		let entry: OpenRemoteSubagent | undefined = context.entryId ? this.open.get(context.entryId) : undefined;
 		state.viewState = view.state;
 		if (view.state === "online") {
@@ -596,7 +663,7 @@ export class RemoteTaskRunner implements RemoteSubagentRunner, vscode.Disposable
 		try {
 			for (;;) {
 				if (token.isCancellationRequested) {
-					await this.stop(view);
+					await this.stop(view, state, context);
 					throw new vscode.CancellationError();
 				}
 				if (state.finished || state.asked) {
@@ -625,7 +692,7 @@ export class RemoteTaskRunner implements RemoteSubagentRunner, vscode.Disposable
 				}
 				if (view.state === "closed") {
 					if (state.onlineAt === undefined) {
-						if (context.followUp) {
+						if (context.followUp && !context.existing) {
 							throw new Error(`The chat in project "${context.project.project}" is not available any more: ${view.reason ?? "it was closed."}`);
 						}
 						throw new Error(`Project "${context.project.project}" declined the task: ${view.reason ?? "no reason was given."}`);
@@ -718,6 +785,10 @@ export class RemoteTaskRunner implements RemoteSubagentRunner, vscode.Disposable
 					state.turnUser = at;
 					state.assistantSeen = false;
 					state.runningSeen = false;
+					if (context.existing && state.baseline === undefined && userCount(state.messages) >= (state.requiredUsers ?? 1)) {
+						// What the chat had changed before; the report names only what this turn adds.
+						state.baseline = changeSignatures(state.changes);
+					}
 				} else if (at > state.turnUser) {
 					state.assistantSeen = true;
 				}
@@ -780,8 +851,8 @@ export class RemoteTaskRunner implements RemoteSubagentRunner, vscode.Disposable
 			default:
 				break;
 		}
-		// Questions go to the agent here first; the one this call answers is not asked again.
-		state.asked ??= [...state.questions.values()].find(request => request.id !== context.answer?.id);
+		// Questions of this task's turn go to the agent here first; the one this call answers is not asked again.
+		state.asked ??= [...state.questions.values()].find(request => request.id !== context.answer?.id && inTaskTurn(state, request.messageId));
 		this.updateWaiting(state, context, hooks);
 	}
 
@@ -820,11 +891,16 @@ export class RemoteTaskRunner implements RemoteSubagentRunner, vscode.Disposable
 		}
 	}
 
-	/** Stops the turn on the other side before this window lets go of the chat. */
-	private async stop(view: RemoteChatView): Promise<void> {
-		if (view.state === "online") {
-			await view.command({ type: "stop" }).catch(() => undefined);
+	/**
+	 * Stops the task on the other side before this window lets go of the chat. A task still waiting in someone's busy
+	 * chat is withdrawn instead, so the turn running there goes on.
+	 */
+	private async stop(view: RemoteChatView, state: FollowState, context: FollowContext): Promise<void> {
+		if (view.state !== "online") {
+			return;
 		}
+		const waiting = context.existing !== undefined && context.taskId !== undefined && userCount(state.messages) < (state.requiredUsers ?? 1);
+		await view.command(waiting ? { type: "removeQueued", id: context.taskId! } : { type: "stop" }).catch(() => undefined);
 	}
 
 	private steps(state: FollowState, context: FollowContext, final = false): ChatSubagentStep[] {
@@ -835,6 +911,9 @@ export class RemoteTaskRunner implements RemoteSubagentRunner, vscode.Disposable
 		}
 		if (state.offlineNotice) {
 			steps.push({ kind: "notice", level: "warning", text: state.offlineNotice });
+		}
+		if (!final && context.existing && state.onlineAt !== undefined && state.requiredUsers !== undefined && userCount(state.messages) < state.requiredUsers) {
+			steps.push({ kind: "notice", level: "info", text: `Queued in chat "${cut(context.existing.title, MAX_WAITING_TITLE_CHARS)}" of project "${context.project.project}"; it starts when that chat's current turn ends.` });
 		}
 		if (state.asked) {
 			steps.push({ kind: "notice", level: "info", text: `The agent there asks: ${cut(questionTitle(state.asked), MAX_WAITING_TITLE_CHARS)}. This agent answers it with the subagent id, or the user answers there.` });
@@ -860,7 +939,9 @@ export class RemoteTaskRunner implements RemoteSubagentRunner, vscode.Disposable
 			.map(part => part.text)
 			.join("")
 			.trim();
-		const files = state.changes?.files.map(file => file.path) ?? [];
+		const baseline = state.baseline;
+		const signatures = changeSignatures(state.changes);
+		const files = (state.changes?.files ?? []).filter(file => !baseline || baseline.get(file.id) !== signatures.get(file.id)).map(file => file.path);
 		const title = state.title ?? context.description;
 		const lines = [
 			text || fallbackReport(parts),
@@ -912,7 +993,43 @@ export class RemoteTaskRunner implements RemoteSubagentRunner, vscode.Disposable
 		return projects[index];
 	}
 
-	private checkUsable(project: RemoteProject): void {
+	/**
+	 * The chat a task goes into: an id from the window's chat list, or a title only one chat there has. An id past the
+	 * newest REMOTE_TASK_CHATS_LIMIT chats goes as given; the window checks it.
+	 */
+	private async resolveChat(account: RemoteAccountView, project: RemoteProject, wanted: string): Promise<RemoteTaskChat> {
+		const name = project.project;
+		if (!project.taskTargets.includes("chat")) {
+			this.log("remote.tasks.rejected", { reason: "chat_unsupported" });
+			throw new Error(`Project "${name}" runs ${appLabel(project.app)}, which takes tasks only into new chats; tasks into existing chats need SubHarness 2.2.3 there. Update SubHarness in that window, or leave chat out to start a new chat.`);
+		}
+		const listed = await this.exchangeValue(account, project.endpointId ?? "", (client, timeoutMs) => client.listChats(REMOTE_TASK_CHATS_LIMIT, timeoutMs), () => undefined);
+		if (!listed || listed.reason) {
+			this.log("remote.tasks.rejected", { reason: "chats_unlisted" });
+			throw new Error(`Project "${name}" did not list its chats${listed?.reason ? `: ${listed.reason}` : "; its window may be busy or its connection down"}. No task was sent.`);
+		}
+		const id = wanted.trim();
+		const lower = id.toLowerCase();
+		const byTitle = listed.chats.filter(chat => chat.title.trim().toLowerCase() === lower);
+		const found = listed.chats.find(chat => chat.id === id) ?? (byTitle.length === 1 ? byTitle[0] : undefined);
+		if (found?.delegated) {
+			this.log("remote.tasks.rejected", { reason: "chat_delegated" });
+			throw new Error(`Chat "${found.title}" in project "${name}" runs a task from another project, so it takes no tasks. Pick another chat, or leave chat out to start a new one.`);
+		}
+		if (found) {
+			return found;
+		}
+		if (byTitle.length === 0 && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)) {
+			return { id, title: id, state: "idle", updatedAt: 0, shared: false, delegated: false };
+		}
+		this.log("remote.tasks.rejected", { reason: byTitle.length > 1 ? "chat_ambiguous" : "chat_unknown" });
+		const list = (byTitle.length > 1 ? byTitle : listed.chats).map(chat => `${chat.id} "${cut(chat.title, 60)}"`).join("; ") || "none";
+		throw new Error(byTitle.length > 1
+			? `Several chats of project "${name}" are titled "${wanted}": ${list}. Pass chat with one of these ids.`
+			: `Project "${name}" has no chat "${wanted}" among its newest. Its chats: ${list}. Pass chat with an id from remote_projects with project "${name}".`);
+	}
+
+	private checkUsable(project: RemoteProject, needsModels = true): void {
 		const name = project.project;
 		if (!project.online) {
 			this.log("remote.tasks.rejected", { reason: "offline" });
@@ -926,7 +1043,7 @@ export class RemoteTaskRunner implements RemoteSubagentRunner, vscode.Disposable
 			this.log("remote.tasks.rejected", { reason: "tasks_off" });
 			throw new Error(`Project "${name}" does not take tasks; the user can allow them there with the llamacpp.remote.acceptTasks setting.`);
 		}
-		if (project.taskModels.length === 0) {
+		if (needsModels && project.taskModels.length === 0) {
 			this.log("remote.tasks.rejected", { reason: "no_models" });
 			throw new Error(`Project "${name}" lists no task models, so no task can run there now.`);
 		}
@@ -990,6 +1107,27 @@ async function withTimeout<T extends { close(): void }>(promise: Promise<T>, ms:
 	} finally {
 		clearTimeout(timer);
 	}
+}
+
+/** "5 min ago" and the like, for the chat list. */
+function ago(now: number, at: number): string {
+	const minutes = Math.max(0, Math.round((now - at) / 60_000));
+	return minutes < 1 ? "just now" : minutes < 60 ? `${minutes} min ago` : minutes < 48 * 60 ? `${Math.round(minutes / 60)} h ago` : `${Math.round(minutes / 1_440)} d ago`;
+}
+
+/** "SubHarness 2.2.2" for a window's app string. */
+function appLabel(app: string): string {
+	return app.startsWith("vscode/") ? `SubHarness ${app.slice("vscode/".length)}` : app;
+}
+
+/** Changed files by id with their status and line counts, to tell what a turn added to a chat's set. */
+function changeSignatures(changes: ChatChangeSet | undefined): Map<string, string> {
+	return new Map((changes?.files ?? []).map(file => [file.id, `${file.status}:${file.additions ?? ""}:${file.deletions ?? ""}`]));
+}
+
+/** The message is in this task's turn: after the task's user message, once that has arrived. */
+function inTaskTurn(state: FollowState, messageId: string): boolean {
+	return userCount(state.messages) >= (state.requiredUsers ?? 1) && state.messages.findIndex(message => message.id === messageId) > state.turnUser;
 }
 
 function seconds(ms: number): string {
@@ -1138,6 +1276,7 @@ function parseStored(value: unknown): StoredRemoteSubagent[] {
 			...(typeof entry.taskId === "string" && /^[A-Za-z0-9_-]{1,128}$/.test(entry.taskId) ? { taskId: entry.taskId } : {}),
 			...(text(entry.sessionId) ? { sessionId: entry.sessionId } : {}),
 			...(parseQuestion(entry.question) ? { question: parseQuestion(entry.question) } : {}),
+			...(typeof entry.chatTitle === "string" ? { chatTitle: entry.chatTitle.slice(0, 500) } : {}),
 			keepOpen: entry.keepOpen === true, pending: entry.pending === true,
 			updatedAt: typeof entry.updatedAt === "number" ? entry.updatedAt : 0,
 		}];

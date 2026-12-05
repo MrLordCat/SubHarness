@@ -172,6 +172,11 @@ export function deviceFingerprint(signed: SignedRecord): Promise<string> {
 	return sha256B64u(signed.data);
 }
 
+/** The first 16 characters of a base64url fingerprint in groups of four, as the site shows it. */
+export function formatFingerprint(fingerprint: string): string {
+	return fingerprint.slice(0, 16).replace(/(.{4})/g, "$1 ").trim();
+}
+
 export function endorseDevice(keys: DeviceKeys, device: DeviceIdentity, now = Date.now()): Promise<SignedRecord> {
 	const record: DeviceEndorsement = { v: 1, deviceId: device.deviceId, signPub: device.signPub, dhPub: device.dhPub, by: keys.identity.deviceId, at: now };
 	return signRecord(keys.signKey, "endorsement", record);

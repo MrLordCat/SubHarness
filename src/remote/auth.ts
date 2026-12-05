@@ -13,7 +13,7 @@ import * as vscode from "vscode";
 export const NODIVIDIN_AUTH_ID = "nodividin";
 export const NODIVIDIN_AUTH_LABEL = "nodividin";
 export const DEFAULT_NODIVIDIN_ISSUER = "https://id.nodividin.ee";
-export const NODIVIDIN_SCOPES: readonly string[] = ["openid", "profile", "offline_access"];
+export const NODIVIDIN_SCOPES: readonly string[] = ["openid", "profile", "email", "offline_access"];
 /** `service` of a nodividin Remote relay in its `/v1/config`. */
 export const NODIVIDIN_RELAY_SERVICE = "nodividin-remote";
 /** Path of the vscode:// redirect the identity server sends the browser back to. */
@@ -75,6 +75,8 @@ interface Discovery {
 export interface RelaySignInConfig {
 	issuer?: string;
 	clientId?: string;
+	/** Scopes the relay needs in the token; a sign-in asks for them along with NODIVIDIN_SCOPES. */
+	scopes?: string[];
 }
 
 interface StoredSession {
@@ -177,6 +179,12 @@ function optionalUrl(value: unknown, name: string): string | undefined {
 	return value === undefined || value === null ? undefined : checkUrl(value, name);
 }
 
+/** The sign-in page's language: the site has English, Estonian and Russian; VS Code's language picks one. */
+export function signInLocale(language: string): "en" | "et" | "ru" {
+	const base = language.toLowerCase().split(/[-_]/)[0];
+	return base === "et" || base === "ru" ? base : "en";
+}
+
 /** Checks the body of the relay's `/v1/config`; throws a message the user can act on. */
 export function parseRelayConfig(body: unknown, relay: string): RelaySignInConfig {
 	if (!isRecord(body) || body.service !== NODIVIDIN_RELAY_SERVICE) {
@@ -195,6 +203,13 @@ export function parseRelayConfig(body: unknown, relay: string): RelaySignInConfi
 			throw new RelayConfigError("invalid", `The sign-in configuration of ${relay} has an invalid client id.`);
 		}
 		config.clientId = body.clientId;
+	}
+	if (Array.isArray(body.scopes)) {
+		// RFC 6749 scope tokens; anything else is left out rather than sent to the issuer.
+		const scopes = body.scopes.filter((scope): scope is string => typeof scope === "string" && /^[\x21\x23-\x5b\x5d-\x7e]{1,64}$/.test(scope)).slice(0, 20);
+		if (scopes.length > 0) {
+			config.scopes = scopes;
+		}
 	}
 	return config;
 }
@@ -373,10 +388,11 @@ export class NodividinAuthProvider implements vscode.AuthenticationProvider, vsc
 	/** Signs in through the browser and stores the session for every window. */
 	async createSession(scopes: readonly string[]): Promise<vscode.AuthenticationSession> {
 		const relay = this.relay();
-		const wanted = [...new Set([...NODIVIDIN_SCOPES, ...scopes])];
+		let wanted = [...new Set([...NODIVIDIN_SCOPES, ...scopes])];
 		this.log("remote.auth.signin.start", { scopes: wanted.length });
 		try {
-			const { issuer, clientId } = await this.signInTarget(relay);
+			const { issuer, clientId, scopes: required } = await this.signInTarget(relay);
+			wanted = [...new Set([...wanted, ...required])];
 			const discovery = await this.discover(issuer);
 			const { code, flow } = await this.authorize(discovery, wanted, clientId, issuer);
 			const tokens = await this.requestToken(discovery, {
@@ -512,10 +528,10 @@ export class NodividinAuthProvider implements vscode.AuthenticationProvider, vsc
 	}
 
 	/** The issuer and client id of a new sign-in: the overrides first, then the relay's `/v1/config`. */
-	private async signInTarget(relay: string): Promise<{ issuer: string; clientId: string }> {
+	private async signInTarget(relay: string): Promise<{ issuer: string; clientId: string; scopes: string[] }> {
 		const override = this.issuerOverride();
 		if (override && this.deps.clientId) {
-			return { issuer: override, clientId: this.deps.clientId };
+			return { issuer: override, clientId: this.deps.clientId, scopes: [] };
 		}
 		const config = await this.relayConfig(relay);
 		const clientId = this.deps.clientId ?? config.clientId;
@@ -528,7 +544,7 @@ export class NodividinAuthProvider implements vscode.AuthenticationProvider, vsc
 			}
 			throw new RelayConfigError("unavailable", `Sign-in is not configured on this server (${relay}).${loopback ? " A development relay signs in through the SUBHARNESS_REMOTE_DEV_ACCOUNT environment variable instead." : ""}`);
 		}
-		return { issuer: override ?? config.issuer ?? DEFAULT_NODIVIDIN_ISSUER, clientId };
+		return { issuer: override ?? config.issuer ?? DEFAULT_NODIVIDIN_ISSUER, clientId, scopes: config.scopes ?? [] };
 	}
 
 	private relayConfig(relay: string): Promise<RelaySignInConfig> {
@@ -755,6 +771,7 @@ export class NodividinAuthProvider implements vscode.AuthenticationProvider, vsc
 			nonce: flow.nonce,
 			code_challenge: challenge,
 			code_challenge_method: "S256",
+			ui_locales: signInLocale(vscode.env.language),
 		};
 		for (const [name, value] of Object.entries(params)) {
 			url.searchParams.set(name, value);
