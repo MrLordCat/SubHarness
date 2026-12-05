@@ -66,6 +66,37 @@ export function groupRemoteList(machines: readonly RemoteMachine[]): RemoteListG
 	return { online, offline, offlineProjectCount, offlineLastSeen };
 }
 
+/** Filter projects by name or their chats by title and preview, leaving grouping to groupRemoteList. */
+export function filterRemoteList(machines: readonly RemoteMachine[], query: string): RemoteMachine[] {
+	const wanted = query.trim().toLowerCase();
+	if (!wanted) {
+		return [...machines];
+	}
+
+	return machines.flatMap(machine => {
+		const projects = machine.projects.flatMap(project => {
+			const projectMatches = project.project.toLowerCase().includes(wanted);
+			const chats = projectMatches
+				? [...project.chats]
+				: project.chats.filter(chat => (chat.title || "Untitled chat").toLowerCase().includes(wanted) || chat.preview?.text.toLowerCase().includes(wanted));
+			return chats.length ? [{ ...project, chats }] : [];
+		});
+		return projects.length ? [{ ...machine, projects }] : [];
+	});
+}
+
+export type RemoteChatTarget = { ref: string; chatId: string; title: string } | { ref: string; create: true; title: string };
+
+/** A selected chat is identified by its project ref and chat id; create targets are not chats. */
+export function isRemoteChatSelected(target: RemoteChatTarget | undefined, ref: string, chatId: string): boolean {
+	return target !== undefined && !("create" in target) && target.ref === ref && target.chatId === chatId;
+}
+
+/** Show the list in overview, both panes in a wide chat, and only the chat on mobile. */
+export function remotePaneVisibility(wide: boolean, chatOpen: boolean): { list: boolean; chat: boolean } {
+	return { list: wide || !chatOpen, chat: chatOpen };
+}
+
 /** Open at the start of an all-offline period, then retain the user's choice until the next transition. */
 export function resolveOfflineOpen(open: boolean | undefined, hasOnlineProjects: boolean, previouslyHadOnline?: boolean): boolean {
 	if (!hasOnlineProjects && previouslyHadOnline !== false) {

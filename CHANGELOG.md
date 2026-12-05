@@ -1,5 +1,17 @@
 # Changelog
 
+## 2.2.5 (stable release) - 2026-12-05
+
+- Added: the Remote web client shows the chat list across the page on a wide
+  screen, then keeps it alongside an open chat. **Close chat** returns to the
+  overview; on a phone, **Back** returns to the list.
+- Added: search finds chats by title, message preview or project, including
+  offline chats. Matching offline results stay open, and Escape clears the
+  search. Placeholder rows appear while the client connects.
+- Fixed: keyboard focus follows the chat when it opens or closes and stays on
+  visible controls when a file is open. The selected chat is marked in the
+  list, and reduced-motion settings turn off the new transitions.
+
 ## 2.2.4 (stable release) - 2026-12-05
 
 - Added: the phone and browser list shows under each shared chat the start of

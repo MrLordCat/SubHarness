@@ -43,6 +43,32 @@
 	cursor: pointer;
 }
 
+/* The wide split closes a chat with a button; on phones the back arrow does it instead. */
+.remote-close {
+	display: none;
+	flex: 0 0 auto;
+	min-width: 36px;
+	min-height: 36px;
+	padding: 0 10px;
+	border: 0;
+	border-radius: 6px;
+	background: transparent;
+	color: var(--vscode-foreground);
+	font: inherit;
+	font-size: 22px;
+	line-height: 1;
+	cursor: pointer;
+}
+
+.remote-close:hover {
+	background: var(--vscode-toolbar-hoverBackground, rgba(128, 128, 128, 0.16));
+}
+
+.remote-close:focus-visible {
+	outline: 2px solid var(--vscode-focusBorder, #007fd4);
+	outline-offset: -2px;
+}
+
 .remote-main {
 	flex: 1;
 	overflow-y: auto;
@@ -326,7 +352,10 @@
 }
 
 .remote-root .remote-main button:focus-visible,
-.remote-root .remote-main input:focus-visible {
+.remote-root .remote-main input:focus-visible,
+.remote-root .remote-split-list:focus-visible,
+.remote-root .remote-split-chat .remote-back:focus-visible,
+.remote-root .remote-file button:focus-visible {
 	outline: 2px solid var(--vscode-focusBorder, #007fd4);
 	outline-offset: -2px;
 }
@@ -406,8 +435,299 @@
 }
 
 /* Read-only: the composer stays visible for context but takes no input. */
-.remote-chat-readonly .chat-composer,
-.remote-chat-readonly form {
+.remote-root .remote-split-chat .remote-chat-readonly .chat-composer,
+.remote-root .remote-split-chat .remote-chat-readonly form {
 	opacity: 0.5;
 	pointer-events: none;
+}
+
+/* The split stays a single pane on phones; the selected chat slides in over the list. */
+.remote-root .remote-split {
+	position: relative;
+	display: flex;
+	flex: 1 1 auto;
+	min-width: 0;
+	min-height: 0;
+	overflow: hidden;
+}
+
+.remote-root .remote-split-list,
+.remote-root .remote-split-chat {
+	position: absolute;
+	inset: 0;
+	display: flex;
+	flex-direction: column;
+	min-width: 0;
+	min-height: 0;
+	overflow: hidden;
+}
+
+.remote-root .remote-split-list {
+	background: var(--vscode-sideBar-background);
+}
+
+.remote-root .remote-split-chat {
+	display: none;
+	background: var(--vscode-editor-background, var(--vscode-sideBar-background));
+}
+
+.remote-root .remote-split-chat > .remote-root {
+	flex: 1 1 auto;
+	width: 100%;
+	min-width: 0;
+	min-height: 0;
+	padding-top: 0;
+	padding-bottom: 0;
+}
+
+.remote-root .remote-split-list > .remote-header {
+	flex: 0 0 auto;
+}
+
+.remote-root .remote-split-list > .remote-main {
+	flex: 1 1 0;
+	min-width: 0;
+	min-height: 0;
+	overflow-x: hidden;
+	overflow-y: auto;
+	overscroll-behavior: contain;
+}
+
+@media (max-width: 1023px) {
+	.remote-root .remote-split-chat-open > .remote-split-list {
+		display: none;
+	}
+
+	.remote-root .remote-split-chat-open > .remote-split-chat {
+		display: flex;
+		animation: remote-split-chat-enter 180ms ease both;
+	}
+
+	.remote-root .remote-split:not(.remote-split-chat-open) > .remote-split-list {
+		animation: remote-split-list-enter 180ms ease both;
+	}
+}
+
+.remote-root .remote-split-empty {
+	display: flex;
+	flex: 1 1 auto;
+	flex-direction: column;
+	align-items: center;
+	justify-content: center;
+	min-width: 0;
+	min-height: 0;
+	padding: 24px;
+	color: var(--vscode-descriptionForeground);
+	text-align: center;
+}
+
+.remote-root .remote-split-list input.remote-search {
+	display: block;
+	width: calc(100% - 24px);
+	min-width: 0;
+	min-height: 36px;
+	margin: 8px 12px 0;
+	padding: 6px 10px;
+	border: 1px solid var(--vscode-input-border, transparent);
+	border-radius: 6px;
+	background: var(--vscode-input-background);
+	color: var(--vscode-input-foreground);
+	font: inherit;
+	font-size: 0.95em;
+	letter-spacing: normal;
+	text-transform: none;
+}
+
+.remote-root .remote-split-list > .remote-main input.remote-search {
+	width: 100%;
+	margin: 0 0 12px;
+}
+
+.remote-root .remote-split-list input.remote-search:focus-visible {
+	outline: 2px solid var(--vscode-focusBorder, #007fd4);
+	outline-offset: -2px;
+}
+
+.remote-root .remote-split-list .remote-chat {
+	transition: background-color 160ms ease, box-shadow 160ms ease, color 160ms ease;
+}
+
+.remote-root .remote-split-list .remote-chat.remote-chat-selected {
+	background: var(--vscode-list-activeSelectionBackground, var(--vscode-list-hoverBackground, rgba(128, 128, 128, 0.16)));
+	box-shadow: inset 3px 0 0 var(--vscode-focusBorder, var(--vscode-textLink-foreground, #007fd4));
+	color: var(--vscode-list-activeSelectionForeground, var(--vscode-foreground));
+}
+
+.remote-root .remote-split-list .remote-skeleton {
+	position: relative;
+	min-height: 64px;
+	margin-top: 8px;
+	overflow: hidden;
+	border-bottom: 1px solid var(--vscode-widget-border, transparent);
+	border-radius: 6px;
+	background: var(--vscode-sideBar-background);
+}
+
+.remote-root .remote-split-list .remote-skeleton::before {
+	position: absolute;
+	top: 14px;
+	left: 12px;
+	width: min(62%, 220px);
+	height: 9px;
+	border-radius: 5px;
+	background: var(--vscode-input-background, rgba(128, 128, 128, 0.2));
+	box-shadow: 0 17px 0 var(--vscode-input-background, rgba(128, 128, 128, 0.2));
+	content: "";
+	opacity: 0.72;
+}
+
+.remote-root .remote-split-list > .remote-main.remote-rows-enter .remote-chat {
+	animation: remote-chat-row-enter 180ms ease both;
+}
+
+@keyframes remote-split-list-enter {
+	from {
+		opacity: 0;
+		transform: translateX(-10px);
+	}
+	to {
+		opacity: 1;
+		transform: translateX(0);
+	}
+}
+
+@keyframes remote-split-chat-enter {
+	from {
+		opacity: 0;
+		transform: translateX(10px);
+	}
+	to {
+		opacity: 1;
+		transform: translateX(0);
+	}
+}
+
+@keyframes remote-chat-row-enter {
+	from {
+		opacity: 0;
+		transform: translateY(5px);
+	}
+	to {
+		opacity: 1;
+		transform: translateY(0);
+	}
+}
+
+@media (min-width: 1024px) {
+	.remote-root .remote-split-list,
+	.remote-root .remote-split-chat {
+		position: relative;
+		inset: auto;
+		display: flex;
+		animation: none;
+	}
+
+	.remote-root .remote-split-list {
+		flex: 0 0 clamp(360px, 30vw, 400px);
+		width: clamp(360px, 30vw, 400px);
+		min-width: 360px;
+		max-width: 400px;
+		border-right: 1px solid var(--vscode-widget-border, transparent);
+	}
+
+	.remote-root .remote-split-chat {
+		flex: 1 1 0;
+		min-width: 0;
+		min-height: 0;
+	}
+
+	.remote-root .remote-split-chat-open > .remote-split-list,
+	.remote-root .remote-split-chat-open > .remote-split-chat,
+	.remote-root .remote-split:not(.remote-split-chat-open) > .remote-split-list {
+		display: flex;
+		animation: none;
+	}
+
+	.remote-root .remote-split-chat > .remote-root {
+		height: 100%;
+	}
+
+	.remote-root .remote-split-chat > .remote-root > .remote-header > .remote-back {
+		display: none;
+	}
+
+	.remote-root .remote-split-chat .remote-file {
+		position: absolute;
+		inset: 0;
+	}
+}
+
+/* Desktop overview: the list is the page itself until a chat opens and it becomes the sidebar.
+   The split views are the client's own, so these rules can override the phone-first ones above. */
+@media (min-width: 1024px) {
+	.remote-root .remote-split-overview > .remote-split-chat,
+	.remote-root .remote-split:not(.remote-split-chat-open) > .remote-split-chat {
+		display: none;
+	}
+
+	.remote-root .remote-split-overview > .remote-split-list,
+	.remote-root .remote-split:not(.remote-split-chat-open) > .remote-split-list {
+		flex: 1 1 auto;
+		width: 100%;
+		max-width: none;
+		min-width: 0;
+		border-right: 0;
+	}
+
+	.remote-root .remote-split-chat-open > .remote-split-list {
+		flex: 0 0 clamp(360px, 30vw, 400px);
+		width: clamp(360px, 30vw, 400px);
+		min-width: 360px;
+		max-width: 400px;
+		border-right: 1px solid var(--vscode-widget-border, transparent);
+	}
+
+	/* A host theme lays out main.remote-main itself; :where() keeps this fallback from winning over it. */
+	:where(.remote-root .remote-split-overview > .remote-split-list > .remote-main) {
+		width: 100%;
+		max-width: 1180px;
+		margin-inline: auto;
+	}
+
+	/* Let the list use the theme's wider column instead of the phone's 720px machines.
+	   The selector keeps just the class's own weight so a theme's machine rule still wins. */
+	:where(.remote-root .remote-split-overview > .remote-split-list > .remote-main) > .remote-machine {
+		max-width: none;
+	}
+
+	/* Online machines get two project cards when the column is wide enough; auto-fit keeps
+	   one column in a themed two-column main and collapses an empty second track. The
+	   zero-specificity selector lets a theme's own machine layout override this. */
+	:where(.remote-root .remote-split-overview > .remote-split-list > .remote-main > .remote-machine) {
+		display: grid;
+		grid-template-columns: repeat(auto-fit, minmax(min(100%, 460px), 1fr));
+		align-items: start;
+		gap: 0 12px;
+	}
+
+	:where(.remote-root .remote-split-overview > .remote-split-list > .remote-main > .remote-machine > .remote-machine-name) {
+		grid-column: 1 / -1;
+	}
+
+	.remote-root .remote-close {
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+	}
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.remote-root .remote-split:not(.remote-split-chat-open) > .remote-split-list,
+	.remote-root .remote-split-chat-open > .remote-split-list,
+	.remote-root .remote-split-chat-open > .remote-split-chat,
+	.remote-root .remote-split-list .remote-chat,
+	.remote-root .remote-split-list > .remote-main.remote-rows-enter .remote-chat {
+		animation: none;
+		transition: none;
+	}
 }
