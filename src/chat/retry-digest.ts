@@ -1,6 +1,9 @@
 import type { ChatMessage } from "./shared/protocol";
 import { latestTodoList } from "./shared/todo";
 
+/** The notice an answer gets when a reload finds it unfinished; Retry and the remote preview look for it. */
+export const INTERRUPTED_NOTICE = "This answer was interrupted: VS Code closed or reloaded while it was running.";
+
 /** Most tool calls the Retry digest lists; it keeps the latest ones. */
 const DIGEST_MAX_CALLS = 40;
 const DIGEST_MAX_FILES = 30;

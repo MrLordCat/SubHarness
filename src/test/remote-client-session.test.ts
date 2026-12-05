@@ -167,6 +167,15 @@ suite("Remote client session", () => {
 		const base = { projectKey: "p", project: "Project", machine: "m", app: "vscode/2.2.2", protocol: 1, acceptTasks: "allow", taskModels: [], chats: [] };
 		assert.strictEqual(parsePresenceDescriptor(JSON.stringify({ ...base, about: " Agent bridge " }))?.about, "Agent bridge");
 		assert.strictEqual(parsePresenceDescriptor(JSON.stringify({ ...base, about: "x".repeat(301) }))?.about, undefined, "too long is dropped");
+		const chat = { id: "a", title: "ok", state: "idle", updatedAt: 1 };
+		for (const preview of [{ role: "system", text: "bad" }, { role: "user", text: "x".repeat(141) }, { role: "assistant", text: "two\nlines" }, null]) {
+			const checked = parsePresenceDescriptor(JSON.stringify({ ...base, chats: [{ ...chat, preview }] }));
+			assert.deepStrictEqual(checked?.chats, [chat], "a bad optional preview does not hide the chat");
+		}
+		const withPreview = parsePresenceDescriptor(JSON.stringify({ ...base, chats: [{ ...chat, preview: { role: "user", text: "hello", extra: "ignored" } }] }));
+		assert.deepStrictEqual(withPreview?.chats[0].preview, { role: "user", text: "hello" });
+		const emoji = "😀".repeat(140);
+		assert.strictEqual(parsePresenceDescriptor(JSON.stringify({ ...base, chats: [{ ...chat, preview: { role: "assistant", text: emoji } }] }))?.chats[0].preview?.text, emoji);
 	});
 
 	test("a phone lists the machine's project online, opens a chat and sends commands", async () => {

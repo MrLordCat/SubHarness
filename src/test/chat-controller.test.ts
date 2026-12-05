@@ -5045,10 +5045,38 @@ suite("chat controller remote viewers", () => {
 		return { shared, local: current.webview.ofType("init")[inits + 1].session.id };
 	}
 
+	test("shared previews update at message boundaries, not while the answer streams", async () => {
+		const gate = deferred();
+		const streamed = deferred();
+		const current = start(new FakeBackend([async progress => {
+			progress.report(new vscode.LanguageModelTextPart("**Finished** answer"));
+			streamed.resolve();
+			await gate.promise;
+		}]));
+		current.webview.receive({ type: "ready" });
+		await waitFor(() => current.webview.ofType("init").length === 1, "init");
+		const id = current.webview.ofType("init")[0].session.id;
+		current.webview.receive({ type: "setSessionRemote", sessionId: id, remote: true });
+		await waitForAsync(async () => (await current.store.get(id))?.remote === true, "shared");
+		try {
+			current.webview.receive({ type: "send", text: "A **question**" });
+			await streamed.promise;
+			assert.deepStrictEqual((await current.controller.remoteChats())[0].preview, { role: "user", text: "A question" });
+			assert.deepStrictEqual((await current.controller.remoteChats())[0].preview, { role: "user", text: "A question" }, "streamed assistant text is not published");
+			gate.resolve();
+			await waitForAsync(async () => (await current.controller.remoteChats())[0]?.preview?.role === "assistant", "finished preview");
+			assert.deepStrictEqual((await current.controller.remoteChats())[0].preview, { role: "assistant", text: "Finished answer" });
+		} finally {
+			gate.resolve();
+		}
+	});
+
 	test("a viewer opens only shared chats and its turn leaves the window's chat alone", async () => {
 		const backend = new FakeBackend([textRound("first"), textRound("phone answer")]);
 		const current = start(backend);
 		const { shared, local } = await sharedAndLocal(current);
+		assert.deepStrictEqual((await current.controller.remoteChats()).map(chat => [chat.id, chat.preview]),
+			[[shared, { role: "assistant", text: "first" }]], "an unopened shared chat loads its preview from history");
 		const viewer = new FakeRemoteViewer();
 		const connection = current.controller.connectRemote(viewer);
 		try {

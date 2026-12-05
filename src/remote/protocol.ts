@@ -149,6 +149,8 @@ export interface RemoteChatSummary {
 	title: string;
 	state: "idle" | "running" | "approval" | "question";
 	updatedAt: number;
+	/** Last finished message, plain text, at most 140 characters. */
+	preview?: { role: "user" | "assistant"; text: string };
 }
 
 export interface RemoteTaskModel {

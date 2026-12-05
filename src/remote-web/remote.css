@@ -211,11 +211,13 @@
 }
 
 .remote-chat {
-	display: flex;
+	display: grid;
+	grid-template-columns: minmax(0, 1fr) auto;
+	grid-template-rows: auto auto;
 	align-items: center;
-	gap: 8px;
+	gap: 2px 12px;
 	width: 100%;
-	min-height: 44px;
+	min-height: 64px;
 	padding: 8px 12px;
 	border: 0;
 	border-top: 1px solid var(--vscode-widget-border, transparent);
@@ -231,7 +233,8 @@
 }
 
 .remote-chat-title {
-	flex: 1;
+	grid-column: 1;
+	grid-row: 1;
 	min-width: 0;
 	overflow: hidden;
 	white-space: nowrap;
@@ -239,11 +242,24 @@
 }
 
 .remote-chat-time {
-	flex: none;
+	grid-column: 2;
+	grid-row: 1;
+}
+
+.remote-root .remote-chat-preview {
+	grid-column: 1;
+	grid-row: 2;
+	min-width: 0;
+	overflow: hidden;
+	color: var(--vscode-descriptionForeground);
+	white-space: nowrap;
+	text-overflow: ellipsis;
 }
 
 .remote-state {
-	flex: none;
+	grid-column: 2;
+	grid-row: 2;
+	justify-self: end;
 	padding: 1px 8px;
 	border-radius: 10px;
 	font-size: 0.82em;
@@ -255,6 +271,85 @@
 .remote-state-question {
 	background: var(--vscode-editorWarning-foreground, #cca700);
 	color: #000;
+}
+
+/* The list's offline groups and their extra chats use the same accessible disclosure animation. */
+.remote-root .remote-offline {
+	max-width: 720px;
+	margin: 0 auto 16px;
+}
+
+.remote-root .remote-offline-toggle,
+.remote-root .remote-chat-more {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 12px;
+	width: 100%;
+	min-height: 44px;
+	padding: 8px 12px;
+	border: 1px solid var(--vscode-widget-border, transparent);
+	background: var(--vscode-sideBar-background);
+	color: var(--vscode-foreground);
+	font: inherit;
+	text-align: left;
+	cursor: pointer;
+}
+
+.remote-root .remote-offline-toggle {
+	border-radius: 8px;
+	font-weight: 600;
+}
+
+.remote-root .remote-offline-time {
+	font-weight: 400;
+	text-align: right;
+}
+
+.remote-root .remote-machine-offline {
+	margin-top: 12px;
+}
+
+.remote-root .remote-project-live {
+	border-inline-start: 3px solid var(--vscode-testing-iconPassed, #73c991);
+}
+
+.remote-root .remote-chat-more {
+	justify-content: center;
+	border-width: 1px 0 0;
+	color: var(--vscode-textLink-foreground, var(--vscode-foreground));
+}
+
+.remote-root .remote-offline-toggle:hover,
+.remote-root .remote-chat-more:hover {
+	background: var(--vscode-list-hoverBackground, rgba(128, 128, 128, 0.12));
+}
+
+.remote-root .remote-main button:focus-visible,
+.remote-root .remote-main input:focus-visible {
+	outline: 2px solid var(--vscode-focusBorder, #007fd4);
+	outline-offset: -2px;
+}
+
+.remote-root .remote-collapse {
+	display: grid;
+	grid-template-rows: 0fr;
+	transition: grid-template-rows 180ms ease;
+}
+
+.remote-root .remote-collapse-open {
+	grid-template-rows: 1fr;
+}
+
+.remote-root .remote-collapse-inner {
+	min-height: 0;
+	overflow: hidden;
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.remote-root .remote-collapse {
+		transition: none;
+	}
 }
 
 .remote-banner {

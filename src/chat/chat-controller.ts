@@ -4,7 +4,9 @@ import * as vscode from "vscode";
 import { ToolCallValidationError } from "../tools/tool-call-reliability";
 import { runAgentTurn, type AgentTurnSink, type ChatToolExecutor } from "./agent-loop";
 import { renderAttachments, type AttachmentContent } from "./attachments";
-import { interruptedAnswerDigest } from "./retry-digest";
+import { INTERRUPTED_NOTICE, interruptedAnswerDigest } from "./retry-digest";
+import { RemotePreviewCache } from "./remote-preview-cache";
+import { buildRemotePreview } from "./remote-preview-text";
 import type { ChatWebviewBridge } from "./chat-view";
 import { accountlessModelId, compactChatHistory, COMPACTION_MODEL_CHAT, estimateTextTokens, pickLocalSummaryModel, planChatCompaction, previousModelId, withSummaryTimeout, type ChatCompactionLimits, type ChatSummarizer, type ChatSummaryWriter } from "./compaction";
 import { cleaningPaysOff, CONTEXT_CLEANING_MIN_SAVING_RATIO, CONTEXT_CLEANING_REPLAY_RATIO, estimateRequestTokens, measuredTokenScale, modelCleaningBudget, planContextCleaning, providerTokenScale, staleOnlyCompaction, type ChatCleaningEvent } from "./context-cleaning";
@@ -201,7 +203,6 @@ const QUOTA_REFRESH_INTERVAL_MS = 30_000;
 const MEMORY_COALESCE_MS = 150;
 const MEMORY_ID_MAX_CHARS = 80;
 const NO_MODEL_NOTICE = "No model is available. Configure a provider first.";
-const INTERRUPTED_NOTICE = "This answer was interrupted: VS Code closed or reloaded while it was running.";
 const COMPACTING_DETAIL = "Compacting context…";
 const CLEANING_DETAIL = "Cleaning context…";
 const STOPPING_DETAIL = "Stopping…";
@@ -935,7 +936,8 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 	private readonly _attachments = new Map<vscode.Webview, vscode.Disposable>();
 	private readonly _remoteClients = new Set<RemoteClient>();
 	private readonly _remoteChatsChanged = new vscode.EventEmitter<void>();
-	/** Fires when the shared chats or their titles or states may have changed; remote presence follows it. */
+	private readonly _remotePreviews = new RemotePreviewCache(() => this._remoteChatsChanged.fire());
+	/** Fires when the shared chats or their titles, previews or states may have changed; remote presence follows it. */
 	readonly onDidChangeRemoteChats = this._remoteChatsChanged.event;
 	private readonly _remoteNotices = new vscode.EventEmitter<RemoteChatNotice>();
 	/** A chat marked Remote finished a turn, hit a limit or waits for an approval or an answer. */
@@ -1165,10 +1167,25 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 	/** Chats marked Remote with their current state, newest first, for the presence descriptor. */
 	async remoteChats(): Promise<RemoteChatSummary[]> {
 		const listed = await this._deps.store.list();
-		return listed.filter(meta => meta.remote).map(meta => {
+		return Promise.all(listed.filter(meta => meta.remote).map(async meta => {
+			const preview = await this._remotePreviews.read(meta.id, async () => {
+				const runtime = this._runtimes.get(meta.id);
+				if (runtime) {
+					return buildRemotePreview(runtime.messages, runtime.running?.message.id);
+				}
+				const loaded = await this._deps.store.loadSession(meta.id);
+				return buildRemotePreview(loaded.messages, loaded.interruptedMessageId);
+			});
 			const runtime = this._runtimes.get(meta.id);
-			return { id: meta.id, title: runtime?.meta.title ?? meta.title, state: chatState(runtime), updatedAt: runtime?.meta.updatedAt ?? meta.updatedAt };
-		});
+			return { id: meta.id, title: runtime?.meta.title ?? meta.title, state: chatState(runtime), updatedAt: Math.max(runtime?.meta.updatedAt ?? 0, meta.updatedAt), ...(preview ? { preview } : {}) };
+		}));
+	}
+
+	/** Updates only at message boundaries; the cache coalesces rapid changes. */
+	private _recordRemotePreview(runtime: SessionRuntime): void {
+		if (runtime.meta.remote) {
+			this._remotePreviews.update(runtime.meta.id, buildRemotePreview(runtime.messages, runtime.running?.message.id));
+		}
 	}
 
 	/** The newest chats, shared or not, for another VS Code window of the account that adds a task to one. */
@@ -1345,6 +1362,7 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 		}
 		this._log("remote.chat.shared", { shared: remote });
 		if (!remote) {
+			this._remotePreviews.remove(sessionId);
 			this._closeRemoteViewers(sessionId, "unshared");
 			if (runtime && sessionId !== this._activeId) {
 				await this._leave(runtime);
@@ -1470,6 +1488,7 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 			this._runtimes.delete(sessionId);
 		}
 		await this._deps.store.delete(sessionId);
+		this._remotePreviews.remove(sessionId);
 		this._clearAutoTimer(sessionId);
 		this._closeTerminals(`chat:${sessionId}`);
 		this._closeRemoteViewers(sessionId, "deleted");
@@ -1648,6 +1667,7 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 		this._modelChangeSubscription.dispose();
 		this._remoteSubscription?.dispose();
 		this._remoteClients.clear();
+		this._remotePreviews.dispose();
 		this._remoteChatsChanged.dispose();
 		this._remoteNotices.dispose();
 		this._quotaSubscription?.dispose();
@@ -2070,6 +2090,7 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 				return;
 			}
 			runtime.messages.splice(index);
+			this._recordRemotePreview(runtime);
 			const updated = await this._deps.store.get(runtime.meta.id).catch(() => undefined);
 			if (updated) {
 				runtime.meta = updated;
@@ -2227,6 +2248,7 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 			};
 			await this._appendMessage(runtime, user);
 			await this._refreshSessionMeta(runtime);
+			this._recordRemotePreview(runtime);
 			const history = messages.slice();
 			const assistant: ChatMessage = { id: randomUUID(), role: "assistant", turn, createdAt: Date.now(), modelId: model.id, parts: [] };
 			await this._appendMessage(runtime, assistant);
@@ -2551,6 +2573,7 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 				this._addPart(running, { kind: "notice", level: "info", text: "Stopped." });
 			}
 			void this._persistEnd(running);
+			this._recordRemotePreview(runtime);
 			// A queued message starts the next turn at once, so only the last turn of a run notifies.
 			if (!stopped && runtime.queued.length === 0) {
 				const last = running.message.parts.at(-1);

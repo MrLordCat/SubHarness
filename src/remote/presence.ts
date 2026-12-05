@@ -10,6 +10,8 @@ import type { DeviceDirectory } from "./devices";
 import { isObject, REMOTE_LIMITS, REMOTE_PROTOCOL_VERSION, type BlobKind, type PresenceDescriptor, type RemoteChatSummary, type SealedBlob } from "./protocol";
 
 const BLOB_PART_CHARS = 900_000;
+/** The relay's limit for a sealed presence descriptor. */
+const PRESENCE_MAX_BYTES = 64 * 1024;
 /** JSON a shortened offline copy may hold: base64 makes the ciphertext a third larger, and the header takes some. */
 const SHORT_COPY_SHARE = 0.7;
 
@@ -87,6 +89,8 @@ export interface PresencePublisherOptions {
 	onStorage?(problem: string | undefined): void;
 	/** Largest sealed blob (default the relay's 16 MiB); tests use less. */
 	blobBytes?: number;
+	/** Largest sealed presence descriptor (default the relay's 64 KiB); tests use less. */
+	presenceBytes?: number;
 }
 
 /** How a failed blob request is handled. */
@@ -319,7 +323,14 @@ export class PresencePublisher {
 		const text = JSON.stringify(descriptor);
 		const readers = this.readersKey();
 		if (text !== this.lastPresence || readers !== this.lastReaders) {
-			const sealed = await seal(this.options.keys, { kind: "presence", key: "" }, text, this.options.directory.trustedIdentities());
+			let sealed = await seal(this.options.keys, { kind: "presence", key: "" }, text, this.options.directory.trustedIdentities());
+			if (sealedSize(sealed) > (this.options.presenceBytes ?? PRESENCE_MAX_BYTES) && descriptor.chats.some(chat => chat.preview)) {
+				// The relay keeps the old descriptor when a new one is too large: live presence goes without previews,
+				// the directory blob below keeps them.
+				const lean = { ...descriptor, chats: descriptor.chats.map(({ preview: _preview, ...chat }) => chat) };
+				sealed = await seal(this.options.keys, { kind: "presence", key: "" }, JSON.stringify(lean), this.options.directory.trustedIdentities());
+				this.log("remote.presence.previews_dropped", { size: sealedSize(sealed), chats: descriptor.chats.length });
+			}
 			if (this.options.connection.send({ t: "presence.set", descriptor: sealed })) {
 				this.lastPresence = text;
 				this.lastReaders = readers;

@@ -1,5 +1,19 @@
 # Changelog
 
+## 2.2.4 (stable release) - 2026-12-05
+
+- Added: the phone and browser list shows under each shared chat the start of
+  its last finished message, as plain text ("You: " for your own). It changes
+  when a message is sent or an answer ends, not while an answer streams, and at
+  most every two seconds. An answer a reload interrupted is not shown.
+- Changed: the list puts open VS Code windows first, the projects with the
+  newest chats on top. Closed windows fold into an **Offline** section with
+  the time they were last seen; it opens by itself while no window is online
+  and otherwise keeps your choice. A closed project shows its three newest
+  chats and **Show all** for the rest.
+- Changed: with very many shared chats, live presence leaves the previews out
+  rather than go over the relay's 64 KiB limit; the offline copy keeps them.
+
 ## 2.2.3 (stable release) - 2026-12-05
 
 - Fixed: offline copies of shared chats over about 900,000 characters never

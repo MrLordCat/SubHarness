@@ -73,7 +73,12 @@ on a chat row: the chat is marked **remote** and appears on your linked phones
 and browsers; a second click stops sharing. On the phone, **New chat** starts
 a shared chat in an open project as well.
 
-The phone lists your computers, their projects and the shared chats.
+The phone lists your computers, their projects and the shared chats, each
+with the start of its last finished message ("You: " for yours). Open VS Code
+windows come first, the projects with the newest chats on top. Closed windows
+fold into an **Offline** section that shows when they were last seen; it
+opens by itself while no window is online. A closed project lists its three
+newest chats, and **Show all** the rest.
 
 While the VS Code window is open, a shared chat is live on the phone:
 

@@ -74,7 +74,15 @@ export function parsePresenceDescriptor(text: string): PresenceDescriptor | unde
 	}
 	const states = new Set(["idle", "running", "approval", "question"]);
 	const chats = (value.chats as unknown[]).filter((chat): chat is RemoteChatSummary => isObject(chat) && isText(chat.id, 64) && isText(chat.title, 500)
-		&& typeof chat.state === "string" && states.has(chat.state) && typeof chat.updatedAt === "number").slice(0, 500);
+		&& typeof chat.state === "string" && states.has(chat.state) && typeof chat.updatedAt === "number").slice(0, 500).map(chat => {
+		const preview: unknown = chat.preview;
+		const validPreview = isObject(preview) && (preview.role === "user" || preview.role === "assistant")
+			&& typeof preview.text === "string" && preview.text.length <= 280 && Array.from(preview.text).length <= 140 && !/[\r\n]/.test(preview.text);
+		return {
+			id: chat.id, title: chat.title, state: chat.state, updatedAt: chat.updatedAt,
+			...(validPreview ? { preview: { role: preview.role as "user" | "assistant", text: preview.text as string } } : {}),
+		};
+	});
 	const taskModels = (value.taskModels as unknown[]).filter((model): model is RemoteTaskModel => isObject(model) && isText(model.id) && isText(model.label)).slice(0, 100);
 	const about = isText(value.about, 300) && value.about.trim() ? value.about.trim() : undefined;
 	const taskTargets = Array.isArray(value.taskTargets)

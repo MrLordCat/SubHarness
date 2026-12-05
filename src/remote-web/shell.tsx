@@ -1,5 +1,5 @@
 /** The client's screens: connection state, linking, machines → projects → chats, and the chat itself. */
-import { useEffect, useMemo, useRef, useState } from "preact/hooks";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 
 import type { ChatAttachmentTarget } from "../chat/shared/protocol";
 import { App } from "../chat/webview/app";
@@ -15,6 +15,7 @@ import type { RemoteClient } from "./client";
 import { pickFiles } from "./file-picker";
 import { FileViewer, type OpenedFile } from "./file-viewer";
 import { forgetKeys } from "./keys";
+import { groupRemoteList, resolveOfflineOpen } from "../remote/list-groups";
 import { setChatSink } from "./vscode-shim";
 
 /** Re-renders whenever the client reports a change. */
@@ -236,8 +237,41 @@ function LinkAnother({ client, onDone }: { client: RemoteClient; onDone(): void 
 	);
 }
 
+const OFFLINE_OPEN_KEY = "subharness-remote-offline-open";
+
+function readOfflinePreference(): boolean | undefined {
+	try {
+		const saved = localStorage.getItem(OFFLINE_OPEN_KEY);
+		return saved === "true" ? true : saved === "false" ? false : undefined;
+	} catch {
+		// Storage can be unavailable, for example in a private browser session.
+		return undefined;
+	}
+}
+
 function Lists({ client, machines, now, onOpen }: { client: RemoteClient; machines: RemoteMachine[]; now: number; onOpen(target: Target): void }) {
 	const [linking, setLinking] = useState(false);
+	const groups = useMemo(() => groupRemoteList(machines), [machines]);
+	const hasOnlineProjects = groups.online.length > 0;
+	const [offlineState, setOfflineState] = useState(() => ({
+		hasOnlineProjects, open: resolveOfflineOpen(readOfflinePreference(), hasOnlineProjects),
+	}));
+	const offlineOpen = resolveOfflineOpen(offlineState.open, hasOnlineProjects, offlineState.hasOnlineProjects);
+	// Commit the transition before paint so a later toggle stays effective during this offline period.
+	useLayoutEffect(() => {
+		if (offlineState.hasOnlineProjects !== hasOnlineProjects) {
+			setOfflineState({ hasOnlineProjects, open: offlineOpen });
+		}
+	}, [hasOnlineProjects, offlineState.hasOnlineProjects, offlineOpen]);
+	const toggleOffline = (): void => {
+		const next = !offlineOpen;
+		setOfflineState({ hasOnlineProjects, open: next });
+		try {
+			localStorage.setItem(OFFLINE_OPEN_KEY, String(next));
+		} catch {
+			// The section still works for this visit if storage is unavailable.
+		}
+	};
 	return (
 		<>
 			{linking ? <LinkAnother client={client} onDone={() => setLinking(false)} /> : (
@@ -246,28 +280,54 @@ function Lists({ client, machines, now, onOpen }: { client: RemoteClient; machin
 					<button class="remote-button remote-button-secondary" onClick={() => void client.account.refresh()}>Refresh</button>
 				</div>
 			)}
-			{machines.length === 0 && (
+			{groups.online.length === 0 && groups.offlineProjectCount === 0 && (
 				<div class="remote-card">
 					<p>No shared chats yet. In VS Code, open the chat history and click ⇅ on a chat to share it.</p>
 					<p class="remote-muted">Only shared chats appear here, and they are live while their VS Code window is open.</p>
 				</div>
 			)}
-			{machines.map(machine => (
-				<section class="remote-machine" key={machine.deviceId}>
-					<h2 class="remote-machine-name"><span class={`remote-dot ${machine.online ? "remote-dot-online" : ""}`} />{machine.name}</h2>
-					{machine.projects.map(project => <Project key={project.ref} project={project} now={now} onOpen={onOpen} />)}
+			{groups.online.length === 0 && groups.offlineProjectCount > 0 && (
+				<div class="remote-card"><p>No VS Code window is online right now. Offline chats below are read-only copies.</p></div>
+			)}
+			{groups.online.map(machine => <Machine key={machine.deviceId} machine={machine} now={now} onOpen={onOpen} />)}
+			{groups.offlineProjectCount > 0 && (
+				<section class="remote-offline">
+					<button class="remote-offline-toggle" aria-expanded={offlineOpen} aria-controls="remote-offline-body" onClick={toggleOffline}>
+						<span>Offline · {groups.offlineProjectCount} project{groups.offlineProjectCount === 1 ? "" : "s"}</span>
+						{groups.offlineLastSeen !== undefined && <span class="remote-muted remote-offline-time">last seen {ago(groups.offlineLastSeen, now)}</span>}
+					</button>
+					<div id="remote-offline-body" class={`remote-offline-body remote-collapse${offlineOpen ? " remote-collapse-open" : ""}`}
+						aria-hidden={!offlineOpen} inert={!offlineOpen}>
+						<div class="remote-collapse-inner">
+							{groups.offline.map(machine => <Machine key={machine.deviceId} machine={machine} now={now} onOpen={onOpen} offline />)}
+						</div>
+					</div>
 				</section>
-			))}
+			)}
 		</>
 	);
 }
 
+function Machine({ machine, now, onOpen, offline = false }: { machine: RemoteMachine; now: number; onOpen(target: Target): void; offline?: boolean }) {
+	return (
+		<section class={`remote-machine${offline ? " remote-machine-offline" : ""}`}>
+			<h2 class="remote-machine-name"><span class={`remote-dot${machine.online ? " remote-dot-online" : ""}`} aria-hidden="true" />{machine.name}</h2>
+			{machine.projects.map(project => <Project key={project.ref} project={project} now={now} onOpen={onOpen} />)}
+		</section>
+	);
+}
+
 function Project({ project, now, onOpen }: { project: RemoteProject; now: number; onOpen(target: Target): void }) {
+	const [showAll, setShowAll] = useState(false);
 	const status = !project.compatible
 		? project.protocol > REMOTE_PROTOCOL_VERSION ? "update this app" : "update SubHarness in VS Code"
 		: project.online ? "online" : `offline · ${ago(project.updatedAt, now)}`;
+	const hasMore = !project.online && project.chats.length > 3;
+	const firstChats = hasMore ? project.chats.slice(0, 3) : project.chats;
+	const moreId = `remote-offline-chats-${useId()}`;
+	const projectClass = project.online ? project.compatible ? " remote-project-live" : "" : " remote-project-offline";
 	return (
-		<div class="remote-project">
+		<div class={`remote-project${projectClass}`}>
 			<div class="remote-project-head">
 				<span class="remote-project-name">{project.project}</span>
 				<span class="remote-muted">{status}</span>
@@ -277,17 +337,37 @@ function Project({ project, now, onOpen }: { project: RemoteProject; now: number
 			</div>
 			{project.chats.length === 0 && <p class="remote-muted">No shared chats yet: click ⇅ on a chat in VS Code.{project.online && project.compatible ? " New chat creates a shared chat." : ""}</p>}
 			<ul class="remote-chats">
-				{project.chats.map(chat => (
-					<li key={chat.id}>
-						<button class="remote-chat" disabled={!project.compatible} onClick={() => onOpen({ ref: project.ref, chatId: chat.id, title: chat.title })}>
-							<span class="remote-chat-title">{chat.title || "Untitled chat"}</span>
-							<ChatState state={chat.state} />
-							<span class="remote-muted remote-chat-time">{ago(chat.updatedAt, now)}</span>
-						</button>
-					</li>
-				))}
+				{firstChats.map(chat => <ChatRow key={chat.id} chat={chat} project={project} now={now} onOpen={onOpen} />)}
 			</ul>
+			{hasMore && (
+				<>
+					<div id={moreId} class={`remote-collapse${showAll ? " remote-collapse-open" : ""}`} aria-hidden={!showAll} inert={!showAll}>
+						<div class="remote-collapse-inner">
+							<ul class="remote-chats">
+								{project.chats.slice(3).map(chat => <ChatRow key={chat.id} chat={chat} project={project} now={now} onOpen={onOpen} />)}
+							</ul>
+						</div>
+					</div>
+					<button class="remote-chat-more" aria-expanded={showAll} aria-controls={moreId} onClick={() => setShowAll(!showAll)}>
+						{showAll ? "Show fewer" : `Show all ${project.chats.length}`}
+					</button>
+				</>
+			)}
 		</div>
+	);
+}
+
+function ChatRow({ chat, project, now, onOpen }: { chat: RemoteChatSummary; project: RemoteProject; now: number; onOpen(target: Target): void }) {
+	const preview = chat.preview;
+	return (
+		<li>
+			<button class="remote-chat" disabled={!project.compatible} onClick={() => onOpen({ ref: project.ref, chatId: chat.id, title: chat.title })}>
+				<span class="remote-chat-title">{chat.title || "Untitled chat"}</span>
+				<span class="remote-muted remote-chat-time">{ago(chat.updatedAt, now)}</span>
+				{preview?.text && <span class="remote-chat-preview">{preview.role === "user" ? "You: " : ""}{preview.text}</span>}
+				<ChatState state={chat.state} />
+			</button>
+		</li>
 	);
 }
 

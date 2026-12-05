@@ -95,6 +95,39 @@ suite("Remote presence and snapshots", () => {
 		assert.strictEqual(snapshots, before);
 	});
 
+	test("a descriptor over the relay's limit goes live without previews, and the directory keeps them", async () => {
+		const window = await side("vscode");
+		const phone = await side("mobile");
+		await window.directory.endorse(phone.keys.identity);
+		await until(() => phone.directory.current?.selfState === "trusted", "phone trusted");
+		await phone.directory.endorse(window.keys.identity);
+		await until(() => window.directory.trusts(phone.keys.identity) && phone.directory.trusts(window.keys.identity), "mutual trust");
+		const chats: RemoteChatSummary[] = Array.from({ length: 12 }, (_, index) => ({
+			id: `${index}`.padStart(8, "0") + "-1111-4111-8111-111111111111", title: `Chat ${index}`, state: "idle", updatedAt: index,
+			preview: { role: "assistant", text: "x".repeat(140) },
+		}));
+		const logs: string[] = [];
+		const publisher = new PresencePublisher({
+			connection: window.connection, directory: window.directory, keys: window.keys, presenceMs: 10, snapshotMs: 10_000, presenceBytes: 3_000,
+			log: event => logs.push(event),
+			source: {
+				projectKey: "project-1", project: () => "project", machine: () => "machine", app: "vscode/test",
+				chats: async () => chats, acceptTasks: () => "off", taskModels: () => [], snapshot: async () => undefined,
+			},
+		});
+		publishers.push(publisher);
+		await publisher.flush();
+		await until(() => phone.events.some(event => event.t === "presence.changed" && event.endpoint.descriptor), "presence");
+		const event = phone.events.filter(item => item.t === "presence.changed").at(-1);
+		assert.ok(event && event.t === "presence.changed" && event.endpoint.descriptor);
+		const live = JSON.parse((await openSealed(phone.keys, event.endpoint.descriptor, window.keys.identity, { kind: "presence", key: "" })).text) as PresenceDescriptor;
+		assert.strictEqual(live.chats.length, 12);
+		assert.ok(live.chats.every(chat => chat.preview === undefined), "previews dropped from the live descriptor");
+		assert.ok(logs.includes("remote.presence.previews_dropped"));
+		const offline = JSON.parse(await blob(phone, "directory", `${window.keys.identity.deviceId}/project-1`)) as PresenceDescriptor;
+		assert.deepStrictEqual(offline.chats[0].preview, { role: "assistant", text: "x".repeat(140) }, "the directory copy keeps them");
+	});
+
 	async function blob(reader: Side, kind: "directory" | "chat", key: string): Promise<string> {
 		const frame = await reader.connection.request({ t: "blob.get", kind, key });
 		assert.ok(frame.t === "blob");
@@ -115,7 +148,7 @@ suite("Remote presence and snapshots", () => {
 		const chatA = "11111111-1111-4111-8111-111111111111";
 		const chatB = "22222222-2222-4222-8222-222222222222";
 		let shared: RemoteChatSummary[] = [
-			{ id: chatA, title: "Fix the build", state: "idle", updatedAt: 1 },
+			{ id: chatA, title: "Fix the build", state: "idle", updatedAt: 1, preview: { role: "assistant", text: "Build fixed" } },
 			{ id: chatB, title: "Plan", state: "idle", updatedAt: 2 },
 		];
 		const projectKey = "project-1";
@@ -136,10 +169,13 @@ suite("Remote presence and snapshots", () => {
 		const descriptor = JSON.parse((await openSealed(phone.keys, changed.endpoint.descriptor, window.keys.identity, { kind: "presence", key: "" })).text) as PresenceDescriptor;
 		assert.strictEqual(descriptor.project, "ai-agent-bridge");
 		assert.deepStrictEqual(descriptor.chats.map(chat => chat.title), ["Fix the build", "Plan"]);
+		assert.deepStrictEqual(descriptor.chats[0].preview, { role: "assistant", text: "Build fixed" });
 
 		const base = `${window.keys.identity.deviceId}/${projectKey}`;
 		await publisher.flush();
-		assert.strictEqual((JSON.parse(await blob(phone, "directory", base)) as PresenceDescriptor).machine, "laptop");
+		const offline = JSON.parse(await blob(phone, "directory", base)) as PresenceDescriptor;
+		assert.strictEqual(offline.machine, "laptop");
+		assert.deepStrictEqual(offline.chats[0].preview, { role: "assistant", text: "Build fixed" });
 		assert.deepStrictEqual(JSON.parse(await blob(phone, "chat", `${base}/${chatA}`)), { type: "init", session: { id: chatA } });
 
 		// Chat B stops being shared: its snapshot is deleted.
