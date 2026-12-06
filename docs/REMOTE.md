@@ -75,7 +75,8 @@ a shared chat in an open project as well.
 
 The phone lists your computers, their projects and the shared chats, each
 with the start of its last finished message ("You: " for yours). Open VS Code
-windows come first, the projects with the newest chats on top. Closed windows
+windows come first, their projects by name, each with its newest chats on top;
+a project keeps its place when one of its chats answers. Closed windows
 fold into an **Offline** section that shows when they were last seen; it
 opens by itself while no window is online. A closed project lists its three
 newest chats, and **Show all** the rest.

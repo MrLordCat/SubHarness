@@ -33,7 +33,7 @@ function deepFreeze(value: unknown): void {
 }
 
 suite("Remote web list", () => {
-	test("splits mixed machines, retains incompatible live projects and orders projects and chats by activity", () => {
+	test("splits mixed machines, retains incompatible live projects, orders projects by name and chats by activity", () => {
 		const input = [
 			machine("mixed", "Zulu", true, [
 				project("empty", { updatedAt: 10_000 }),
@@ -52,9 +52,9 @@ suite("Remote web list", () => {
 		const groups = groupRemoteList(input);
 		assert.deepStrictEqual(groups.online.map(item => item.deviceId), ["other", "mixed"]);
 		assert.deepStrictEqual(groups.online.map(item => item.online), [true, true], "live copies reflect their projects");
-		assert.deepStrictEqual(groups.online[1].projects.map(item => item.ref), ["hot", "incompatible", "empty"]);
-		assert.strictEqual(groups.online[1].projects[1].compatible, false);
-		assert.deepStrictEqual(groups.online[1].projects[0].chats.map(item => item.id), ["late-a", "late-z", "older"]);
+		assert.deepStrictEqual(groups.online[1].projects.map(item => item.ref), ["empty", "hot", "incompatible"]);
+		assert.strictEqual(groups.online[1].projects[2].compatible, false);
+		assert.deepStrictEqual(groups.online[1].projects[1].chats.map(item => item.id), ["late-a", "late-z", "older"]);
 		assert.deepStrictEqual(groups.offline.map(item => item.deviceId), ["closed", "mixed"]);
 		assert.deepStrictEqual(groups.offline.map(item => item.online), [false, false], "even a mixed machine has an offline copy");
 		assert.deepStrictEqual(groups.offline[1].projects.map(item => item.ref), ["old", "old-empty"]);
@@ -63,7 +63,14 @@ suite("Remote web list", () => {
 		assert.strictEqual(groups.offlineLastSeen, 700, "last seen is based on the directory time, not chat activity");
 		assert.deepStrictEqual(input, before);
 		assert.notStrictEqual(groups.online[1], input[0]);
-		assert.notStrictEqual(groups.online[1].projects[0].chats, input[0].projects[3].chats);
+		assert.notStrictEqual(groups.online[1].projects[1].chats, input[0].projects[3].chats);
+
+		// A chat that answers moves up inside its project; the project keeps its place.
+		const answered = groupRemoteList([machine("mixed", "Zulu", true, [
+			project("empty"), project("hot", { chats: [chat("older", 100)] }), project("incompatible", { chats: [chat("fresh", 5_000), chat("stale", 1)] }),
+		])]);
+		assert.deepStrictEqual(answered.online[0].projects.map(item => item.ref), ["empty", "hot", "incompatible"]);
+		assert.deepStrictEqual(answered.online[0].projects[2].chats.map(item => item.id), ["fresh", "stale"]);
 	});
 
 	test("ties are deterministic regardless of input order", () => {

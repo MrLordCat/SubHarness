@@ -24,10 +24,9 @@ function compareChats(a: RemoteChatSummary, b: RemoteChatSummary): number {
 	return newestFirst(a.updatedAt, b.updatedAt) || compareText(a.title, b.title) || compareText(a.id, b.id);
 }
 
+// By name, not by activity: a project must not jump around the list each time one of its chats answers.
 function compareProjects(a: RemoteProject, b: RemoteProject): number {
-	const aActivity = a.chats[0]?.updatedAt ?? Number.NEGATIVE_INFINITY;
-	const bActivity = b.chats[0]?.updatedAt ?? Number.NEGATIVE_INFINITY;
-	return newestFirst(aActivity, bActivity) || compareText(a.project, b.project) || compareText(a.ref, b.ref);
+	return compareText(a.project, b.project) || compareText(a.ref, b.ref);
 }
 
 function compareMachines(a: RemoteMachine, b: RemoteMachine): number {

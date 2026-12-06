@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.2.7 (stable release) - 2026-12-06
+
+- Changed: projects in the Remote list on nodividin.ee no longer change places.
+  They were sorted by their newest chat, so a project jumped to the top each
+  time one of its chats answered. They are now sorted by name; chats inside a
+  project stay newest first, and closed windows stay in the **Offline**
+  section at the end.
+
 ## 2.2.6 (stable release) - 2026-12-06
 
 - Fixed: a phone or browser could not open a very long shared chat. The window
