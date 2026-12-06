@@ -15,7 +15,7 @@ import { REMOTE_TASK_CHATS_LIMIT, REMOTE_TASK_LIMITS, type RemoteTaskChat, type 
 import { RemoteChatClient } from "./chat-client";
 import { formatDiagnostics } from "./diagnostics";
 import type { RemoteAccountView, RemoteChatView, RemoteChatViewState, RemoteProject } from "./client-session";
-import type { RemoteTaskModel } from "./protocol";
+import { appLabel, type RemoteTaskModel } from "./protocol";
 
 export interface RemoteTaskRunnerOptions {
 	/** This window's account view; undefined while Remote is off, signed out or not connected. */
@@ -388,6 +388,9 @@ export class RemoteTaskRunner implements RemoteSubagentRunner, vscode.Disposable
 			if (!project.online || !project.endpointId) {
 				return `- ${name}: offline, not checked`;
 			}
+			if (!project.features.includes("ping")) {
+				return `- ${name}: online, but ${appLabel(project.app)} there has no connection check; update SubHarness there to 2.2.2 or later`;
+			}
 			const started = Date.now();
 			const line = await this.exchange(account, project.endpointId, async (client, timeoutMs) => {
 				const opened = Date.now() - started;
@@ -414,7 +417,7 @@ export class RemoteTaskRunner implements RemoteSubagentRunner, vscode.Disposable
 		const names = displayNames(projects);
 		const blocks = await Promise.all(matchProjects(projects, names, focus).map(async index => {
 			const project = projects[index];
-			if (!project.online || !project.endpointId || project.acceptTasks === "off" || !project.taskTargets.includes("chat")) {
+			if (!project.online || !project.endpointId || project.acceptTasks === "off" || !project.taskTargets.includes("chat") || !project.features.includes("chats.list")) {
 				return "";
 			}
 			const name = `"${names[index]}"`;
@@ -449,6 +452,9 @@ export class RemoteTaskRunner implements RemoteSubagentRunner, vscode.Disposable
 			const name = `"${names[index]}"`;
 			if (!project.online || !project.endpointId) {
 				return `Remote events of ${name}: the window is offline, so they cannot be read.`;
+			}
+			if (!project.features.includes("diagnostics")) {
+				return `Remote events of ${name}: ${appLabel(project.app)} there does not share them; update SubHarness there to 2.2.2 or later.`;
 			}
 			return await this.exchange(account, project.endpointId, async (client, timeoutMs) => {
 				const answer = await client.diagnostics(DIAGNOSTIC_EVENTS, timeoutMs);
@@ -502,9 +508,9 @@ export class RemoteTaskRunner implements RemoteSubagentRunner, vscode.Disposable
 		if (!this.options.readFiles) {
 			throw new Error("This window cannot send files with a task (no workspace folder is open).");
 		}
-		if (!handlesTaskFiles(project.app)) {
+		if (!project.features.includes("task.files")) {
 			this.log("remote.tasks.rejected", { reason: "files_unsupported" });
-			throw new Error(`Project "${project.project}" runs ${project.app}, which drops files sent with a task; update SubHarness there to 2.2.2 or later, or write the content into the prompt.`);
+			throw new Error(`Project "${project.project}" runs ${appLabel(project.app)}, which drops files sent with a task; update SubHarness there to 2.2.2 or later, or write the content into the prompt.`);
 		}
 		const files = await this.options.readFiles(paths);
 		this.log("remote.tasks.files", { files: files.length });
@@ -515,7 +521,7 @@ export class RemoteTaskRunner implements RemoteSubagentRunner, vscode.Disposable
 	private async receiveFiles(context: FollowContext): Promise<string[]> {
 		const account = this.options.account();
 		const project = account?.project(context.project.ref);
-		if (!account || !context.taskId || !this.options.saveReceived || !project?.online || !project.endpointId || !handlesTaskFiles(project.app)) {
+		if (!account || !context.taskId || !this.options.saveReceived || !project?.online || !project.endpointId || !project.features.includes("task.files")) {
 			return [];
 		}
 		const timeoutMs = this.options.pingTimeoutMs ?? DEFAULT_PING_TIMEOUT_MS;
@@ -999,7 +1005,7 @@ export class RemoteTaskRunner implements RemoteSubagentRunner, vscode.Disposable
 	 */
 	private async resolveChat(account: RemoteAccountView, project: RemoteProject, wanted: string): Promise<RemoteTaskChat> {
 		const name = project.project;
-		if (!project.taskTargets.includes("chat")) {
+		if (!project.taskTargets.includes("chat") || !project.features.includes("task.chat")) {
 			this.log("remote.tasks.rejected", { reason: "chat_unsupported" });
 			throw new Error(`Project "${name}" runs ${appLabel(project.app)}, which takes tasks only into new chats; tasks into existing chats need SubHarness 2.2.3 there. Update SubHarness in that window, or leave chat out to start a new chat.`);
 		}
@@ -1115,11 +1121,6 @@ function ago(now: number, at: number): string {
 	return minutes < 1 ? "just now" : minutes < 60 ? `${minutes} min ago` : minutes < 48 * 60 ? `${Math.round(minutes / 60)} h ago` : `${Math.round(minutes / 1_440)} d ago`;
 }
 
-/** "SubHarness 2.2.2" for a window's app string. */
-function appLabel(app: string): string {
-	return app.startsWith("vscode/") ? `SubHarness ${app.slice("vscode/".length)}` : app;
-}
-
 /** Changed files by id with their status and line counts, to tell what a turn added to a chat's set. */
 function changeSignatures(changes: ChatChangeSet | undefined): Map<string, string> {
 	return new Map((changes?.files ?? []).map(file => [file.id, `${file.status}:${file.additions ?? ""}:${file.deletions ?? ""}`]));
@@ -1132,16 +1133,6 @@ function inTaskTurn(state: FollowState, messageId: string): boolean {
 
 function seconds(ms: number): string {
 	return `${Math.round(ms / 100) / 10} s`;
-}
-
-/** Task files need 2.2.2 on the other side; a build without a version (development) is taken to have them. */
-function handlesTaskFiles(app: string): boolean {
-	const match = /^vscode\/(\d+)\.(\d+)\.(\d+)/.exec(app);
-	if (!match) {
-		return true;
-	}
-	const [major, minor, patch] = match.slice(1).map(Number);
-	return major > 2 || (major === 2 && (minor > 2 || (minor === 2 && patch >= 2)));
 }
 
 // ---- Questions of the agent there ----------------------------------------------------------------------------

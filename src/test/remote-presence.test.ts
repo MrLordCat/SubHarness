@@ -4,6 +4,7 @@ import { createDeviceKeys, openSealed, seal, type DeviceKeys } from "../remote/c
 import { startDevRelay } from "../remote/dev-relay";
 import { DeviceDirectory } from "../remote/devices";
 import { getBlob, getBlobPatiently, PresencePublisher, putBlob, shortenSnapshot } from "../remote/presence";
+import { shortenChat } from "../remote/shorten-chat";
 import type { DeviceKind, PresenceDescriptor, RemoteChatSummary, SealedBlob } from "../remote/protocol";
 
 async function until(condition: () => boolean, what: string, ms = 5_000): Promise<void> {
@@ -367,11 +368,22 @@ suite("Remote presence and snapshots", () => {
 		assert.deepStrictEqual(problems, [], "a shortened copy is no storage problem");
 	});
 
+	test("shortenChat leaves a chat that fits, and keeps the last turn when asked to even if it is too large", () => {
+		const message = (id: string, role: string, text: string) => ({ id, role, turn: 1, createdAt: 0, parts: [{ kind: "text", text }] });
+		const init = { type: "init", messages: [message("u1", "user", "a"), message("a1", "assistant", "b"), message("u2", "user", "c"), message("a2", "assistant", "x".repeat(5_000))] };
+		const wording = { id: "n", text: (kept: number, total: number) => `${kept}/${total}` };
+		assert.strictEqual(shortenChat(init, 100_000, wording), undefined, "nothing left out");
+		assert.strictEqual(shortenChat(init, 2_000, wording), undefined, "the last turn alone is too large");
+		const kept = shortenChat(init, 2_000, { ...wording, keepLastTurn: true });
+		assert.deepStrictEqual((kept?.snapshot as { messages: Array<{ id: string }> }).messages.map(item => item.id), ["n", "u2", "a2"]);
+		assert.deepStrictEqual([kept?.kept, kept?.total], [2, 4]);
+	});
+
 	test("shortenSnapshot gives up when not even the last turn fits", () => {
 		const snapshot = { type: "init", messages: [{ id: "u", role: "user", parts: [{ kind: "text", text: "x".repeat(5_000) }] }] };
 		assert.strictEqual(shortenSnapshot(snapshot, 2_000), undefined);
 		assert.strictEqual(shortenSnapshot({ type: "other" }, 2_000), undefined);
-		assert.strictEqual(shortenSnapshot(snapshot, 20_000)?.kept, 1);
+		assert.strictEqual(shortenSnapshot(snapshot, 20_000), undefined, "a chat that fits is left as it is");
 	});
 
 	test("a blob of several parts goes up under one rid and comes back whole", async () => {

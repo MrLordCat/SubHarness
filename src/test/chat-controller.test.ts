@@ -580,7 +580,7 @@ function createHarness(
 	backend: FakeBackend,
 	tools?: ChatToolSource,
 	changes?: ChatChangeTrackerLike,
-	extra?: Pick<ChatControllerDeps, "prompt" | "compaction" | "abandonConversation" | "quota" | "accounts" | "log" | "confirm" | "notify" | "osNotify" | "alwaysAllow" | "attachments" | "memory" | "memoryStore" | "contextSettings" | "globalState" | "saveExport" | "openImage" | "openFileReference" | "terminals" | "now" | "setTimer" | "maxRequests" | "subagentStandIn" | "subagentBlocked" | "subagentModels" | "remote" | "remoteTasks">,
+	extra?: Pick<ChatControllerDeps, "prompt" | "compaction" | "abandonConversation" | "quota" | "accounts" | "log" | "confirm" | "notify" | "osNotify" | "alwaysAllow" | "attachments" | "memory" | "memoryStore" | "contextSettings" | "globalState" | "saveExport" | "openImage" | "openFileReference" | "terminals" | "now" | "setTimer" | "maxRequests" | "remoteInitBytes" | "subagentStandIn" | "subagentBlocked" | "subagentModels" | "remote" | "remoteTasks">,
 ): Harness {
 	const store = new ChatSessionStore(root);
 	const state = new FakeMemento();
@@ -5286,6 +5286,70 @@ suite("chat controller remote viewers", () => {
 			assert.strictEqual(await connection.handle({ type: "send" }), false, "a send without text");
 			assert.strictEqual(await connection.handle("send"), false);
 			assert.strictEqual(await connection.handle({ type: "nonsense" }), false);
+		} finally {
+			connection.dispose();
+		}
+	});
+
+	test("a long chat opens on a viewer with its newest turn and a note, while the window keeps all of it", async () => {
+		const long = "x".repeat(5_000);
+		const backend = new FakeBackend([textRound("first"), textRound(long), textRound(long), textRound(`${long} newest`)]);
+		const current = start(backend, undefined, { remoteInitBytes: 9_000 });
+		const { shared } = await sharedAndLocal(current);
+		const sender = current.controller.connectRemote(new FakeRemoteViewer());
+		const viewer = new FakeRemoteViewer();
+		const connection = current.controller.connectRemote(viewer);
+		try {
+			assert.ok(await sender.subscribe(shared));
+			for (let turn = 1; turn <= 3; turn++) {
+				assert.ok(await sender.handle({ type: "send", text: `question ${turn}` }));
+				await waitFor(() => backend.requests.length === turn + 1, `turn ${turn}`);
+				await waitForAsync(async () => (await current.controller.remoteChats()).find(chat => chat.id === shared)?.state === "idle", `turn ${turn} done`);
+			}
+			assert.ok(await connection.subscribe(shared));
+			const init = viewer.ofType("init").at(-1);
+			assert.ok(init);
+			const [notice, ...kept] = init.messages;
+			assert.strictEqual(notice.id, "remote-view-shortened");
+			assert.match(notice.parts[0]?.kind === "notice" ? notice.parts[0].text : "", new RegExp(`newest ${kept.length} of 8 messages`));
+			assert.ok(kept.length >= 2 && kept.length < 8, String(kept.length));
+			assert.strictEqual(kept[0].role, "user", "the view starts with a whole turn");
+			assert.ok(assistantText(kept).endsWith("newest"), "the newest answer is there");
+			await current.store.flush();
+			assert.strictEqual((await current.store.load(shared)).length, 8, "the chat itself keeps every message");
+		} finally {
+			sender.dispose();
+			connection.dispose();
+		}
+	});
+
+	test("only the three newest chats other projects' agents started stay, and one open in the window is kept", async () => {
+		const backend = new FakeBackend(Array.from({ length: 5 }, (_, index) => textRound(`done ${index}`)));
+		const current = start(backend);
+		current.webview.receive({ type: "ready" });
+		await waitFor(() => current.webview.ofType("init").length === 1, "init");
+		const connection = current.controller.connectRemote(new FakeRemoteViewer());
+		const delegatedIds = async (): Promise<string[]> => (await current.store.list()).filter(meta => meta.delegatedFrom).map(meta => meta.id);
+		try {
+			const ids: string[] = [];
+			for (let index = 0; index < 5; index++) {
+				const id = await connection.startDelegated?.({ description: `Task ${index}`, prompt: `Do ${index}`, modelId: "codex::fast", from: { project: "A", machine: "M" } });
+				assert.ok(id);
+				ids.push(id);
+				await waitFor(() => backend.requests.length === index + 1, `task ${index}`);
+				await waitForAsync(async () => (await current.controller.remoteChats()).find(chat => chat.id === id)?.state === "idle", `task ${index} done`);
+				if (index === 1) {
+					await current.controller.openSession(ids[0]);
+				}
+			}
+			await waitForAsync(async () => (await delegatedIds()).length === 4, "pruned");
+			assert.deepStrictEqual((await delegatedIds()).sort(), [ids[0], ids[2], ids[3], ids[4]].sort(), "the window's open chat and the newest three");
+
+			const inits = current.webview.ofType("init").length;
+			current.webview.receive({ type: "newChat" });
+			await waitFor(() => current.webview.ofType("init").length > inits, "the window's new chat");
+			assert.strictEqual(await current.controller.pruneDelegatedChats(), 1, "once let go, the old one goes too");
+			assert.deepStrictEqual((await delegatedIds()).sort(), ids.slice(2).sort());
 		} finally {
 			connection.dispose();
 		}

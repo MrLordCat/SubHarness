@@ -24,6 +24,7 @@ import { LIST_TOOLS_TOOL_NAME, MAX_REQUESTED_TOOLS, REQUEST_TOOLS_TOOL_NAME, sho
 import { groupModels, modelProvider, subagentThinking, thinkingOptions } from "./shared/model-groups";
 import type { RemoteChatSummary } from "../remote/protocol";
 import { REMOTE_TASK_MAX_DEPTH, REMOTE_VIEWER_COMMANDS, type RemoteTaskChat, type RemoteTaskDeclineCode } from "../remote/chat-protocol";
+import { shortenChat } from "../remote/shorten-chat";
 import {
 	appendChatText,
 	CHAT_MEMORY_CONTENT_MAX_CHARS,
@@ -83,6 +84,8 @@ export interface ChatControllerDeps {
 	store: ChatSessionStore;
 	/** Requests a chat keeps; older ones are deleted when it is loaded (default CHAT_MAX_REQUESTS). */
 	maxRequests?: number;
+	/** Largest init a remote viewer gets for a live chat, in UTF-8 bytes of JSON (default REMOTE_LIVE_INIT_BYTES). */
+	remoteInitBytes?: number;
 	tools: ChatToolSource;
 	/** Closes the idle terminals of a chat or subagent run that ended. */
 	terminals?: { closeOwner(owner: string): number };
@@ -911,6 +914,10 @@ export { REMOTE_VIEWER_COMMANDS };
 
 /** Uploads a viewer may still attach; older ones drop out of its list (the files stay with the pasted files). */
 const MAX_REMOTE_UPLOADS = 50;
+/** A live chat's init for a remote viewer; it has to cross the relay (about 5 MiB/s) within the viewer's 20 s wait. */
+const REMOTE_LIVE_INIT_BYTES = 4 * 1_048_576;
+/** "⇄" chats other projects' agents started that a window keeps; older ones are deleted. */
+const KEEP_DELEGATED_CHATS = 3;
 
 function chatState(runtime: SessionRuntime | undefined): RemoteChatSummary["state"] {
 	return !runtime ? "idle"
@@ -1070,7 +1077,7 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 						this._flushDelta(runtime.running);
 					}
 					client.sessionId = runtime.meta.id;
-					this._postRemote(client, this._initMessage(runtime, true));
+					this._postRemote(client, this._liveRemoteInit(runtime));
 				}
 			}
 			if (previous && previous !== client.sessionId) {
@@ -1116,7 +1123,9 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 					return undefined;
 				}
 				this._log("remote.task.started", { promptChars: task.prompt.length });
-				return await this._handleRemote(client, { type: "send", text: delegatedTaskText(task) }) ? shared.id : undefined;
+				const sent = await this._handleRemote(client, { type: "send", text: delegatedTaskText(task) });
+				void this.pruneDelegatedChats().catch(error => this._log("chat.delegated.prune_failed", { message: errorMessage(error) }));
+				return sent ? shared.id : undefined;
 			},
 			addTask: async task => {
 				if (disposed || this._disposed || !this._remoteEnabled()) {
@@ -1460,14 +1469,48 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 		}
 	}
 
-	private async _deleteSession(sessionId: string): Promise<void> {
+	/**
+	 * Deletes the "⇄" chats other projects' agents started here beyond the newest KEEP_DELEGATED_CHATS by last
+	 * activity, so tasks do not pile up in the history. A chat that is open, followed, working or waiting stays.
+	 */
+	pruneDelegatedChats(): Promise<number> {
+		return this._switchSession(async () => {
+			if (this._disposed) {
+				return 0;
+			}
+			const delegated = (await this._deps.store.list()).filter(meta => meta.delegatedFrom);
+			let removed = 0;
+			for (const meta of delegated.slice(KEEP_DELEGATED_CHATS)) {
+				if (this._disposed || !this._mayPrune(meta.id)) {
+					continue;
+				}
+				await this._deleteSession(meta.id, false);
+				removed++;
+			}
+			if (removed > 0) {
+				this._log("chat.delegated.pruned", { removed, delegated: delegated.length });
+			}
+			return removed;
+		});
+	}
+
+	private _mayPrune(sessionId: string): boolean {
+		if (sessionId === (this._activeId ?? this._deps.state.get<string>(ACTIVE_SESSION_KEY)) || this._watchedRemotely(sessionId)) {
+			return false;
+		}
+		const runtime = this._runtimes.get(sessionId);
+		return !runtime || (!runtime.running && !runtime.busy && !runtime.preparing && runtime.approvals.size === 0
+			&& runtime.questions.size === 0 && runtime.queued.length === 0 && runtime.tasks.length === 0);
+	}
+
+	private async _deleteSession(sessionId: string, ask = true): Promise<void> {
 		await this._ensureSession();
 		const meta = await this._deps.store.get(sessionId);
 		if (!meta) {
 			this._broadcast(await this._sessionsMessage());
 			return;
 		}
-		const confirmed = this._deps.confirm
+		const confirmed = ask && this._deps.confirm
 			? await this._deps.confirm(`Delete the chat "${meta.title}"? Files the agent changed stay as they are.`, "Delete")
 			: true;
 		if (!confirmed) {
@@ -4002,6 +4045,24 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 		this._sessionTask = undefined;
 		await this._deps.state.update(ACTIVE_SESSION_KEY, runtime.meta.id);
 		this._refreshSelection();
+	}
+
+	/**
+	 * The init a remote viewer gets for a live chat. A long chat gives only its newest turns: the whole of it can be
+	 * tens of MB, which does not cross the relay before the viewer stops waiting for the chat.
+	 */
+	private _liveRemoteInit(runtime: SessionRuntime): HostMessage {
+		const init = this._initMessage(runtime, true);
+		const short = shortenChat(init, this._deps.remoteInitBytes ?? REMOTE_LIVE_INIT_BYTES, {
+			id: "remote-view-shortened",
+			keepLastTurn: true,
+			text: (kept, total) => `This chat is long, so this view starts with its newest ${kept} of ${total} messages. The older ones are in VS Code.`,
+		});
+		if (!short) {
+			return init;
+		}
+		this._log("remote.chat.init_shortened", { kept: short.kept, total: short.total });
+		return short.snapshot as HostMessage;
 	}
 
 	/** The init message of a chat: the window's open one, or a remote viewer's, which gets no desktop-only state. */

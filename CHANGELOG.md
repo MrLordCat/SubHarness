@@ -1,5 +1,25 @@
 # Changelog
 
+## 2.2.6 (stable release) - 2026-12-06
+
+- Fixed: a phone or browser could not open a very long shared chat. The window
+  sent the whole chat at once, tens of MB for a long one, which did not cross
+  the relay before the viewer stopped waiting after 20 seconds, so it tried
+  again and again. A long chat now opens with its newest turns that fit 4 MiB
+  and a note saying how many messages the view starts with; new messages
+  follow live as before, and VS Code keeps the whole chat.
+- Changed: the **⇄** chats that tasks from other projects start no longer pile
+  up. A window keeps the three with the newest activity and deletes older ones
+  when a new task arrives and shortly after it starts. A chat the window shows,
+  one a device follows, and one that still works or waits for an answer stay.
+  Tasks added to your own chats never count.
+- Changed: windows of different versions and the web client work together
+  more smoothly. A window now lists in its presence what it can do; for older
+  windows this follows from their version. A phone that attaches a file or
+  opens a linked file in a chat of an older window, and a connection check or
+  diagnosis of one, now say at once which version that window needs. Before,
+  the paperclip did nothing, and the others waited until they gave up.
+
 ## 2.2.5 (stable release) - 2026-12-05
 
 - Added: the Remote web client shows the chat list across the page on a wide

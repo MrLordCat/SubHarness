@@ -27,7 +27,7 @@ import { formatFingerprint, formatLinkCode, newLinkCode, parseLinkSecret, type D
 import { blockedOnServer, DeviceDirectory, forgetDeviceKeys, loadDeviceKeys, type DeviceDirectorySnapshot, type KeyStore, type RemoteDevice } from "./devices";
 import { LinkError, runLink } from "./linking";
 import { PresencePublisher } from "./presence";
-import { REMOTE_CLOSE_REASON, REMOTE_PROTOCOL_VERSION, type DeviceIdentity } from "./protocol";
+import { REMOTE_CLOSE_REASON, REMOTE_FEATURES, REMOTE_PROTOCOL_VERSION, type DeviceIdentity } from "./protocol";
 import { cleanAbout, readProjectAbout } from "./project-about";
 import {
 	isRemoteEnabled, remoteAcceptTasks, remoteProjectDescription, remotePushEnabled, remoteServerUrl, REMOTE_ACCEPT_TASKS_SETTING, REMOTE_ENABLED_SETTING,
@@ -495,6 +495,7 @@ export class RemoteService implements vscode.Disposable {
 				acceptTasks: () => taskMode(),
 				taskModels: () => taskMode() === "off" ? [] : this.deps.taskModels(),
 				taskTargets: () => taskMode() === "off" ? undefined : ["new", "chat"],
+				features: () => REMOTE_FEATURES,
 				about: () => this.projectAbout,
 				snapshot: chatId => chats.remoteSnapshot(chatId),
 			},

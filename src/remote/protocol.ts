@@ -176,9 +176,49 @@ export interface PresenceDescriptor {
 	about?: string;
 	/** Where a task may go (since 2.2.3): a new chat, and with "chat" an existing one. Absent means ["new"]. */
 	taskTargets?: RemoteTaskTarget[];
+	/** What the window can do (since 2.2.6); a window without the list has what its version brought. */
+	features?: string[];
 }
 
 export type RemoteTaskTarget = "new" | "chat";
+
+/**
+ * What a window can do beyond protocol 1, so a peer knows before it asks: a request an older window does not know
+ * goes unanswered until the asker gives up, and a viewer command it does not allow is refused without a word.
+ */
+export type RemoteFeature = "ping" | "diagnostics" | "task.files" | "task.chat" | "chats.list" | "file.read" | "viewer.files" | "chat.preview";
+
+/** The release that brought each feature, for windows that do not list theirs (before 2.2.6). */
+const FEATURE_SINCE: ReadonlyArray<readonly [RemoteFeature, number]> = [
+	["ping", 20202], ["diagnostics", 20202], ["task.files", 20202],
+	["task.chat", 20203], ["chats.list", 20203], ["file.read", 20203], ["viewer.files", 20203],
+	["chat.preview", 20204],
+];
+
+/** Every feature this build has; a window publishes them in its presence. */
+export const REMOTE_FEATURES: readonly RemoteFeature[] = FEATURE_SINCE.map(([feature]) => feature);
+
+/**
+ * What a window can do: the features it lists that this build knows, else what its version brought. A build
+ * without a version (development) is taken to have everything.
+ */
+export function remoteFeatures(app: string, listed?: readonly string[]): RemoteFeature[] {
+	if (listed) {
+		return REMOTE_FEATURES.filter(feature => listed.includes(feature));
+	}
+	const version = /^vscode\/(\d+)\.(\d+)\.(\d+)/.exec(app);
+	if (!version) {
+		return [...REMOTE_FEATURES];
+	}
+	const [major, minor, patch] = version.slice(1).map(Number);
+	const number = major * 10_000 + minor * 100 + patch;
+	return FEATURE_SINCE.filter(([, since]) => number >= since).map(([feature]) => feature);
+}
+
+/** "SubHarness 2.2.2" for a window's app string. */
+export function appLabel(app: string): string {
+	return app.startsWith("vscode/") ? `SubHarness ${app.slice("vscode/".length)}` : app;
+}
 
 export interface PresenceEntry {
 	endpointId: string;

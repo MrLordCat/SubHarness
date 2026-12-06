@@ -9,7 +9,7 @@ import { createDeviceKeys, type DeviceKeys } from "../remote/crypto";
 import { startDevRelay } from "../remote/dev-relay";
 import { DeviceDirectory } from "../remote/devices";
 import { PresencePublisher } from "../remote/presence";
-import type { DeviceKind, RemoteChatSummary } from "../remote/protocol";
+import { REMOTE_FEATURES, remoteFeatures, type DeviceKind, type RemoteChatSummary } from "../remote/protocol";
 
 async function until(condition: () => boolean, what: string, ms = 8_000): Promise<void> {
 	const deadline = Date.now() + ms;
@@ -154,6 +154,18 @@ suite("Remote client session", () => {
 		cleanups.push(() => view.close());
 		return seen;
 	}
+
+	test("a window's features come from its list, else from the release that brought them", () => {
+		assert.deepStrictEqual(remoteFeatures("vscode/2.2.1"), []);
+		assert.deepStrictEqual(remoteFeatures("vscode/2.2.2"), ["ping", "diagnostics", "task.files"]);
+		assert.ok(remoteFeatures("vscode/2.2.3").includes("file.read") && !remoteFeatures("vscode/2.2.3").includes("chat.preview"));
+		assert.deepStrictEqual(remoteFeatures("vscode/2.3.0"), [...REMOTE_FEATURES]);
+		assert.deepStrictEqual(remoteFeatures("vscode/test"), [...REMOTE_FEATURES], "a development build has everything");
+		assert.deepStrictEqual(remoteFeatures("vscode/9.9.9", ["file.read", "something.new"]), ["file.read"], "a listed set wins; unknown features are ignored");
+		const base = { projectKey: "p", project: "Project", machine: "m", app: "vscode/2.2.6", protocol: 1, acceptTasks: "allow", taskModels: [], chats: [] };
+		assert.deepStrictEqual(parsePresenceDescriptor(JSON.stringify({ ...base, features: ["ping", 7, "x".repeat(41)] }))?.features, ["ping"]);
+		assert.strictEqual(parsePresenceDescriptor(JSON.stringify(base))?.features, undefined);
+	});
 
 	test("descriptors are checked before they are shown", () => {
 		assert.strictEqual(parsePresenceDescriptor("not json"), undefined);

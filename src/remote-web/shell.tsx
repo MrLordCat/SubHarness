@@ -10,7 +10,7 @@ import type { RemoteChatView, RemoteChatViewState, RemoteMachine, RemoteProject 
 import { isAccountReset, type RemoteConnectionState } from "../remote/connection";
 import { formatFingerprint } from "../remote/crypto";
 import { LinkError } from "../remote/linking";
-import { REMOTE_PROTOCOL_VERSION, type DeviceIdentity, type RemoteChatSummary } from "../remote/protocol";
+import { appLabel, REMOTE_PROTOCOL_VERSION, type DeviceIdentity, type RemoteChatSummary } from "../remote/protocol";
 import type { RemoteClient } from "./client";
 import { pickFiles } from "./file-picker";
 import { FileViewer, type OpenedFile } from "./file-viewer";
@@ -606,6 +606,11 @@ function ChatScreen({ client, target, wide, onBack, onChatId }: {
 			settle({ failed: "Files open only while the chat's VS Code window is online." });
 			return;
 		}
+		const windowApp = client.account.project(view.ref);
+		if (windowApp && !windowApp.features.includes("file.read")) {
+			settle({ failed: `That VS Code runs ${appLabel(windowApp.app)}, which does not open files for phones and browsers; update SubHarness there to 2.2.3 or later.` });
+			return;
+		}
 		void view.readFile(target, base).then(answer => settle(answer
 			? { answer }
 			: { failed: "The window did not answer. SubHarness there may be older than 2.2.3, which opens files for phones and browsers." }));
@@ -614,6 +619,11 @@ function ChatScreen({ client, target, wide, onBack, onChatId }: {
 	const attachFiles = (target: ChatAttachmentTarget | undefined): void => {
 		if (view.state !== "online") {
 			setNote("Files can be attached only while the chat's VS Code window is online.");
+			return;
+		}
+		const windowApp = client.account.project(view.ref);
+		if (windowApp && !windowApp.features.includes("viewer.files")) {
+			setNote(`That VS Code runs ${appLabel(windowApp.app)}, which takes no files from phones and browsers; update SubHarness there to 2.2.3 or later.`);
 			return;
 		}
 		void pickFiles().then(readPastedFiles).then(async ({ read, skipped }) => {

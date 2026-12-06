@@ -104,6 +104,10 @@ The phone cannot change settings, memory or tools, open files in VS Code's
 editor, or choose files on the computer. Attachments and opening files need
 SubHarness 2.2.3 or later in the window.
 
+A very long chat opens on the phone with its newest turns, up to about 4 MiB,
+and a note saying how many messages the view starts with; the older ones stay
+in VS Code.
+
 When the window is closed, the phone shows the last saved copy of each shared
 chat, read-only. A window saves the copies after changes and again after every
 connect. A chat over 16 MiB is saved shortened: its newest turns that fit,
@@ -124,6 +128,15 @@ connected to this window at once.
 - Remote is off in VS Code: run **SubHarness: Turn Remote On or Off**.
 - The device is not linked: link it first, with **Show a link code** (phone or
   browser) or **Remote → Link This Device…** (VS Code).
+
+## Different versions
+
+Windows of different SubHarness versions and the web client on nodividin.ee
+work together: chats, sharing, tasks and approvals work across all 2.2
+releases. A feature that only the newer side has is not offered to the older
+one. Asking for it says at once which version the other window needs, such as
+attaching files from a phone (2.2.3) or the connection check (2.2.2), instead
+of waiting for an answer that cannot come.
 
 ## Notifications
 
@@ -188,7 +201,10 @@ The other window decides with `llamacpp.remote.acceptTasks`:
 A window without a folder takes no tasks, whatever the setting says.
 
 An accepted task runs there as a new shared chat **⇄ …** with that window's
-model and tools. You can follow it and answer its approvals and questions
+model and tools. A window keeps the three **⇄** chats with the newest
+activity; older ones are deleted when a new task arrives and shortly after the
+window starts, unless the window shows one, a device follows it, or it still
+works or waits for an answer. Tasks added to your own chats never count. You can follow it and answer its approvals and questions
 there or on a linked phone or browser. A question goes to the agent that sent
 the task first: its `subagent` call returns with the question, and a call with
 the same `subagentId` answers it. Approvals only you can give. A chat that

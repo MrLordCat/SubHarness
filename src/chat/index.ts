@@ -393,6 +393,12 @@ export function registerChatWindow(context: vscode.ExtensionContext, deps: ChatW
 		await Promise.resolve(vscode.commands.executeCommand("llamacpp.chat.focus")).catch(() => undefined);
 	};
 	void revealChatOnce(context.globalState);
+	// "⇄" chats that tasks from other projects left before this version, or while the window was closed.
+	const delegatedRetention = setTimeout(() => {
+		void controller.pruneDelegatedChats().catch(error => deps.log?.("chat.delegated.prune_failed", { message: error instanceof Error ? error.message : String(error) }));
+	}, 9_000);
+	delegatedRetention.unref?.();
+	context.subscriptions.push({ dispose: () => clearTimeout(delegatedRetention) });
 	context.subscriptions.push(
 		terminals,
 		remote,

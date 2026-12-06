@@ -12,7 +12,8 @@ import type { DeviceDirectory } from "./devices";
 import { getBlobPatiently } from "./presence";
 import {
 	isObject, REMOTE_MIN_PROTOCOL_VERSION, REMOTE_PROTOCOL_VERSION,
-	type DeviceIdentity, type PresenceDescriptor, type PresenceEntry, type RemoteChatSummary, type RemoteTaskModel, type RemoteTaskTarget, type SealedBlob,
+	remoteFeatures, type DeviceIdentity, type PresenceDescriptor, type PresenceEntry, type RemoteChatSummary, type RemoteFeature, type RemoteTaskModel,
+	type RemoteTaskTarget, type SealedBlob,
 } from "./protocol";
 import type { RemoteFileAnswer, RemoteTaskRequest } from "./chat-protocol";
 
@@ -46,6 +47,8 @@ export interface RemoteProject {
 	about?: string;
 	/** Where its window takes tasks; without "chat" (before 2.2.3) only into new chats. */
 	taskTargets: RemoteTaskTarget[];
+	/** What its window can do, listed or known from its version: ask only for these. */
+	features: RemoteFeature[];
 	/** When the window connected (online) or last wrote its directory (offline), epoch ms. */
 	updatedAt: number;
 }
@@ -88,9 +91,14 @@ export function parsePresenceDescriptor(text: string): PresenceDescriptor | unde
 	const taskTargets = Array.isArray(value.taskTargets)
 		? [...new Set((value.taskTargets as unknown[]).filter((target): target is RemoteTaskTarget => target === "new" || target === "chat"))]
 		: [];
+	// A newer window may list features this build does not know yet; they are kept and ignored.
+	const features = Array.isArray(value.features)
+		? (value.features as unknown[]).filter((feature): feature is string => isText(feature, 40)).slice(0, 64)
+		: undefined;
 	return {
 		projectKey: value.projectKey, project: value.project, machine: value.machine, app: value.app, protocol: value.protocol,
 		chats, acceptTasks: value.acceptTasks, taskModels, ...(about ? { about } : {}), ...(taskTargets.length > 0 ? { taskTargets } : {}),
+		...(features ? { features } : {}),
 	};
 }
 
@@ -370,6 +378,7 @@ export class RemoteAccountView {
 			chats: [...descriptor.chats].sort((a, b) => b.updatedAt - a.updatedAt), acceptTasks: descriptor.acceptTasks, taskModels: descriptor.taskModels,
 			...(descriptor.about ? { about: descriptor.about } : {}),
 			taskTargets: descriptor.taskTargets ?? ["new"],
+			features: remoteFeatures(descriptor.app, descriptor.features),
 			updatedAt,
 		};
 	}

@@ -18,6 +18,7 @@ import { createDeviceKeys, type DeviceKeys } from "../remote/crypto";
 import { startDevRelay } from "../remote/dev-relay";
 import { DeviceDirectory } from "../remote/devices";
 import { PresencePublisher } from "../remote/presence";
+import { REMOTE_FEATURES, remoteFeatures } from "../remote/protocol";
 import { RemoteTaskRunner, fallbackReport, formatProjects, parseAnswers, type RemoteTaskRunnerOptions, type RemoteTaskStore, type StoredRemoteSubagent } from "../remote/tasks";
 
 async function until(condition: () => boolean, what: string, ms = 5_000): Promise<void> {
@@ -745,12 +746,22 @@ suite("remote tasks sender", () => {
 		const view = account(a);
 		await until(() => projectOf(view)?.online === true, "project listed online");
 		const project = projectOf(view)!;
+		const older = { ...project, app: "vscode/2.2.1", features: remoteFeatures("vscode/2.2.1") };
 		const old: RemoteAccountView = Object.create(view, {
-			machines: { get: () => [{ ...view.machines[0], projects: [{ ...project, app: "vscode/2.2.1" }] }] },
+			machines: { get: () => [{ ...view.machines[0], projects: [older] }] },
+			project: { value: () => older },
 		});
 		const tasks = runner(view, { account: () => old, readFiles: async () => [] });
-		await assert.rejects(tasks.run(source("x", "y", { project: "ai-agent-bridge", files: ["a.txt"] }), hooks("f2"), token()), /runs vscode\/2\.2\.1, which drops files.*update SubHarness there/);
+		await assert.rejects(tasks.run(source("x", "y", { project: "ai-agent-bridge", files: ["a.txt"] }), hooks("f2"), token()), /runs SubHarness 2\.2\.1, which drops files.*update SubHarness there/);
 		assert.strictEqual(controller.delegated.length, 0);
+
+		// What that version lacks is said at once, without waiting for an answer that cannot come.
+		const started = Date.now();
+		const listed = await tasks.describeProjects("ai-agent-bridge", { check: true, diagnose: true });
+		assert.match(listed, /online, but SubHarness 2\.2\.1 there has no connection check; update SubHarness there to 2\.2\.2 or later/);
+		assert.match(listed, /Remote events of "ai-agent-bridge": SubHarness 2\.2\.1 there does not share them/);
+		assert.ok(!listed.includes("Chats of"), "no chat list asked of a window before 2.2.3");
+		assert.ok(Date.now() - started < 2_000, "no timeout waited out");
 	});
 
 	/** A workspace state stand-in: what a reload would read back. */
@@ -828,7 +839,7 @@ suite("remote tasks list", () => {
 		return {
 			ref: `dev/${extra.projectKey ?? "key"}`, deviceId: "dev", projectKey: "key", project: "app", machine: "box", app: "vscode/2.2.2",
 			protocol: 1, online: true, compatible: true, chats: [], acceptTasks: "allow", taskModels: [{ id: "m1", label: "Model One" }],
-			taskTargets: ["new"], updatedAt: NOW, ...extra,
+			taskTargets: ["new"], features: [...REMOTE_FEATURES], updatedAt: NOW, ...extra,
 		};
 	}
 

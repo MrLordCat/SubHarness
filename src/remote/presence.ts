@@ -7,7 +7,8 @@
 import { RemoteRequestError, type RemoteConnection } from "./connection";
 import { seal, sealedSize, type DeviceKeys } from "./crypto";
 import type { DeviceDirectory } from "./devices";
-import { isObject, REMOTE_LIMITS, REMOTE_PROTOCOL_VERSION, type BlobKind, type PresenceDescriptor, type RemoteChatSummary, type SealedBlob } from "./protocol";
+import { REMOTE_LIMITS, REMOTE_PROTOCOL_VERSION, type BlobKind, type PresenceDescriptor, type RemoteChatSummary, type SealedBlob } from "./protocol";
+import { shortenChat } from "./shorten-chat";
 
 const BLOB_PART_CHARS = 900_000;
 /** The relay's limit for a sealed presence descriptor. */
@@ -17,44 +18,14 @@ const SHORT_COPY_SHARE = 0.7;
 
 /**
  * A chat's init snapshot with only its newest messages, from the start of a turn, so its JSON stays within
- * `bytes`; a notice in front says how many were left out. Undefined when it is no init or not even the last turn
- * fits.
+ * `bytes`; a notice in front says how many were left out. Undefined when it is no init, fits already, or not even
+ * the last turn fits.
  */
 export function shortenSnapshot(snapshot: unknown, bytes: number): { snapshot: unknown; kept: number; total: number } | undefined {
-	if (!isObject(snapshot) || !Array.isArray(snapshot.messages)) {
-		return undefined;
-	}
-	const messages = snapshot.messages as unknown[];
-	const encoder = new TextEncoder();
-	const size = (value: unknown): number => encoder.encode(JSON.stringify(value)).length;
-	// Room for the notice and the commas between messages.
-	let budget = bytes - size({ ...snapshot, messages: [] }) - 600;
-	let start = messages.length;
-	for (let index = messages.length - 1; index >= 0; index--) {
-		const cost = size(messages[index]) + 1;
-		if (cost > budget) {
-			break;
-		}
-		budget -= cost;
-		start = index;
-	}
-	while (start < messages.length && !(isObject(messages[start]) && (messages[start] as Record<string, unknown>).role === "user")) {
-		start++;
-	}
-	if (start >= messages.length) {
-		return undefined;
-	}
-	const kept = messages.slice(start);
-	const first = kept[0] as Record<string, unknown>;
-	const notice = {
-		id: "offline-copy-shortened", role: "assistant",
-		turn: typeof first.turn === "number" ? first.turn : 0, createdAt: typeof first.createdAt === "number" ? first.createdAt : 0,
-		parts: [{
-			kind: "notice", level: "info",
-			text: `This offline copy holds the newest ${kept.length} of ${messages.length} messages: the whole chat is too large to store. Open the chat while its window is online to see all of it.`,
-		}],
-	};
-	return { snapshot: { ...snapshot, messages: [notice, ...kept] }, kept: kept.length, total: messages.length };
+	return shortenChat(snapshot, bytes, {
+		id: "offline-copy-shortened",
+		text: (kept, total) => `This offline copy holds the newest ${kept} of ${total} messages: the whole chat is too large to store. Open the chat while its window is online to see all of it.`,
+	});
 }
 
 export interface PresenceSource {
@@ -69,6 +40,8 @@ export interface PresenceSource {
 	about?(): string | undefined;
 	/** Where tasks may go; undefined leaves the field out (a window that takes no tasks). */
 	taskTargets?(): PresenceDescriptor["taskTargets"];
+	/** What this window can do; undefined leaves the field out. */
+	features?(): readonly string[];
 	/** The init message of a shared chat, as JSON-ready data; undefined when it is no longer shared. */
 	snapshot(chatId: string): Promise<unknown>;
 }
@@ -304,10 +277,11 @@ export class PresencePublisher {
 		const source = this.options.source;
 		const about = source.about?.();
 		const taskTargets = source.taskTargets?.();
+		const features = source.features?.();
 		return {
 			projectKey: source.projectKey, project: source.project(), machine: source.machine(), app: source.app, protocol: REMOTE_PROTOCOL_VERSION,
 			chats: await source.chats(), acceptTasks: source.acceptTasks(), taskModels: source.taskModels(), ...(about ? { about } : {}),
-			...(taskTargets?.length ? { taskTargets } : {}),
+			...(taskTargets?.length ? { taskTargets } : {}), ...(features ? { features: [...features] } : {}),
 		};
 	}
 
