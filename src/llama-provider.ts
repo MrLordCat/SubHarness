@@ -5155,6 +5155,8 @@ export class LlamaCppChatModelProvider extends BaseChatModelProvider {
                         availability: "available" as const,
                         availabilityReason: "Model was discovered from a configured API profile",
                         availabilityCheckedAt: Date.now(),
+                        // Billed per call: off the subagent list until the user adds it on the Subagents page.
+                        defaultEnabled: false,
                         useWhen: "Paid API model, billed per use; use only when the user names it or no cheaper tier fits",
                     };
                 }

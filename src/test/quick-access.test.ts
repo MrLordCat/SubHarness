@@ -7,9 +7,12 @@ import {
 	formatEndpointLabel,
 	formatProviderUsageLine,
 	buildCocoItem,
+	buildUpdateItem,
 	LlamaQuickActionsProvider,
 	type QuickAccessItem,
 } from "../ui/quick-access";
+import type { UpdateStatus } from "../update/extension-updater";
+import type { ProviderUpdateStatus } from "../update/provider-updates";
 import { resolveContextControlState } from "../ui/context-control";
 import { setFollowedCodexContext } from "../context/provider-handoff";
 import { emptyTokenUsageAggregate, emptyTokenUsageHistorySummary } from "../token-usage-history";
@@ -846,7 +849,10 @@ test("opens centralized API provider management from Quick Access", async () => 
 		const deepSeek = (await getItems(provider, agents)).find(item => labelOf(item) === "DeepSeek");
 		assert.ok(deepSeek);
 		const models = await getItems(provider, deepSeek);
-		assert.strictEqual(models[0].description, "Unavailable · high thinking");
+		assert.strictEqual(models[0].description, "Unavailable · auto reasoning");
+		assert.strictEqual(models[0].command?.command, "llamacpp.openSubagents");
+		assert.strictEqual(agents.command?.command, "llamacpp.openSubagents", "a click on Subagents opens the page");
+		assert.strictEqual(agents.description, "1 on the list");
 		assert.ok(String(models[0].tooltip).includes("Focused complex tasks"));
 		assert.ok(String(models[0].tooltip).includes("5-hour limit 100%"));
 		assert.ok(String(models[0].tooltip).includes("Available after:"));
@@ -896,5 +902,34 @@ test("opens centralized API provider management from Quick Access", async () => 
 		stateMap.local = "online";
 		const recovered = (await getItems(provider)).map(labelOf);
 		assert.ok(recovered.includes("Local LLM"), "Local LLM must reappear when online");
+	});
+
+	test("shows provider runtime updates inside the SubHarness group", () => {
+		const base: UpdateStatus = { currentVersion: "2.2.7", mode: "notify", checking: false, installing: false, available: false, lastCheckAt: 1_000 };
+		const providers: ProviderUpdateStatus = {
+			mode: "notify", lastCheckAt: 1_000, checking: false, updating: false, reloadNeeded: false,
+			updates: [
+				{ kind: "extension", id: "anthropic.claude-code", name: "Claude Code", installed: "2.1.327", latest: "2.1.346" },
+				{ kind: "codexCli", id: "codex-cli", name: "Codex CLI", installed: "0.171.0", latest: "0.177.4" },
+			],
+		};
+		const item = buildUpdateItem(base, 2 * 3_600_000, providers);
+		assert.strictEqual(item.description, "v2.2.7 · up to date · provider updates");
+		const providerItem = item.children?.find(child => labelOf(child) === "Provider Updates");
+		assert.ok(providerItem);
+		assert.strictEqual(providerItem.description, "2 available");
+		assert.strictEqual(providerItem.command?.command, "llamacpp.updateProviders");
+		assert.match(String(providerItem.tooltip), /Claude Code 2\.1\.327 → 2\.1\.346/);
+		assert.match(String(providerItem.tooltip), /Codex CLI 0\.171\.0 → 0\.177\.4/);
+
+		const reload = buildUpdateItem(base, 2 * 3_600_000, { ...providers, updates: [], reloadNeeded: true });
+		const reloadItem = reload.children?.find(child => labelOf(child) === "Provider Updates");
+		assert.strictEqual(reloadItem?.description, "reload to finish");
+		assert.strictEqual(reloadItem?.command?.command, "workbench.action.reloadWindow");
+
+		const off = buildUpdateItem(base, 2 * 3_600_000, { ...providers, mode: "off", updates: [] });
+		const offItem = off.children?.find(child => labelOf(child) === "Provider Updates");
+		assert.strictEqual(offItem?.description, "up to date · off");
+		assert.strictEqual(offItem?.command?.command, "llamacpp.checkProviderUpdates");
 	});
 });

@@ -28,17 +28,21 @@ export function thinkingOptions(model: ModelInfoLike): ChatThinkingOptions | und
 const SUBAGENT_THINKING_ORDER = ["max", "xhigh", "high"];
 
 /**
- * The level a Codex or DeepSeek model runs a subagent task with: the deepest it offers, since nobody picks one
- * for a delegated task. Undefined for other models, which keep their provider's default.
+ * The level a model runs a subagent task with. The one the user picked on the Subagents page wins when the model
+ * offers it; otherwise Codex and DeepSeek models take the deepest they offer, since nobody picks one for a
+ * delegated task, and other models keep their provider's default (undefined).
  */
-export function subagentThinking(model: ModelInfoLike): string | undefined {
+export function subagentThinking(model: ModelInfoLike, picked?: string): string | undefined {
+	const offered = thinkingOptions(model)?.levels.map(level => level.value) ?? [];
+	if (picked && offered.includes(picked)) {
+		return picked;
+	}
 	const provider = modelProvider(model).replace(/ \d+$/, "");
 	const codex = provider === "Codex" || model.id.toLowerCase().startsWith("codex::");
 	if (!codex && provider !== "DeepSeek" && !/deepseek/i.test(`${model.id} ${model.name}`)) {
 		return undefined;
 	}
-	const levels = thinkingOptions(model)?.levels.map(level => level.value) ?? [];
-	return SUBAGENT_THINKING_ORDER.find(level => levels.includes(level));
+	return SUBAGENT_THINKING_ORDER.find(level => offered.includes(level));
 }
 
 const GROUP_ORDER = ["Codex", "Claude", "Coco", "Cursor", "DeepSeek", "Local"];

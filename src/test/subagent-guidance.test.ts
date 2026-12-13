@@ -11,6 +11,13 @@ import {
 	subagentStandIn,
 	blockedSubagentModel,
 	unavailableSubagentModelProfiles,
+	applySubagentModelChange,
+	getSubagentCandidates,
+	parseSubagentModelSettings,
+	setSubagentModelSettings,
+	subagentListConfigured,
+	subagentModelSettings,
+	subagentReasoningSetting,
 } from "../subagent-guidance";
 
 suite("subagent model guidance", () => {
@@ -267,5 +274,90 @@ suite("subagent model guidance", () => {
 		assert.strictEqual(profiles.length, 1, "a label can be selected only once");
 		assert.strictEqual(profiles[0].provider, "api");
 		setSubagentModelProfiles("api", []);
+	});
+
+	suite("user settings", () => {
+		const clearAll = (): void => {
+			setSubagentModelSettings({});
+			for (const provider of ["local", "deepseek", "codex", "claude", "api"] as const) {
+				setSubagentModelProfiles(provider, []);
+			}
+		};
+		const seed = (): void => {
+			setSubagentModelProfiles("deepseek", [{ id: "deepseek::flash", label: "Flash (DeepSeek)", provider: "deepseek", useWhen: "Focused tasks" }]);
+			setSubagentModelProfiles("codex", [
+				{ id: "codex::gpt-6-luna", label: "GPT-6-Luna (Codex)", provider: "codex", useWhen: "Small steps" },
+				{ id: "codex::gpt-6.3-astra", label: "GPT-6.3-Astra (Codex)", provider: "codex", useWhen: "Hard work" },
+			]);
+			setSubagentModelProfiles("api", [
+				{ id: "cursor::opus", label: "Opus (Cursor)", provider: "api", useWhen: "Paid", defaultEnabled: false },
+				{ id: "opencode::flash", label: "Flash (OpenCode)", provider: "api", useWhen: "Included" },
+			]);
+		};
+		const labels = (): string[] => getSubagentModelProfiles().map(profile => profile.label);
+		setup(() => { clearAll(); seed(); });
+		teardown(clearAll);
+
+		test("without settings the default list leaves out paid API models and Codex models other than Luna and Terra", () => {
+			assert.deepStrictEqual(labels(), ["Flash (DeepSeek)", "GPT-6-Luna (Codex)", "Flash (OpenCode)"]);
+			const candidates = getSubagentCandidates();
+			assert.deepStrictEqual(candidates.map(candidate => candidate.profile.label),
+				["Flash (DeepSeek)", "GPT-6-Luna (Codex)", "GPT-6.3-Astra (Codex)", "Flash (OpenCode)", "Opus (Cursor)"], "every model can be added");
+			assert.ok(candidates.every(candidate => !candidate.isNew), "nothing is new before the first change");
+		});
+
+		test("the first change keeps the other models as they were and later models stay off", () => {
+			const next = applySubagentModelChange(subagentModelSettings(), getSubagentCandidates(), { label: "Flash (DeepSeek)", enabled: false });
+			setSubagentModelSettings(next);
+			assert.deepStrictEqual(labels(), ["GPT-6-Luna (Codex)", "Flash (OpenCode)"]);
+			assert.ok(subagentListConfigured());
+
+			setSubagentModelSettings(applySubagentModelChange(subagentModelSettings(), getSubagentCandidates(), { label: "GPT-6.3-Astra (Codex)", enabled: true }));
+			assert.deepStrictEqual(labels(), ["GPT-6-Luna (Codex)", "GPT-6.3-Astra (Codex)", "Flash (OpenCode)"], "a model off by default can be added");
+
+			setSubagentModelProfiles("codex", [
+				{ id: "codex::gpt-6-luna", label: "GPT-6-Luna (Codex)", provider: "codex", useWhen: "Small steps" },
+				{ id: "codex::gpt-6.1-luna", label: "GPT-6.1-Luna (Codex)", provider: "codex", useWhen: "Small steps" },
+				{ id: "codex::gpt-6.3-astra", label: "GPT-6.3-Astra (Codex)", provider: "codex", useWhen: "Hard work" },
+			]);
+			assert.ok(!labels().includes("GPT-6.1-Luna (Codex)"), "a model that came after the change waits to be added");
+			assert.strictEqual(getSubagentCandidates().find(candidate => candidate.profile.label === "GPT-6.1-Luna (Codex)")?.isNew, true);
+		});
+
+		test("descriptions and reasoning reach the list and reset to the provider's own", () => {
+			let settings = applySubagentModelChange({}, getSubagentCandidates(), { label: "GPT-6-Luna (Codex)", useWhen: "  Code searches\nand  checks. ", reasoning: "HIGH" });
+			assert.deepStrictEqual(settings, { "GPT-6-Luna (Codex)": { useWhen: "Code searches and checks", reasoning: "high" } });
+			assert.ok(!subagentListConfigured(settings), "a description alone does not fix the list");
+			setSubagentModelSettings(settings);
+			const luna = getSubagentModelProfiles().find(profile => profile.label === "GPT-6-Luna (Codex)");
+			assert.strictEqual(luna?.useWhen, "Code searches and checks");
+			assert.strictEqual(luna?.reasoning, "high");
+			assert.strictEqual(subagentReasoningSetting("codex::gpt-6-luna"), "high");
+			assert.strictEqual(subagentReasoningSetting("codex::gpt-6.3-astra"), undefined);
+
+			settings = applySubagentModelChange(settings, getSubagentCandidates(), { label: "GPT-6-Luna (Codex)", useWhen: "Small steps." });
+			assert.deepStrictEqual(settings, { "GPT-6-Luna (Codex)": { reasoning: "high" } }, "the provider's own text is not stored");
+			settings = applySubagentModelChange(settings, getSubagentCandidates(), { label: "GPT-6-Luna (Codex)", reasoning: null });
+			assert.deepStrictEqual(settings, {}, "Auto removes the entry");
+		});
+
+		test("forgets a model and ignores malformed settings", () => {
+			const settings = applySubagentModelChange({ "Gone (Codex)": { enabled: true }, "Flash (DeepSeek)": { enabled: false } }, getSubagentCandidates(), { label: "Gone (Codex)", forget: true });
+			assert.deepStrictEqual(settings, { "Flash (DeepSeek)": { enabled: false } });
+			assert.deepStrictEqual(parseSubagentModelSettings({ a: { enabled: "yes", reasoning: "x y" }, b: [], c: { enabled: true, extra: 1 } }), { c: { enabled: true } });
+			assert.deepStrictEqual(parseSubagentModelSettings([1]), {});
+		});
+
+		test("a settings change notifies listeners once", () => {
+			let calls = 0;
+			const subscription = onSubagentModelProfilesChanged(() => { calls++; });
+			try {
+				setSubagentModelSettings({ "Flash (DeepSeek)": { enabled: false } });
+				setSubagentModelSettings({ "Flash (DeepSeek)": { enabled: false } });
+				assert.strictEqual(calls, 1);
+			} finally {
+				subscription.dispose();
+			}
+		});
 	});
 });

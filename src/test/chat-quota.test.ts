@@ -103,6 +103,16 @@ suite("Chat quota", () => {
 		assert.strictEqual(subagentThinking({ id: "codex::bare", name: "Bare (Codex)", maxInputTokens: 1 }), undefined);
 	});
 
+	test("a subagent runs at the level the user picked when the model offers it", () => {
+		const withLevels = (id: string, name: string, levels: string[]): ModelInfoLike => ({
+			id, name, maxInputTokens: 1, configurationSchema: { properties: { reasoningEffort: { enum: levels, default: levels[0] } } },
+		});
+		assert.strictEqual(subagentThinking(withLevels("codex::gpt-6-luna", "GPT-6-Luna (Codex)", ["low", "high", "xhigh"]), "low"), "low");
+		assert.strictEqual(subagentThinking(withLevels("claude::opus", "Opus 5 (Claude)", ["high", "max"]), "max"), "max", "Claude too");
+		assert.strictEqual(subagentThinking(withLevels("deepseek::flash", "Flash (DeepSeek)", ["high", "max"]), "xhigh"), "max", "a level the model lacks falls back to the deepest");
+		assert.strictEqual(subagentThinking(withLevels("claude::opus", "Opus 5 (Claude)", ["high", "max"]), "low"), undefined);
+	});
+
 	test("returns undefined when the schema has no reasoning enum", () => {
 		assert.strictEqual(thinkingOptions({ id: "m", name: "M", maxInputTokens: 1 }), undefined);
 		assert.strictEqual(thinkingOptions({ id: "m", name: "M", maxInputTokens: 1, configurationSchema: {} }), undefined);

@@ -2,6 +2,7 @@ import * as vscode from "vscode";
 import { runAgentTurn, type AgentTurnSink, type ChatToolExecutor } from "./agent-loop";
 import { appendChatText, type ChatMessage, type ChatSubagentRun, type ChatSubagentStep } from "./shared/protocol";
 import { subagentThinking } from "./shared/model-groups";
+import { subagentReasoningSetting } from "../subagent-guidance";
 import { estimateChatMessageTokens, estimateTextTokens } from "./compaction";
 import { cleaningPaysOff, estimateRequestTokens, planContextCleaning, staleOnlyCompaction } from "./context-cleaning";
 import { shortenToolResults, type ChatCompactionPart } from "./lm-messages";
@@ -238,7 +239,7 @@ export async function runChatSubagent(options: SubagentRunOptions): Promise<Suba
 		}
 		const inputHistory = options.history?.length ? fitSubagentHistory(withTask, model.maxInputTokens, cleaning) : [task];
 		history = [...inputHistory, answer];
-		const thinking = subagentThinking(model);
+		const thinking = subagentThinking(model, subagentReasoningSetting(model.id));
 		const result = await runAgentTurn({
 			backend: options.backend,
 			model,

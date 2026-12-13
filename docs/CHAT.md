@@ -48,9 +48,9 @@ column. Quick Access stays in the **SubHarness** activity bar container.
   **Ctrl+D** (**Cmd+D** on macOS) in the search box stars the highlighted model,
   and Tab moves through the stars without closing the list.
 - **Thinking** appears for models with reasoning levels. The choice is
-  remembered per model. Subagents on Codex and DeepSeek do not use it: they
-  run at the deepest level the model offers (Extra high for Codex, Max for
-  DeepSeek).
+  remembered per model. Subagents do not use it: they run at the level picked
+  on the **Subagents** page, and on Auto Codex and DeepSeek models take the
+  deepest level they offer (Extra high for Codex, Max for DeepSeek).
 - **Tools** lists every tool the model may use. The bridge's own tools are on;
   tools of other extensions and MCP servers are off until you enable them.
   The choice is remembered. **Always allowed** at the end of the list shows
@@ -388,16 +388,27 @@ survive a reload. A chat keeps at most six; when a subagent's context fills
 up, its older tool output is shortened, and near the limit the model is told
 to close it and start a new one.
 
-From Codex the list offers only the newest 6.x Luna and the newest 6.x Terra
+From Codex the list starts with the newest 6.x Luna and the newest 6.x Terra
 of the ChatGPT subscription (now GPT-6-Luna and GPT-6.1 Terra): Luna for small,
 well-defined steps such as an edit in one or two files, a search or a test run,
 Terra for larger multi-step steps such as a change across several files with
-its tests. 5.x models and Sol are never subagents, so an account without 6.x
-models has no Codex subagent.
+its tests. Other Codex models (Sol, Astra, older versions) stay off the list
+until you add them.
 
 Models from API profiles (Cursor and other OpenAI-compatible gateways) are
-listed last and marked as paid per use; local llama.cpp servers stay in the
-local group.
+paid per use and stay off the list until you add them; OpenCode Go models are
+included in the subscription and are on it. Local llama.cpp servers stay in
+the local group.
+
+The **Subagents** page (Quick Access → Subagents, or **SubHarness:
+Subagents**) lists every model of every provider. There you add a model to the
+list or remove it, for example a DeepSeek API model without balance, rewrite
+the description the main agent reads to choose a model, and pick the reasoning
+level a subagent runs with; Auto keeps the rule above. The choices are kept in
+`llamacpp.subagents`, keyed by the model's label. Your first change fixes the
+list: models that appear later, such as a new Luna, stay off until you add
+them, and the page marks them as new. **Reset to defaults** returns to the
+starting list.
 
 When a model's subscription limit is used up on every account that offers it,
 the tool lists it apart as used up. A call to it starts nothing and answers at

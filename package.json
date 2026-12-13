@@ -8,7 +8,7 @@
 		"type": "git",
 		"url": "https://github.com/MrLordCat/SubHarness.git"
 	},
-	"version": "2.2.7",
+	"version": "2.2.8",
 	"engines": {
 		"vscode": "^1.131.0",
 		"node": ">=20"
@@ -211,6 +211,31 @@
 						"deepseek-v4.1-flash"
 					],
 					"markdownDescription": "Model ids an OpenCode API profile (Providers Manager → **OpenCode Go**) offers in the chat model picker and as subagents, for example `deepseek-v4.1-flash`, `glm-5.3` or `mimo-v2.6-flash`. The ids come from the [Go model list](https://opencode.ai/console/go#models). An empty list offers every paid chat model; free models work only inside OpenCode and are never offered."
+				},
+				"llamacpp.subagents": {
+					"type": "object",
+					"default": {},
+					"scope": "application",
+					"additionalProperties": {
+						"type": "object",
+						"properties": {
+							"enabled": {
+								"type": "boolean",
+								"description": "On the subagent list or off it."
+							},
+							"useWhen": {
+								"type": "string",
+								"maxLength": 300,
+								"description": "When the main agent should pick this model; replaces the provider's description."
+							},
+							"reasoning": {
+								"type": "string",
+								"description": "Reasoning level for subagent runs, one the model offers (for example high, xhigh or max). Without it Codex and DeepSeek use their deepest level and other models their default."
+							}
+						},
+						"additionalProperties": false
+					},
+					"markdownDescription": "The subagent list, keyed by the model's label as the subagent tool shows it, for example `GPT-6-Luna (Codex)`. Edit it on the **Subagents** page (Quick Access → Subagents). Until the first change the newest Codex Luna and Terra, DeepSeek, Claude, OpenCode and local models are on the list and paid API models are off; after it, models that appear later stay off until you add them."
 				},
 				"llamacpp.enableCoco": {
 					"type": "boolean",
@@ -767,6 +792,20 @@
 					"scope": "application",
 					"description": "Automatic updates from the GitHub releases of MrLordCat/SubHarness, stable and patch releases. Automatic checks run at most every 5 hours, 30 minutes after a check that could not reach GitHub. Only versions newer than the installed one are offered, so a local development build is never replaced by an older release."
 				},
+				"llamacpp.providerUpdates": {
+					"type": "string",
+					"enum": [
+						"notify",
+						"off"
+					],
+					"enumDescriptions": [
+						"Check once a day and offer available provider runtime updates.",
+						"Never check automatically; Check Provider Updates in Quick Access still works."
+					],
+					"default": "notify",
+					"scope": "application",
+					"markdownDescription": "Check once a day for updates of the provider runtimes SubHarness connects through: the installed **Claude Code**, **Snowflake** and **OpenAI Codex** VS Code extensions while their providers are enabled, and the Codex CLI the extension downloaded. When updates exist, one notification offers **Update**, **Later** and **Skip These Versions**; skipped versions are offered again after a newer release."
+				},
 				"llamacpp.maxOutputTokensCap": {
 					"type": "number",
 					"default": 131072,
@@ -1231,6 +1270,11 @@
 				"icon": "$(server-process)"
 			},
 			{
+				"command": "llamacpp.openSubagents",
+				"title": "SubHarness: Subagents",
+				"icon": "$(organization)"
+			},
+			{
 				"command": "llamacpp.clearMemory",
 				"title": "SubHarness: Clear Shared Memory"
 			},
@@ -1267,6 +1311,16 @@
 				"command": "llamacpp.checkForUpdates",
 				"title": "SubHarness: Check for Updates",
 				"icon": "$(sync)"
+			},
+			{
+				"command": "llamacpp.checkProviderUpdates",
+				"title": "SubHarness: Check Provider Updates",
+				"icon": "$(sync)"
+			},
+			{
+				"command": "llamacpp.updateProviders",
+				"title": "SubHarness: Update Providers",
+				"icon": "$(cloud-download)"
 			},
 			{
 				"command": "llamacpp.installUpdate",

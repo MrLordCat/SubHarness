@@ -45,6 +45,13 @@ are hidden until they recover, while Coco keeps its reconnect controls.
 API profiles remain inspectable with their state. Models and their reasoning
 levels are chosen in the SubHarness chat's model picker ([CHAT.md](CHAT.md)).
 
+The **Subagents** group shows the models on the subagent list by provider, with
+their availability and reasoning (Auto or the level you picked) and their
+description in the tooltip. A click on the group or on a model opens the
+**Subagents** page, where models are added and removed and their descriptions
+and reasoning change; the group counts models that appeared after your last
+change and wait to be added. See [Subagents in CHAT.md](CHAT.md#subagents).
+
 The **Remote** group turns SubHarness Remote on or off and, while it is on,
 shows its status, the nodividin account (click to sign out, or **Sign In to
 nodividin**), **Link This Device** while this VS Code waits to be linked, and
@@ -57,6 +64,12 @@ update check with the latest stable release, Check for Updates, Install Update
 or Reload Window when an update applies, and the Automatic Updates mode.
 `ExtensionUpdater` owns the check state in global storage, so every window shows
 the same last check; one window at a time downloads and installs.
+
+**Provider Updates** in the same group checks once a day for newer Claude Code,
+Snowflake and OpenAI Codex extensions whose providers are enabled, and for the
+Codex CLI the extension downloaded. It offers Update, Later and Skip These
+Versions; `llamacpp.providerUpdates` turns the automatic check off while Check
+Provider Updates still works.
 
 Implementation boundaries:
 

@@ -1,5 +1,37 @@
 # Changelog
 
+## 2.2.8 (stable release) - 2026-12-13
+
+- Added: the **Subagents** page (Quick Access → **Subagents**, or
+  **SubHarness: Subagents**) lists every model of every provider. Add a model
+  to the subagent list or remove it, for example a DeepSeek API model without
+  balance; rewrite the description the main agent reads to choose a model; and
+  pick the reasoning level a subagent runs with, where Auto keeps the deepest
+  level for Codex and DeepSeek and the provider's default for the others. The
+  choices are kept in `llamacpp.subagents`. Your first change fixes the list:
+  models that appear later stay off until you add them, and the page and Quick
+  Access count them as new. Quick Access → **Subagents** now shows the models
+  on the list with their reasoning, and a click opens the page.
+- Added: SubHarness checks once a day for updates of the provider runtimes it
+  connects through: the Claude Code, Snowflake and OpenAI Codex extensions
+  while their providers are on, and the Codex CLI it downloaded. Provider
+  extensions do not update themselves when VS Code's automatic extension
+  updates are off, and an old Codex CLI does not list new models (GPT-6.3
+  Astra needs 0.177.3 or later). One notification offers **Update**, **Later**
+  and **Skip These Versions**; Quick Access → **SubHarness** → **Provider
+  Updates** shows the state and checks on demand. `llamacpp.providerUpdates`
+  turns the daily check off.
+- Changed: paid per-use API models (Cursor and other gateways) are off the
+  subagent list until you add them; OpenCode Go models stay on. Codex Sol,
+  Astra and older Luna and Terra versions can now be added as subagents.
+- Fixed: compaction by a summary model (OpenCode DeepSeek, a Codex model)
+  sometimes failed with "compaction summary is missing required sections" and
+  fell back to the next model or the plain extractive summary. The evidence
+  ends with the newest turns, and the model answered them instead of
+  summarizing; the request to write the summary now follows the evidence.
+  Headings written as `# Objective`, `**Objective**` or `Objective:` are
+  accepted, and the log keeps the start of a rejected answer.
+
 ## 2.2.7 (stable release) - 2026-12-06
 
 - Changed: projects in the Remote list on nodividin.ee no longer change places.

@@ -78,8 +78,10 @@ import { CompositeChatModelProvider } from "./composite-provider";
 import { ConversationHistory, resolveHistoryImageLimit } from "./providers/conversation-history";
 import { scheduleCursorStoreRetention } from "./cursor/retention";
 import { AUTO_UPDATE_MODES, ExtensionUpdater, resolveAutoUpdateMode, type AutoUpdateMode } from "./update/extension-updater";
+import { PROVIDER_EXTENSIONS, ProviderUpdater } from "./update/provider-updates";
 import type { ProviderRuntimeMetrics } from "./provider-metrics";
-import { getSubagentModelProfiles } from "./subagent-guidance";
+import { getSubagentCandidates, getSubagentModelProfiles, onSubagentModelProfilesChanged, setSubagentModelSettings } from "./subagent-guidance";
+import { SubagentManagerPanel } from "./ui/subagent-manager";
 import { coalesce } from "./utils";
 import { TokenUsageHistory, type TokenUsageSample } from "./token-usage-history";
 import {
@@ -561,6 +563,13 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 	const logService = new LlamaLogService(context);
 	// A Codex CLI downloaded by "Install Codex CLI" lives here; set before any app-server starts.
 	setCodexCliStorage(path.join(context.globalStorageUri.fsPath, "codex-cli"));
+	// The user's subagent list applies before any provider publishes its catalog.
+	setSubagentModelSettings(vscode.workspace.getConfiguration(CONFIG_SECTION).get("subagents"));
+	context.subscriptions.push(vscode.workspace.onDidChangeConfiguration(event => {
+		if (event.affectsConfiguration(`${CONFIG_SECTION}.subagents`)) {
+			setSubagentModelSettings(vscode.workspace.getConfiguration(CONFIG_SECTION).get("subagents"));
+		}
+	}));
 	// The Claude runtime downloaded on first use lives here; set before any Claude session starts.
 	setClaudeRuntimeStorage(path.join(context.globalStorageUri.fsPath, "claude-runtime"));
 
@@ -824,6 +833,44 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 		}));
 	// Development and test hosts never contact GitHub on their own.
 	if (context.extensionMode === vscode.ExtensionMode.Production) { updater.start(); }
+	const providerConfigurationDefaults = (context.extension.packageJSON as {
+		contributes?: { configuration?: { properties?: Record<string, { default?: unknown }> } };
+	}).contributes?.configuration?.properties ?? {};
+	const providerSettingDefault = (setting: string): boolean => providerConfigurationDefaults[setting]?.default === true;
+	const providerUpdater = new ProviderUpdater({
+		state: context.globalState,
+		installedExtensions: () => {
+			// The provider settings are full keys (llamacpp.enableCoco), so they are read from the root configuration.
+			const config = vscode.workspace.getConfiguration();
+			const installed: { id: string; name: string; version: string }[] = [];
+			for (const provider of PROVIDER_EXTENSIONS) {
+				if (config.get<boolean>(provider.setting, providerSettingDefault(provider.setting)) === false) { continue; }
+				const version = vscode.extensions.getExtension(provider.id)?.packageJSON?.version;
+				if (typeof version === "string" && version) { installed.push({ id: provider.id, name: provider.name, version }); }
+			}
+			return installed;
+		},
+		codexCli: () => {
+			const config = vscode.workspace.getConfiguration(CONFIG_SECTION);
+			if (config.get<boolean>("enableCodexSubscription", providerSettingDefault("llamacpp.enableCodexSubscription")) === false) { return undefined; }
+			const root = codexCliStorage();
+			const installed = root ? installedCodexCliPath(root) : undefined;
+			const version = root ? installedCodexCliVersion(root) : undefined;
+			if (!root || !installed || !version || resolveCodexCliPath() !== installed) { return undefined; }
+			return { installed: version };
+		},
+		latestCodexCli: signal => latestCodexCliVersion({ signal }),
+		installExtension: id => vscode.commands.executeCommand("workbench.extensions.installExtension", id),
+		updateCodexCli: () => vscode.commands.executeCommand("llamacpp.codexInstallCli"),
+		reload: () => vscode.commands.executeCommand("workbench.action.reloadWindow"),
+		vscodeVersion: vscode.version,
+		target: `${process.platform}-${process.arch}`,
+		log: (event, data) => logService.log(event, data),
+	});
+	context.subscriptions.push(providerUpdater,
+		vscode.commands.registerCommand("llamacpp.checkProviderUpdates", () => providerUpdater.check(true)),
+		vscode.commands.registerCommand("llamacpp.updateProviders", () => providerUpdater.update()));
+	if (context.extensionMode === vscode.ExtensionMode.Production) { providerUpdater.start(); }
 	const quickActionsProvider = new LlamaQuickActionsProvider({
 		getLastThroughput: () => lastThroughput,
 		getLastContextUsage: () => lastContextUsage,
@@ -836,6 +883,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 		getClaudeUsageLimits: () => activeClaude().subscriptionUsageLimits,
 		getCodexSubscriptionUsage: () => activeCodex().subscriptionUsageSummary,
 		getSubagentProfiles: () => getSubagentModelProfiles(),
+		getSubagentNewCount: () => getSubagentCandidates().filter(candidate => candidate.isNew).length,
 		getTokenUsageHistory: () => tokenUsageHistory.summary,
 		getUsageExperiments: () => usageExperiments.summary,
 		getDeepSeekBalance: () => llamaProvider.deepSeekBalanceSummary,
@@ -864,11 +912,31 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 			new Map([...runtimeMetrics, ["codex", activeCodex().runtimeMetrics ?? {}], ["claude", activeClaude().runtimeMetrics ?? {}], ["coco", cocoProvider.runtimeMetrics ?? {}]]),
 			new Map([["codex", activeCodex().accountSummary], ["claude", activeClaude().accountSummary]])),
 		getUpdateStatus: () => updater.status,
+		getProviderUpdateStatus: () => providerUpdater.status,
 		getRemoteStatus: () => chatWindow.remote.status(),
 	});
 	context.subscriptions.push(updater.onDidChange(() => quickActionsProvider.refresh()));
+	context.subscriptions.push(providerUpdater.onDidChange(() => quickActionsProvider.refresh()));
 	context.subscriptions.push(chatWindow.remote.onDidChange(() => quickActionsProvider.refresh()));
-	context.subscriptions.push(vscode.workspace.onDidChangeConfiguration(event => { if (event.affectsConfiguration(`${CONFIG_SECTION}.autoUpdate`)) { quickActionsProvider.refresh(); } }));
+	// Catalogs publish their subagent profiles on every model refresh, so the views follow at most once a second.
+	const refreshSubagentViews = coalesce(() => {
+		quickActionsProvider.refresh();
+		SubagentManagerPanel.refreshIfOpen();
+	}, 1_000);
+	context.subscriptions.push(refreshSubagentViews, onSubagentModelProfilesChanged(() => refreshSubagentViews()));
+	context.subscriptions.push(vscode.commands.registerCommand("llamacpp.openSubagents", () => {
+		SubagentManagerPanel.createOrShow({
+			listModels: async () => {
+				const source = new vscode.CancellationTokenSource();
+				try {
+					return (await compositeProvider.provideLanguageModelChatInformation({ silent: true }, source.token)) ?? [];
+				} finally {
+					source.dispose();
+				}
+			},
+		});
+	}));
+	context.subscriptions.push(vscode.workspace.onDidChangeConfiguration(event => { if (event.affectsConfiguration(`${CONFIG_SECTION}.autoUpdate`) || event.affectsConfiguration(`${CONFIG_SECTION}.providerUpdates`)) { quickActionsProvider.refresh(); } }));
 	const quickActionsView = vscode.window.createTreeView("llamacpp-quick-actions", { treeDataProvider: quickActionsProvider });
 	context.subscriptions.push(quickActionsView);
 	context.subscriptions.push(quickActionsProvider);

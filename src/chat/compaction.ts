@@ -2,6 +2,7 @@ import * as vscode from "vscode";
 import {
 	buildCompactionSummaryPrompt,
 	requestDeepSeekCompactionSummary,
+	stripVolatileHostContext,
 	validateCompactionSummary,
 	type CompactionSummaryPrompt,
 	type DeepSeekCompactionRequestInput,
@@ -28,6 +29,8 @@ const CHAT_COMPACTION_OUTPUT_TOKENS = 12_000;
 const REQUEST_MAX_CHARS = 2_000;
 const REQUESTS_TOTAL_CHARS = 12_000;
 const FAILURE_MAX_CHARS = 300;
+/** How much of a rejected summary the log keeps. */
+const REJECTED_PREVIEW_CHARS = 400;
 const EXTRACTIVE_LABEL = "Conversation summary (chat compaction)";
 /** How long an empty DeepSeek balance is remembered: every compaction in between would fail the same way. */
 const DEEPSEEK_BALANCE_SKIP_MS = 30 * 60_000;
@@ -512,8 +515,9 @@ export function createChatSummarizer(deps: ChatSummarizerDeps): ChatSummarizer {
 			failures.push("No DeepSeek API key is set.");
 		}
 		for (const writer of writerList(writers)) {
+			let text: string | undefined;
 			try {
-				const text = await writer.write(buildCompactionSummaryPrompt(input), token);
+				text = await writer.write(buildCompactionSummaryPrompt(input), token);
 				if (token.isCancellationRequested) {
 					throw new vscode.CancellationError();
 				}
@@ -525,7 +529,12 @@ export function createChatSummarizer(deps: ChatSummarizerDeps): ChatSummarizer {
 					throw new vscode.CancellationError();
 				}
 				failures.push(`${writer.name}: ${failureText(error)}`);
-				deps.log?.("chat.compaction.model_failed", { model: writer.name, message: failureText(error) });
+				// The start of a rejected answer shows whether the model summarized in another shape or answered the chat.
+				deps.log?.("chat.compaction.model_failed", {
+					model: writer.name,
+					message: failureText(error),
+					...(text !== undefined ? { answerChars: text.length, answerStart: stripVolatileHostContext(text).slice(0, REJECTED_PREVIEW_CHARS) } : {}),
+				});
 			}
 		}
 		return { summary: extractiveChatSummary(plan.previousSummary, dropped), method: "extractive", fallbackReason: failures.join(" ") };

@@ -1,9 +1,12 @@
-# SubHarness 2.2.7
+# SubHarness 2.2.8
 
-A patch release on the 2.2 line for the Remote list: projects keep their
-places instead of jumping to the top each time one of their chats answers.
+A patch release on the 2.2 line: a **Subagents** page to choose which models
+subagents use, with their descriptions and reasoning; a daily check for
+updates of the provider extensions and the downloaded Codex CLI; and a fix for
+compaction summaries that a summary model answered instead of writing.
 
-Earlier notes: [2.2.6](https://github.com/MrLordCat/SubHarness/blob/dc656f9/docs/RELEASE_NOTES.md),
+Earlier notes: [2.2.7](https://github.com/MrLordCat/SubHarness/blob/9da3de3/docs/RELEASE_NOTES.md),
+[2.2.6](https://github.com/MrLordCat/SubHarness/blob/dc656f9/docs/RELEASE_NOTES.md),
 [2.2.5](https://github.com/MrLordCat/SubHarness/blob/46a66c6/docs/RELEASE_NOTES.md),
 [2.2.4](https://github.com/MrLordCat/SubHarness/blob/0503d556de2d108f88fec738a8b9dc40f5f70794/docs/RELEASE_NOTES.md),
 [2.2.3](https://github.com/MrLordCat/SubHarness/blob/64f4238/docs/RELEASE_NOTES.md),
@@ -15,20 +18,50 @@ Every change is listed in the [changelog](https://github.com/MrLordCat/SubHarnes
 
 ## Upgrade notes
 
-- 2.0.5 and later offer 2.2.7 at their next update check; Quick Access →
+- 2.0.5 and later offer 2.2.8 at their next update check; Quick Access →
   **SubHarness** → **Install Update** installs it right away. Versions before
   2.0.5 need one manual install from
   https://github.com/MrLordCat/SubHarness/releases/latest
-  (`llama-vscode-chat-v2.2.7-win32-x64.vsix` or
-  `llama-vscode-chat-v2.2.7-linux-x64.vsix`), then **Developer: Reload
+  (`llama-vscode-chat-v2.2.8-win32-x64.vsix` or
+  `llama-vscode-chat-v2.2.8-linux-x64.vsix`), then **Developer: Reload
   Window**.
-- The change is in the web client: nodividin.ee shows it once the new client
-  is installed there with
-  `scripts/update-subharness-remote-web.ps1 -Version 2.2.7 -Prune`.
+- Paid per-use API models (Cursor and other gateways) leave the subagent list.
+  If your agents used one as a subagent, add it again on the **Subagents**
+  page.
+- The Remote web client is unchanged; nodividin.ee needs no new client.
 
-## Remote
+## Subagents
 
-- Projects in the Remote list no longer change places. They were sorted by
-  their newest chat, so a project jumped to the top each time one of its chats
-  answered. They are now sorted by name. Chats inside a project stay newest
-  first, and closed windows stay in the **Offline** section at the end.
+- The **Subagents** page (Quick Access → **Subagents**, or **SubHarness:
+  Subagents**) lists every model of every provider. Add a model to the
+  subagent list or remove it, for example a DeepSeek API model without
+  balance; rewrite the description the main agent reads to choose a model;
+  pick the reasoning level a subagent runs with. Auto keeps the deepest level
+  for Codex and DeepSeek and the provider's default for the others.
+- Until your first change the list holds the newest Codex Luna and Terra,
+  DeepSeek, Claude, OpenCode Go and local models. After it, models that appear
+  later stay off until you add them; the page and Quick Access count them as
+  new. Codex Sol, Astra and older versions can now be added too.
+- Quick Access → **Subagents** shows the models on the list with their
+  availability and reasoning and their description in the tooltip; a click
+  opens the page.
+
+## Provider updates
+
+- Once a day SubHarness checks the Claude Code, Snowflake and OpenAI Codex
+  extensions of enabled providers and the Codex CLI it downloaded. Provider
+  extensions do not update themselves when VS Code's automatic extension
+  updates are off, and an old Codex CLI does not list new models: GPT-6.3
+  Astra needs Codex CLI 0.177.3 or later.
+- One notification offers **Update**, **Later** and **Skip These Versions**.
+  Quick Access → **SubHarness** → **Provider Updates** shows the state and
+  checks on demand; `llamacpp.providerUpdates` turns the daily check off.
+
+## Compaction
+
+- A summary model (OpenCode DeepSeek, a Codex model) sometimes answered the
+  newest turns of the chat instead of summarizing them, and compaction fell
+  back with "compaction summary is missing required sections". The request to
+  write the summary now follows the evidence, headings written as
+  `# Objective`, `**Objective**` or `Objective:` are accepted, and the log
+  keeps the start of a rejected answer.

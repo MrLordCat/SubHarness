@@ -30,6 +30,7 @@ import {
 } from "../deepseek-peak-hours";
 import type { SubagentModelProfile } from "../subagent-guidance";
 import type { AutoUpdateMode, UpdateStatus } from "../update/extension-updater";
+import type { ProviderUpdateStatus } from "../update/provider-updates";
 import {
 	emptyTokenUsageHistorySummary,
 	TOKEN_USAGE_PROVIDERS,
@@ -98,6 +99,8 @@ export interface QuickAccessDependencies {
 	getClaudeMetrics?: () => ProviderRuntimeMetrics | undefined;
 	getCodexSubscriptionUsage?: () => string | undefined;
 	getSubagentProfiles?: () => readonly SubagentModelProfile[];
+	/** Models that appeared after the user's last change to the subagent list and wait to be added. */
+	getSubagentNewCount?: () => number;
 	getTokenUsageHistory?: () => TokenUsageHistorySummary;
 	getUsageExperiments?: () => ExperimentSummary;
 	getDeepSeekBalance?: () => string | undefined;
@@ -119,6 +122,7 @@ export interface QuickAccessDependencies {
 	getCocoStatus?: () => QuickAccessCocoStatus | undefined;
 	getProviderSnapshots?: () => ReadonlyMap<string, ProviderSnapshot>;
 	getUpdateStatus?: () => UpdateStatus | undefined;
+	getProviderUpdateStatus?: () => ProviderUpdateStatus | undefined;
 	getRemoteStatus?: () => QuickAccessRemoteStatus | undefined;
 }
 
@@ -176,12 +180,35 @@ export function buildRemoteItem(status: QuickAccessRemoteStatus): QuickAccessIte
 
 const AUTO_UPDATE_LABELS: Record<AutoUpdateMode, string> = { notify: "Notify", install: "Install automatically", off: "Off" };
 
-export function buildUpdateItem(status: UpdateStatus, now = Date.now()): QuickAccessItem {
+export function buildUpdateItem(status: UpdateStatus, now = Date.now(), providers?: ProviderUpdateStatus): QuickAccessItem {
 	const latest = status.latest?.version;
+	const providerUpdates = providers?.updates ?? [];
 	const summary = status.installing ? `installing ${latest ?? "update"}…`
 		: status.installedVersion ? `${status.installedVersion} installed · reload`
 			: status.available ? `update ${latest} available`
 				: status.checking ? "checking…" : status.lastCheckAt ? "up to date" : "not checked yet";
+	const providerSummary = providers?.updating ? "updating…"
+		: providers?.checking ? "checking…"
+			: providerUpdates.length > 0 ? `${providerUpdates.length} available`
+				: providers?.reloadNeeded ? "reload to finish"
+					: providers?.lastCheckAt ? "up to date" : "not checked yet";
+	const providerTooltip = providers ? [
+		...providerUpdates.map(update => `${update.name} ${update.installed} → ${update.latest}`),
+		providers.lastCheckAt === undefined ? "Not checked yet." : `Last checked ${new Date(providers.lastCheckAt).toLocaleString()}.`,
+		providers.error ? `Error: ${providers.error}` : undefined,
+	].filter(Boolean).join("\n") : undefined;
+	const providerAction = providers
+		? new QuickAccessItem("update.providers", "Provider Updates", {
+			description: `${providerSummary}${providers.mode === "off" ? " · off" : ""}`,
+			tooltip: providerTooltip,
+			icon: new vscode.ThemeIcon(providerUpdates.length > 0 ? "cloud-download" : "extensions"),
+			command: providerUpdates.length > 0
+				? command("llamacpp.updateProviders", "Update Provider Runtimes")
+				: providers.reloadNeeded
+					? command("workbench.action.reloadWindow", "Reload Window")
+					: command("llamacpp.checkProviderUpdates", "Check Provider Updates"),
+		})
+		: undefined;
 	const age = status.lastCheckAt === undefined ? undefined : Math.max(0, now - status.lastCheckAt);
 	const ago = age === undefined ? "never" : age < 60_000 ? "just now" : age < 3_600_000 ? `${Math.floor(age / 60_000)} min ago` : age < 86_400_000 ? `${Math.floor(age / 3_600_000)} h ago` : `${Math.floor(age / 86_400_000)} d ago`;
 	const manualWait = status.manualCheckAt === undefined ? 0 : Math.max(0, status.manualCheckAt - now);
@@ -191,7 +218,7 @@ export function buildUpdateItem(status: UpdateStatus, now = Date.now()): QuickAc
 			? new QuickAccessItem("update.install", "Install Update", { description: status.installing ? "installing…" : `${latest}`, tooltip: `Download ${status.latest!.asset.name}, verify its SHA-256 digest and install it.`, icon: new vscode.ThemeIcon("cloud-download"), command: command("llamacpp.installUpdate", "Install SubHarness Update") })
 			: undefined;
 	return new QuickAccessItem("update", "SubHarness", {
-		description: `v${status.currentVersion} · ${summary}`,
+		description: `v${status.currentVersion} · ${summary}${providerUpdates.length > 0 ? " · provider updates" : ""}`,
 		tooltip: `Installed version ${status.currentVersion}. Releases come from github.com/MrLordCat/SubHarness.`,
 		icon: new vscode.ThemeIcon(status.available || status.installedVersion ? "cloud-download" : "versions"),
 		children: [
@@ -215,6 +242,7 @@ export function buildUpdateItem(status: UpdateStatus, now = Date.now()): QuickAc
 				icon: toggleIcon(status.mode !== "off"),
 				command: command("llamacpp.chooseAutoUpdateMode", "Choose Automatic Update Mode"),
 			}),
+			...(providerAction ? [providerAction] : []),
 		],
 	});
 }
@@ -626,6 +654,7 @@ export class LlamaQuickActionsProvider implements vscode.TreeDataProvider<QuickA
 	private get getClaudeUsageLimits() { return this.dependencies.getClaudeUsageLimits ?? (() => []); }
 	private get getCodexSubscriptionUsage() { return this.dependencies.getCodexSubscriptionUsage ?? (() => undefined); }
 	private get getSubagentProfiles() { return this.dependencies.getSubagentProfiles ?? (() => []); }
+	private get getSubagentNewCount() { return this.dependencies.getSubagentNewCount ?? (() => 0); }
 	private get getTokenUsageHistory() { return this.dependencies.getTokenUsageHistory ?? emptyTokenUsageHistorySummary; }
 	private get getUsageExperiments() { return this.dependencies.getUsageExperiments ?? emptyUsageExperimentSummary; }
 	private get getDeepSeekBalance() { return this.dependencies.getDeepSeekBalance ?? (() => undefined); }
@@ -1211,52 +1240,64 @@ export class LlamaQuickActionsProvider implements vscode.TreeDataProvider<QuickA
 			children: experimentChildren,
 		});
 
-		const profileGroup = (
-			provider: SubagentModelProfile["provider"],
-			label: string,
-			description: string
-		): QuickAccessItem => {
+		// The subagent list as the subagent tool offers it; every entry opens the Subagents page, where models are
+		// added and removed and their descriptions and reasoning change.
+		const openSubagents = command("llamacpp.openSubagents", "Open Subagents");
+		const subagentNewCount = this.getSubagentNewCount();
+		const profileGroup = (provider: SubagentModelProfile["provider"], label: string): QuickAccessItem | undefined => {
 			const profiles = subagentProfiles.filter(profile => profile.provider === provider);
+			if (profiles.length === 0) {
+				return undefined;
+			}
 			const availableCount = profiles.filter(profile => profile.availability === "available").length;
 			const unavailableCount = profiles.filter(profile => profile.availability === "unavailable").length;
-			const availabilitySummary = profiles.length > 0
-				? `${availableCount} available${unavailableCount > 0 ? ` · ${unavailableCount} unavailable` : ""}`
-				: description;
 			return new QuickAccessItem(`agents.${provider}`, label, {
-				description: profiles.length > 0 ? availabilitySummary : description,
+				description: `${availableCount} available${unavailableCount > 0 ? ` · ${unavailableCount} unavailable` : ""}`,
 				icon: new vscode.ThemeIcon(provider === "local" ? "vm" : provider === "codex" ? "hubot" : "cloud"),
-				children: profiles.length > 0
-					? profiles.map(profile => {
-						const availability = profile.availability ?? "unknown";
-						const availabilityLabel = availability === "available"
-							? "Available"
-							: availability === "unavailable"
-								? "Unavailable"
-								: "Availability unknown";
-						const reset = profile.unavailableUntil
-							? `\nAvailable after: ${new Date(profile.unavailableUntil).toLocaleString()}`
-							: "";
-						return new QuickAccessItem(`agents.${provider}.${profile.id}`, profile.label, {
-							description: `${availabilityLabel}${profile.defaultEffort ? ` · ${profile.defaultEffort} thinking` : ""}`,
-							tooltip: `${profile.id}\n${profile.useWhen}\n${profile.availabilityReason ?? "Availability was not checked"}${reset}`,
-							icon: new vscode.ThemeIcon(
-								availability === "available" ? "pass-filled" : availability === "unavailable" ? "circle-slash" : "question"
-							),
-						});
-					})
-					: [new QuickAccessItem(`agents.${provider}.none`, "Catalog not loaded", { icon: new vscode.ThemeIcon("info") })],
+				children: profiles.map(profile => {
+					const availability = profile.availability ?? "unknown";
+					const availabilityLabel = availability === "available"
+						? "Available"
+						: availability === "unavailable"
+							? "Unavailable"
+							: "Availability unknown";
+					const reset = profile.unavailableUntil
+						? `\nAvailable after: ${new Date(profile.unavailableUntil).toLocaleString()}`
+						: "";
+					const reasoning = profile.reasoning ? `${profile.reasoning} reasoning` : "auto reasoning";
+					return new QuickAccessItem(`agents.${provider}.${profile.id}`, profile.label, {
+						description: `${availabilityLabel} · ${reasoning}`,
+						tooltip: `${profile.useWhen}\n\nReasoning: ${profile.reasoning ?? "auto"}\n${profile.id}\n${profile.availabilityReason ?? "Availability was not checked"}${reset}`,
+						icon: new vscode.ThemeIcon(
+							availability === "available" ? "pass-filled" : availability === "unavailable" ? "circle-slash" : "question"
+						),
+						command: openSubagents,
+					});
+				}),
 			});
 		};
+		const subagentGroups = [
+			profileGroup("local", "Local"),
+			profileGroup("deepseek", "DeepSeek"),
+			profileGroup("codex", "Codex"),
+			profileGroup("claude", "Claude"),
+			profileGroup("api", "API profiles"),
+		].filter((group): group is QuickAccessItem => group !== undefined);
 		const agents = new QuickAccessItem("agents", "Subagents", {
-			description: "Qwen narrow · DeepSeek/Codex high",
-			tooltip: "Without runSubagent.model the child inherits the parent model. To switch, pass the exact displayed model-picker label; agentName selects behavior independently.",
+			description: `${subagentProfiles.length} on the list${subagentNewCount > 0 ? ` · ${subagentNewCount} new` : ""}`,
+			tooltip: "Models the subagent tool offers, with their descriptions and reasoning. Open the Subagents page to add or remove models and change both.",
 			icon: new vscode.ThemeIcon("organization"),
+			command: openSubagents,
 			children: [
-				profileGroup("local", "Local / Qwen", "narrow & economical"),
-				profileGroup("deepseek", "DeepSeek", "V4 Pro preferred · high"),
-				profileGroup("codex", "Codex", "high by default"),
-				profileGroup("claude", "Claude", "inherits selected effort"),
-				profileGroup("api", "API profiles", "paid per use · on request"),
+				new QuickAccessItem("agents.manage", "Manage Subagents", {
+					description: subagentNewCount > 0 ? `${subagentNewCount} new to review` : "Add, remove, reasoning",
+					tooltip: subagentNewCount > 0
+						? "Models that appeared after your last change wait on the Subagents page until you add them."
+						: "Add or remove subagent models, edit their descriptions and pick their reasoning.",
+					icon: new vscode.ThemeIcon("settings-gear"),
+					command: openSubagents,
+				}),
+				...subagentGroups,
 			],
 		});
 
@@ -1439,6 +1480,6 @@ export class LlamaQuickActionsProvider implements vscode.TreeDataProvider<QuickA
 		const remoteStatus = this.dependencies.getRemoteStatus?.();
 		return [apiProviders, ...apiProfileItems, ...visibleProviders, ...genericProviders, tokenUsage, experiments, agents, modelBehavior, memory,
 			...(remoteStatus ? [buildRemoteItem(remoteStatus)] : []), diagnostics,
-			...(updateStatus ? [buildUpdateItem(updateStatus)] : [])];
+			...(updateStatus ? [buildUpdateItem(updateStatus, Date.now(), this.dependencies.getProviderUpdateStatus?.())] : [])];
 	}
 }

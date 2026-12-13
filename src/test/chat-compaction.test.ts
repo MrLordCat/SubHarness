@@ -471,6 +471,21 @@ suite("chat compaction", () => {
 		assert.strictEqual(prompts.length, 1);
 		assert.match(prompts[0].system, /under 32000 characters/);
 		assert.match(prompts[0].transcript, /First request/);
+		assert.match(prompts[0].transcript, /not a request to you[\s\S]*Start with the line "## Objective"[\s\S]*## Open work\.$/, "the request to summarize comes after the evidence");
+	});
+
+	test("createChatSummarizer logs the start of an answer it rejects", async () => {
+		const source = new vscode.CancellationTokenSource();
+		const events: { event: string; data: Record<string, unknown> }[] = [];
+		const summarize = createChatSummarizer({ apiKey: async () => undefined, userAgent: "test-agent", log: (event, data) => events.push({ event, data }) });
+		const answer = `I will continue with the next step and run the tests now. ${"x".repeat(600)}`;
+		const result = await summarize(planForSummarizer(), source.token, { name: "Smart", write: async () => answer });
+		source.dispose();
+
+		assert.strictEqual(result.method, "extractive");
+		const failed = events.find(entry => entry.event === "chat.compaction.model_failed");
+		assert.strictEqual(failed?.data.answerChars, answer.length);
+		assert.strictEqual(failed?.data.answerStart, answer.slice(0, 400));
 	});
 
 	test("createChatSummarizer uses the extractive summary when the chat model fails too and says why", async () => {

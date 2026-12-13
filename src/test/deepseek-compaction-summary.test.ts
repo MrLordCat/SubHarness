@@ -4,8 +4,10 @@ import {
 	buildDeepSeekCompactionRequest,
 	buildDeepSeekCompactionTranscript,
 	buildDeepSeekCompactionTranscriptDetailed,
+	normalizeSummaryHeadings,
 	parseDeepSeekCompactionResponse,
 	requestDeepSeekCompactionSummary,
+	validateCompactionSummary,
 } from "../context/deepseek-compaction-summary";
 import type { OpenAIChatMessage } from "../types";
 
@@ -157,6 +159,26 @@ suite("DeepSeek compaction summary", () => {
 		assert.throws(() => parseDeepSeekCompactionResponse({
 			choices: [{ finish_reason: "stop", message: { content: "## Completed\nDone.\n## Objective\nGoal.\n## Decisions\nD.\n## Files and symbols\nF.\n## Verification\nV.\n## Failed approaches\nN.\n## Constraints\nC.\n## Open work\nO." } }],
 		}), /out of order/);
+	});
+
+	test("accepts section headings written in another Markdown shape", () => {
+		const written = [
+			"# Objective", "Keep the chat going.",
+			"### 2. Completed", "Completed", "The page.",
+			"**Decisions**", "Labels key the settings.",
+			"## Files and Symbols:", "src/a.ts",
+			"Verification:", "Tests pass.",
+			"__Failed approaches__", "(none)",
+			"**Constraints:**", "No new dependencies.",
+			"## Open work", "(none)",
+		].join("\n");
+		const normalized = normalizeSummaryHeadings(written);
+		assert.deepStrictEqual(normalized.split("\n").filter(line => line.startsWith("## ")), [
+			"## Objective", "## Completed", "## Decisions", "## Files and symbols", "## Verification", "## Failed approaches", "## Constraints", "## Open work",
+		]);
+		assert.ok(normalized.includes("\nCompleted\nThe page."), "a body line that is only the word stays text");
+		assert.ok(validateCompactionSummary(written, 8_000, "Writer").startsWith("## Objective"));
+		assert.throws(() => validateCompactionSummary(`I will run the tests next and then report back. ${"x".repeat(100)}`, 8_000, "Writer"), /missing required sections/);
 	});
 
 	test("requests the DeepSeek endpoint and returns the semantic summary", async () => {
