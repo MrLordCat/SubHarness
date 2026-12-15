@@ -11,7 +11,11 @@ import { isPromptCacheSignalPart, PROMPT_CACHE_OPTION } from "./providers/prompt
 import { PROVIDER_SWITCH_OPTION } from "./providers/provider-switch";
 import { ChatMarkdownLinkStream } from "./providers/markdown-links";
 
-interface CompositeProviderOptions { providers: readonly ChatProviderRegistration[]; history: ConversationHistory }
+interface CompositeProviderOptions {
+	providers: readonly ChatProviderRegistration[];
+	history: ConversationHistory;
+	log?: (event: string, data: Record<string, unknown>) => void;
+}
 /** Maps an escaped provider error to a subscription limit, using the model id as the provider hint. */
 function resolveLimit(modelId: string, error: unknown): LimitMatch | undefined {
 	const hint: LimitProvider | undefined = modelId.startsWith("claude::") ? "claude" : modelId.startsWith("codex::") ? "codex" : undefined;
@@ -51,7 +55,7 @@ export class CompositeChatModelProvider implements vscode.LanguageModelChatProvi
 			...(claudeProvider ? [{ id: "claude", provider: claudeProvider, ownsModel: (id: string) => providerSourceId(id) === "claude", onForeignRequest: () => claudeProvider.refreshSubscriptionUsage() }] : []),
 			...(cocoProvider ? [{ id: "coco", provider: cocoProvider, ownsModel: (id: string) => providerSourceId(id) === "coco", onForeignRequest: (id?: unknown) => cocoProvider.onForeignRequest(id) }] : []),
 		]);
-		this.registry = new ProviderRegistry(registrations);
+		this.registry = new ProviderRegistry(registrations, { log: configured?.log });
 		this.onDidChangeLanguageModelChatInformation = this.registry.onDidChange;
 	}
 

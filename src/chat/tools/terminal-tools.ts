@@ -92,7 +92,7 @@ export function createChatTerminalTools(options: ChatTerminalToolsOptions): Chat
 			inputSchema: {
 				type: "object",
 				properties: {
-					command: { type: "string", description: "Exact command for the default terminal shell." },
+					command: { type: "string", description: "Exact command for the default terminal shell. Its output is drawn in the user's window: never print minified, bundled or generated files, whose megabyte-long lines freeze VS Code (rg here cuts lines over 500 characters)." },
 					cwd: { type: "string", description: "Directory for the command. Omit to keep the current directory of the reused shell." },
 					mode: { type: "string", enum: ["sync", "async"], default: "sync", description: "\"sync\" waits for the command and returns its output; \"async\" returns after about a second, for servers and watchers." },
 					timeoutMs: { type: "number", minimum: 0, maximum: 3_600_000, description: "Sync wait limit; a timeout leaves the command running." },

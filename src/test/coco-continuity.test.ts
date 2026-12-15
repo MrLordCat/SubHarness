@@ -341,7 +341,8 @@ suite("Coco lossless handoff contracts", () => {
 			assert.strictEqual(tracker.records[0].context?.tokenCountSource, "server"); assert.strictEqual(usageProviderForSource("coco"), "coco");
 			const view = new LlamaQuickActionsProvider({ getProviderSnapshots: () => new Map([["coco", { sourceId: "coco", label: "Coco", state: "online", summary: "Connected", metrics: p.runtimeMetrics }]]) });
 			const roots = await Promise.resolve(view.getChildren()) ?? [];
-			const card = roots.find(item => item.label === "Coco")!;
+			const providers = roots.find(item => item.label === "Providers")!;
+			const card = ((await Promise.resolve(view.getChildren(providers))) ?? []).find(item => item.label === "Coco")!;
 			assert.ok(card.children?.some(item => item.id?.endsWith("coco.cache") && String(item.description).includes("85.7%")));
 			assert.ok(card.children?.some(item => item.id?.endsWith("coco.context") && String(item.description).includes("1.0M")));
 		} finally { await f.dispose(); }

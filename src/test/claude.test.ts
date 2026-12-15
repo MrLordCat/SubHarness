@@ -37,7 +37,7 @@ import {
 	ClaudeChatModelProvider,
 } from "../claude/claude-provider";
 import { buildClaudeModelAvailability, claudeReportedLimit } from "../claude/availability";
-import { encodeClaudeAccountModelId, resolveClaudeAccounts, type ClaudeAccountIdentity } from "../claude/accounts";
+import { encodeClaudeAccountModelId, readClaudeLoginEvidence, resolveClaudeAccounts, type ClaudeAccountIdentity, type ClaudeLoginEvidence } from "../claude/accounts";
 import { resolveClaudeKeepAliveSettings } from "../claude/keepalive-settings";
 import { getSubagentModelProfiles, setSubagentModelProfiles } from "../subagent-guidance";
 import {
@@ -147,6 +147,65 @@ suite("Claude account evidence", () => {
                         fs.rmSync(dir, { recursive: true, force: true });
                 }
         });
+
+	test("says why an account shows no login", () => {
+		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "claude-evidence-"));
+		try {
+			const account = { configDir: path.join(dir, "second") };
+			assert.deepStrictEqual(readClaudeLoginEvidence(account, dir), { signedIn: false, reason: "credentials:missing,state:missing" });
+			fs.mkdirSync(account.configDir, { recursive: true });
+			fs.writeFileSync(path.join(account.configDir, ".credentials.json"), "");
+			fs.writeFileSync(path.join(account.configDir, ".claude.json"), "{\"oauthAcc");
+			assert.deepStrictEqual(readClaudeLoginEvidence(account, dir), { signedIn: false, reason: "credentials:empty,state:unparsable" });
+			fs.writeFileSync(path.join(account.configDir, ".claude.json"), JSON.stringify({ machineID: "m" }));
+			assert.deepStrictEqual(readClaudeLoginEvidence(account, dir), { signedIn: false, reason: "credentials:empty,state:no_account" });
+			fs.writeFileSync(path.join(account.configDir, ".claude.json"), JSON.stringify({ oauthAccount: { accountUuid: "u" } }));
+			assert.deepStrictEqual(readClaudeLoginEvidence(account, dir), { signedIn: true, source: "state" });
+			fs.writeFileSync(path.join(account.configDir, ".credentials.json"), "{\"t\":1}");
+			assert.deepStrictEqual(readClaudeLoginEvidence(account, dir), { signedIn: true, source: "credentials" });
+		} finally {
+			fs.rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	test("a login read caught mid-rewrite does not sign the account out; a real loss does, after three checks", async () => {
+		const reads: ClaudeLoginEvidence[] = [];
+		const events: { event: string; data?: Record<string, unknown> }[] = [];
+		const provider = new ClaudeChatModelProvider("test", {
+			log: (event: string, data?: Record<string, unknown>) => { events.push({ event, data }); },
+			logError: () => undefined,
+			shouldLogStreamChunks: () => false,
+		}, undefined, {
+			resolveExecutable: () => "claude-test",
+			loginEvidence: () => reads.shift() ?? { signedIn: false, reason: "credentials:missing,state:missing" },
+			loginRecheckDelayMs: 1,
+		}, { id: "second", label: "second", configDir: "unused" });
+		const source = new vscode.CancellationTokenSource();
+		const models = () => provider.provideLanguageModelChatInformation({ silent: true }, source.token);
+		try {
+			const missing: ClaudeLoginEvidence = { signedIn: false, reason: "credentials:missing,state:missing" };
+			const found: ClaudeLoginEvidence = { signedIn: true, source: "credentials" };
+			// Never seen signed in: no waiting, no log.
+			reads.push(missing);
+			assert.strictEqual((await models()).length, 0);
+			assert.strictEqual(events.filter(entry => entry.event.startsWith("claude.login")).length, 0);
+			reads.push(found);
+			const listed = (await models()).length;
+			assert.ok(listed > 0);
+			// One bad read, then the file is back.
+			reads.push({ signedIn: false, reason: "credentials:empty,state:unparsable" }, found);
+			assert.strictEqual((await models()).length, listed);
+			assert.deepStrictEqual(events.find(entry => entry.event === "claude.login.flicker")?.data, { account: "second", reason: "credentials:empty,state:unparsable", attempt: 1 });
+			// Gone for real: four reads say so.
+			reads.push(missing, missing, missing, missing);
+			assert.strictEqual((await models()).length, 0);
+			assert.deepStrictEqual(events.find(entry => entry.event === "claude.login.lost")?.data, { account: "second", reason: "credentials:missing,state:missing" });
+			assert.strictEqual(reads.length, 0);
+		} finally {
+			source.dispose();
+			provider.dispose();
+		}
+	});
 });
 
 suite("Claude subscription provider", () => {

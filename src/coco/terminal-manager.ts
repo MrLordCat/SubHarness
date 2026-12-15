@@ -88,6 +88,44 @@ const NOT_STARTED_MS = 5_000;
  */
 export const POWERSHELL_UTF8_COMMAND = "$OutputEncoding = [Console]::InputEncoding = [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)";
 
+/** Longest line rg prints in an agent terminal; a longer one shows its start and how much was left out. */
+export const TERMINAL_RG_MAX_COLUMNS = 500;
+
+/**
+ * Writes the ripgrep config of the agent terminals (passed as RIPGREP_CONFIG_PATH): the user's own config, if any,
+ * plus a line-length cap. A match in a minified bundle is one line of megabytes; printed in full, xterm lays it out
+ * on the window's UI thread and VS Code stops responding (`rg statsig node_modules/@cursor/sdk/dist` printed 12 MB
+ * in 20 lines and froze the window until it was restarted). Returns undefined when the file cannot be written.
+ */
+export function writeTerminalRipgrepConfig(dir: string, userConfig: string | undefined = process.env.RIPGREP_CONFIG_PATH): string | undefined {
+	let own = "";
+	if (userConfig) {
+		try {
+			own = fs.readFileSync(userConfig, "utf8");
+		} catch {
+			// rg itself ignores a config it cannot read.
+		}
+	}
+	// One argument per line; a column limit the user set wins.
+	const capped = /^\s*(?:--max-columns\b|-M)/m.test(own);
+	const lines = [
+		...(own.trim() ? [own.trimEnd()] : []),
+		...(capped ? [] : [
+			"# SubHarness agent terminals: long lines (minified files) are cut so they cannot freeze the VS Code window.",
+			`--max-columns=${TERMINAL_RG_MAX_COLUMNS}`,
+			"--max-columns-preview",
+		]),
+	];
+	try {
+		fs.mkdirSync(dir, { recursive: true });
+		const file = path.join(dir, "ripgreprc");
+		fs.writeFileSync(file, lines.join("\n") + "\n", "utf8");
+		return file;
+	} catch {
+		return undefined;
+	}
+}
+
 /** The command a new terminal runs once before its first command: UTF-8 for PowerShell on Windows, nothing elsewhere. */
 export function shellPrepareCommand(shell: string | undefined, platform: NodeJS.Platform = process.platform): string | undefined {
 	if (platform !== "win32" || !shell) { return undefined; }
@@ -161,11 +199,13 @@ export class CocoTerminalManager implements vscode.Disposable {
 		private readonly terminalName = "Coco",
 		/**
 		 * hungQuietMs: silence after a sync timeout that makes a terminal hung (60 s); maxPerOwner: open terminals per owner (4);
-		 * prepareCommand: what a new terminal runs once before its first command (see shellPrepareCommand).
+		 * prepareCommand: what a new terminal runs once before its first command (see shellPrepareCommand);
+		 * env: extra environment of new terminals (see writeTerminalRipgrepConfig).
 		 */
 		private readonly options: {
 			hungQuietMs?: number; maxPerOwner?: number; now?: () => number; promptQuietMs?: number;
 			prepareCommand?: (terminal: vscode.Terminal) => string | undefined;
+			env?: Readonly<Record<string, string>>;
 		} = {},
 	) {
 		this.subscriptions = [
@@ -473,7 +513,7 @@ export class CocoTerminalManager implements vscode.Disposable {
 				name: `${ownerLabel ?? this.terminalName} ${++this.sequence}`, cwd: cwd || vscode.workspace.workspaceFolders?.[0]?.uri,
 				location: vscode.TerminalLocation.Panel,
 				// Git otherwise opens a pager in the panel and waits for "q".
-				env: { GIT_PAGER: "cat", PAGER: "cat" },
+				env: { GIT_PAGER: "cat", PAGER: "cat", ...this.options.env },
 			}),
 		};
 		this.sessions.set(session.id, session);

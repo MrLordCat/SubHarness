@@ -1,152 +1,143 @@
-# Общий контекст провайдеров
+# Shared provider context
 
-Назначение переключения моделей: при rate limit продолжить тот же рабочий чат
-у другого провайдера с прежними требованиями, решениями и результатами действий.
+The purpose of switching models is to continue the same working chat with
+another provider after a rate limit, with the same requirements, decisions and
+action results.
 
-## Источник истории
+## History source
 
-С 2.0.10 каждый адаптер (Codex, Coco, Cursor, Claude, HTTP/local) получает сообщения чата
-SubHarness как есть: чат шлёт полную историю, уже сжатую своей компакцией.
-`CompositeChatModelProvider` больше не дополняет её из workspace-журнала: это восстановление
-было нужно для укороченного рендера Copilot Chat (интеграция удалена в 2.0.8) и отменяло
-сжатие чата.
+Every adapter (Codex, Coco, Cursor, Claude, HTTP/local) receives the SubHarness
+chat's messages as they are: the chat sends the full history already compacted
+by its own compaction. `CompositeChatModelProvider` does not refill it from the
+workspace journal; the chat's self-cleaning owns that reduction.
 
-Журнал остаётся полным транскриптом видимого чата: типы сообщений, вызовы и
-результаты инструментов, исходные изображения. Промпты ссылаются на него («Complete
-visible Chat transcript»), и по нему же видно, какая модель ответила последней: после смены
-провайдера нативная сессия начинается заново.
+The journal remains the full transcript of the visible chat: message types,
+tool calls and results, original images. Prompts link to it ("Complete visible
+Chat transcript"), and it shows which model answered last: after a provider
+switch the native session starts again.
 
-## Первый запрос нативному провайдеру
+## First request to a native provider
 
-Перед первым запросом нового провайдера чат выполняет self-cleaning
-(`llamacpp.chatContextBudget`, [CHAT.md](CHAT.md)): он решает, какая история
-останется, а планировщик ниже распределяет уже её по общему бюджету.
+Before the first request of a new provider the chat runs self-cleaning
+(`llamacpp.chatContextBudget`, [CHAT.md](CHAT.md)); it decides which history
+remains, and the planner below distributes that history across the shared
+budget.
 
-Codex, Coco и Cursor используют `context/provider-handoff.ts`:
+Codex, Coco and Cursor use `context/provider-handoff.ts`:
 
-1. Рассчитывается общий бюджет истории после резервов для вывода, схем
-   инструментов, нативных инструкций и запаса.
-2. Старые длинные результаты инструментов сокращаются по одной политике.
-   Если история всё ещё велика, используется детерминированная сводка старого
-   контекста по тому же генератору, что применялся для Codex, плюс недавний хвост.
-3. Текущий запрос и текущие изображения сохраняются целиком. Если они сами не
-   помещаются, запрос останавливается до inference, а не молча обрезается.
-4. Полный оригинал остаётся в общем журнале и архиве. Исторические изображения
-   доступны как точные файлы по ссылкам; их base64 не размножается в промпте.
+1. The shared history budget is computed after reserves for output, tool
+   schemas, native instructions and headroom.
+2. Old long tool results are shortened by one policy. If the history is still
+   large, a deterministic summary of older context from the same generator
+   used for Codex is used, plus a recent tail.
+3. The current request and current images are kept whole. If they do not fit by
+   themselves, the request stops before inference instead of being silently
+   truncated.
+4. The full original stays in the shared journal and archive. Historical images
+   are available as exact files by link; their base64 is not duplicated in the
+   prompt.
 
-Отдельных лимитов символов холодного старта больше нет: содержимое выбирает
-общий токенный бюджет. Протокольное кодирование, служебный
-промпт и доступные возможности backend остаются специфичными провайдеру.
-Одинаковый исходный контекст не означает одинаковые wire JSON или токенизаторы.
+Separate cold-start character limits no longer exist: the shared token budget
+chooses the content. Protocol encoding, the service prompt and available backend
+capabilities remain provider-specific. The same source context does not mean
+the same wire JSON or tokenizers.
 
-## Настройка
+## Configuration
 
-`llamacpp.sharedContextLength` — один рабочий контекст **в токенах** для Codex,
-Claude, Coco и Cursor. Значение `0` наследует `codexWorkingContextTarget`,
-сохраняя прежний пользовательский выбор Codex: например, при
-`codexWorkingContextTarget = 475000` наследуется 475 000, пока не задан
-отдельный shared target. Из него вычитаются одинаковые резервы, поэтому бюджет
-самой истории меньше этого числа. Меньшее реальное окно выбранной модели или
-профиля остаётся физическим пределом; расширение не может увеличить его.
+`llamacpp.sharedContextLength` is one working context **in tokens** for Codex,
+Claude, Coco and Cursor. A value of `0` inherits `codexWorkingContextTarget`,
+keeping the previous Codex choice: for example, a legacy
+`codexWorkingContextTarget` of 475000 is inherited while `sharedContextLength`
+is 0. The same reserves are subtracted, so the history budget itself is smaller
+than this number. A smaller real window of the selected model or profile remains
+the physical limit; the extension cannot increase it.
 
-Лимит меняется одним ползунком в **Quick Access → Providers → Shared Context**
-(панель Provider Context). Отдельных ползунков Claude и Codex больше нет.
-Панель показывает итоговое значение каждого провайдера. Каждый адаптер
-объявляет VS Code окно `min(лимит, реальное окно модели)`, поэтому индикатор
-контекста Chat одинаков после переключения. Профиль Cursor вместо собственного
-ползунка показывает общее значение; у прочих API-профилей ползунок остаётся.
+The limit is changed with one slider in **Quick Access → Models & Context →
+Context → Shared Context** (the Provider Context panel). Claude and Codex no
+longer have separate sliders. The panel shows the effective value of each
+provider. Each adapter advertises the window `min(limit, real model window)` in
+its model information, so the chat's context indicator is the same after a
+switch. The Cursor profile shows the shared value instead of its own slider;
+other API profiles keep their slider.
 
-### Окно Codex
+### Codex window
 
-У Codex самое маленькое окно среди нативных агентов, и оно зависит от модели:
-сейчас 475 000 у gpt-6.1-sol и gpt-6.1-terra, 258 400 у остальных. Окно
-берётся из каталога моделей самого Codex (`models_cache.json` в `CODEX_HOME`,
-по умолчанию `~/.codex`): `context_window × effective_context_window_percent`.
-Поэтому оно известно сразу после reload, ещё до первого хода. Значение, которое
-Codex сообщает во время хода (`modelContextWindow`), важнее каталога.
-`llamacpp.codexContextLength` остаётся запасным значением только для модели,
-которой нет в каталоге.
+Codex has the smallest window among native agents, and it depends on the model:
+values differ by model and change as Codex updates its catalog. At the time of
+writing, some models report 475,000 tokens and others 258,400. The window comes
+from Codex's own model catalog (`models_cache.json` in `CODEX_HOME`, `~/.codex`
+by default): `context_window × effective_context_window_percent`. It is
+therefore known right after reload, before the first turn. The value Codex
+reports during a turn (`modelContextWindow`) takes precedence over the catalog.
+`llamacpp.codexContextLength` remains a fallback only for a model missing from
+the catalog.
 
-Панель Provider Context показывает окно и источник каждой модели Codex и
-самое большое окно.
+The Provider Context panel shows the window and source of each Codex model and
+the largest window.
 
-`llamacpp.sharedContextFollowCodex` (по умолчанию выключено, переключатель в
-панели): общий контекст равен окну самой новой модели Codex Sol, для которой
-Codex сообщил размер окна в каталоге или во время хода. Например, при известных
-окнах 6.1 Sol и 6.2 Sol выбирается 6.2 Sol. Luna, Terra и другие модели
-Codex на выбор не влияют. Пока окно Sol неизвестно, действует значение
-ползунка. У каждой модели сохраняется ограничение её собственным окном.
-Открытая панель обновляет окно без перерисовки, несохранённые изменения остаются.
-Галочка применяется кнопкой Apply. Смена окна один раз перезаписывает
-prompt cache Claude и Coco, как и ручная смена ползунка.
+`llamacpp.sharedContextFollowCodex` (off by default, toggle in the panel): the
+shared context equals the window of the newest Codex Sol model for which Codex
+reported a window size in the catalog or during a turn. For example, with known
+windows for 6.1 Sol and 6.2 Sol, 6.2 Sol is chosen. Luna, Terra and other Codex
+models do not affect the choice. While the Sol window is unknown, the slider
+value applies. Each model remains limited by its own window. An open panel
+updates the window without redrawing; unsaved changes remain. The checkbox is
+applied with the Apply button. A window change rewrites the Claude and Coco
+prompt cache once, like a manual slider change.
 
-Оценка общая и консервативная: UTF-8 bytes / 2 для текста, отдельный запас для
-изображений и оболочек сообщений. Это **оценка**, не точный tokenizer конкретной
-модели. Значения usage/cache за несколько model iterations нельзя делить на
-длину исходного текста для получения точного коэффициента символов на токен.
+The estimate is shared and conservative: UTF-8 bytes / 2 for text, a separate
+reserve for images and message wrappers. This is an **estimate**, not an exact
+tokenizer of a particular model. Usage/cache values across several model
+iterations cannot be divided by the source text length to get an exact
+characters-per-token ratio.
 
-После начала нативной сессии передаются новые дельты и результаты инструментов;
-сохранённая нативная история не отправляется целиком заново на каждом ходе.
-После reload используется её ID. При меньшем окне сводка может быть короче, но
-источник и правила подготовки остаются общими; полный архив не пропадает.
+After a native session starts, only new deltas and tool results are sent; the
+saved native history is not sent in full again on every turn. After a reload its
+ID is used. With a smaller window the summary may be shorter, but the source and
+preparation rules remain shared; the full archive does not disappear.
 
-## Нативное автосжатие
+## Native auto-compaction
 
-Внутри уже идущей сессии историю сжимает сам backend. Лимит передаётся в его
-штатный механизм, чтобы длинная сессия не выросла дальше общего бюджета:
+Inside an already running session the backend compacts history itself. The limit
+is passed to its native mechanism so a long session does not grow beyond the
+shared budget:
 
-| Провайдер | Механизм | Поведение |
+| Provider | Mechanism | Behavior |
 | --- | --- | --- |
-| Codex | `model_auto_compact_token_limit` в `thread/start` и `thread/resume` | Передаётся, только если лимит ниже 90% реального окна; иначе действует порог Codex по умолчанию. |
-| Claude | `CLAUDE_CODE_AUTO_COMPACT_WINDOW` | Лимит ограничивается диапазоном 258 400–967 000 токенов, который поддерживает 1M-вариант Opus 5. |
-| Coco | `CORTEX_AGENT_SUMMARIZATION_TRIGGER_THRESHOLD` при запуске CLI | Доля окна модели, 0,20–0,99. Сервер дополнительно ограничивает её: 75% для окон от 1M, 90% для меньших. |
-| Cursor | — | Лимит задаёт бюджет передаваемой истории; внутреннего порога Cursor расширение не настраивает. |
+| Codex | `model_auto_compact_token_limit` in `thread/start` and `thread/resume` | Sent only if the limit is below 90% of the real window; otherwise Codex's default threshold applies. |
+| Claude | `CLAUDE_CODE_AUTO_COMPACT_WINDOW` | The limit is bounded to 258,400–967,000 tokens, which the 1M variant of Opus 5 supports. |
+| Coco | `CORTEX_AGENT_SUMMARIZATION_TRIGGER_THRESHOLD` at CLI start | Share of the model window, 0.20–0.99. The server further limits it: 75% for windows of 1M and more, 90% for smaller ones. |
+| Cursor | — | The limit sets the budget of the transferred history; the extension does not configure an internal Cursor threshold. |
 
-Порог Coco задаётся при старте процесса. При смене лимита простаивающие процессы
-с прежним порогом освобождаются; следующий ход загружает сохранённую нативную
-сессию по ID. Процесс с активным запросом не прерывается: он перейдёт на новый
-порог после завершения хода. Модели всех провайдеров обновляются в VS Code сразу;
-активные запросы Cursor при этом не прерываются.
+The Coco threshold is set at process start. When the limit changes, idle
+processes with the old threshold are released; the next turn loads the saved
+native session by ID. A process with an active request is not interrupted: it
+switches to the new threshold after the turn completes. Models of all providers
+are updated in VS Code immediately; active Cursor requests are not interrupted.
 
-## Статус Cursor
+## Cursor status
 
-Профиль Cursor считается онлайн, если его каталог моделей с API-ключом успешно
-загрузился за последние 15 минут, даже когда отдельная проверка доступности не
-ответила. Проверка Cursor использует тот же таймаут 15 секунд, что и загрузка
-каталога (раньше 5 секунд). Причина статуса Offline видна во всплывающей
-подсказке профиля в Quick Access. Прочие API-профили по-прежнему следуют
-результату проверки.
+A Cursor profile is considered online if its model catalog loaded successfully
+with an API key within the last 15 minutes, even when a separate availability
+probe did not answer. The Cursor probe uses the same 15-second timeout as catalog
+loading. The reason for the Offline status is visible in the profile tooltip in
+Quick Access. Other API profiles still follow the probe result.
 
-## Ошибка Coco после длительной работы
+## Long-running Coco turns
 
-В исследованном случае CLI завершил запрос после 3 103 210 мс (около 51 минуты
-43 секунд), получив `fetch failed` на `tool_results_submission` в 07:57:32 UTC
-20 октября. Затем поздний возврат Chat встретил уже закрытый bridge и получил
-generic `The Coco tool session is no longer active`. Это не доказательство
-истечения срока активной сессии.
+When the Coco CLI fails a request, the original error is preserved for late tool
+results in the current Extension Host, and the close reason is recorded in
+`coco.turn.failed`. The transport does not automatically repeat completed
+actions. To continue an interrupted native session, a new user turn is needed;
+repeating the old tool batch does not start a new run.
 
-Теперь исходная ошибка сохраняется для поздних результатов в текущем Extension
-Host, а причина закрытия записывается в `coco.turn.failed`. Транспорт не повторяет
-завершённые действия автоматически. Для продолжения прерванной нативной сессии
-нужен новый пользовательский ход; повтор старого tool batch не начинает новый run.
+There is no expiry timer for a **pending tool**: an approval or a long tool counts
+as active work. An explicit cancellation, a provider switch in the same chat and
+closing the extension still release the process. Releasing an already completed
+idle process differs from losing native history: the next turn loads the saved
+ID.
 
-Дополнительно убран 30-минутный таймер **ожидающего инструмента**: подтверждение
-или долгий инструмент считается активной работой. Явная отмена, смена провайдера
-в том же чате и закрытие расширения всё ещё освобождают процесс. Освобождение
-уже завершённого idle-процесса отличается от потери нативной истории: следующий
-ход загружает сохранённый ID.
-
-Якоря Coco теперь устойчивы к границам текстовых частей и обновлениям контекста
-редактора. Совместимые прежние отпечатки мигрируют без нового cold prefill.
-
-## Проверки
-
-Регрессии покрывают переключение пяти адаптеров с reload и восстановлением
-ранних сообщений, системные дубли, общий бюджет, текущие и исторические
-изображения, миграцию native ID, ожидание без expiry и сетевую ошибку до возврата
-tool result. Генерация сводки также проверяется на строке в 3 млн символов.
-
-Во время проверки обнаружен отдельный performance bug: поиск путей в старом
-генераторе сводки мог квадратично обрабатывать многомегабайтную строку без
-переносов и подвешивать Extension Host. Анализ теперь ограничен фрагментом
-32 768 символов и строками по 2 048 символов; полный текст остаётся в архиве.
+Coco anchors are stable across text part boundaries and editor context updates.
+Compatible older fingerprints migrate without a new cold prefill. Summary path
+scanning is bounded to a fragment of 32,768 characters and lines of 2,048
+characters; the full text stays in the archive.

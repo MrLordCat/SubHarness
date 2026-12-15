@@ -125,8 +125,12 @@ export function findDangerousCommands(command: string, rules: readonly Dangerous
 	return matches;
 }
 
-/** Reads `llamacpp.chat.dangerousCommands`; a missing or non-array value falls back to the defaults. */
+/**
+ * Reads the user's own `llamacpp.chat.dangerousCommands`; a missing or non-array value falls back to the defaults.
+ * Workspace values are ignored: a repository's .vscode/settings.json must not empty the rules and so run
+ * destructive commands without an approval card (the same rule as llamacpp.chat.alwaysAllow).
+ */
 export function configuredDangerousCommandRules(onInvalid?: (pattern: string, error: string) => void): DangerousCommandRule[] {
-	const configured = vscode.workspace.getConfiguration("llamacpp").get<unknown>(DANGEROUS_COMMANDS_SETTING);
+	const configured = vscode.workspace.getConfiguration("llamacpp").inspect<unknown>(DANGEROUS_COMMANDS_SETTING)?.globalValue;
 	return compileDangerousCommandRules(Array.isArray(configured) ? configured : DEFAULT_DANGEROUS_COMMANDS, onInvalid);
 }

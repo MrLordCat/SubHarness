@@ -338,6 +338,14 @@ export interface ChatModelGroup {
 	models: ChatModelEntry[];
 }
 
+/** A starred model its provider does not list right now (signed out, limit, a failed read); the picker shows it dimmed. */
+export interface ChatUnavailableFavorite {
+	id: string;
+	/** The name and provider group it had when it was last listed; the id when it never was. */
+	name: string;
+	provider: string;
+}
+
 export interface ChatRunState {
 	running: boolean;
 	/** Stop was requested and the turn is still settling. */
@@ -507,6 +515,8 @@ export type HostMessage =
 		contextSettings?: ChatContextSettings;
 		/** Model ids starred in the model picker, oldest first; the picker opens on them. */
 		favoriteModels?: string[];
+		/** Starred models that are not listed right now. */
+		unavailableFavorites?: ChatUnavailableFavorite[];
 		/** Subagents kept open in the shown chat. */
 		subagents?: ChatOpenSubagent[];
 		/** Kinds of actions that run without an approval card. */
@@ -518,7 +528,7 @@ export type HostMessage =
 	/** Remote access was turned on or off. */
 	| { type: "remoteAvailability"; enabled: boolean }
 	| { type: "contextSettings"; settings: ChatContextSettings }
-	| { type: "models"; models: ChatModelGroup[]; selectedModelId?: string; selectedThinking?: string; signIn?: ChatSignInOffer[]; favoriteModels?: string[] }
+	| { type: "models"; models: ChatModelGroup[]; selectedModelId?: string; selectedThinking?: string; signIn?: ChatSignInOffer[]; favoriteModels?: string[]; unavailableFavorites?: ChatUnavailableFavorite[] }
 	| { type: "quota"; quota: ChatProviderQuota[] }
 	/** The shared memory entries visible here; notice is the last save or delete error. */
 	| { type: "memory"; enabled: boolean; projectLabel?: string; entries: ChatMemoryEntry[]; notice?: string }

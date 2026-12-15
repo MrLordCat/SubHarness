@@ -52,8 +52,8 @@ Relevant settings:
 
 ## Provider Health Check
 
-Run `SubHarness: Run Provider Health Check` from the Command Palette or Quick
-Access. It performs read-only, non-generating checks:
+Run `SubHarness: Run Provider Health Check` from the Command Palette. It
+performs read-only, non-generating checks:
 
 - model discovery for each configured source;
 - local llama.cpp runtime context from `/slots`;
@@ -63,15 +63,16 @@ Access. It performs read-only, non-generating checks:
 - DeepSeek cache/tokenizer expectations;
 - warning for retired `deepseek-chat` and `deepseek-reasoner` aliases.
 
-The report is written as Markdown and JSON under
-`<globalStorage>/reports/` and the Markdown file opens automatically. `FAIL`
-means a source is not currently usable, `WARN` means a fallback or risky
-configuration is active, and `INFO` records expected provider-specific behavior.
+The result opens in the Live Report webview on its **Health** tab; no report
+file is written. `FAIL` means a source is not currently usable, `WARN` means a
+fallback or risky configuration is active, and `INFO` records expected
+provider-specific behavior.
 
-## Session Quality Report
+## Live Report
 
-Run `SubHarness: Open Session Quality Report` to open the live webview for
-metrics accumulated since extension activation or the last reset. It updates
+Run `SubHarness: Open Live Report` (or Quick Access → **Usage** → **Live
+Report**) to open the live webview for metrics accumulated since extension
+activation or the last reset. It updates
 without replacing the webview document, preserving expanded rows and active
 model/search/issues-only filters. Turn details use stable request ids, so a new
 live turn cannot redirect an already open card; its viewport position is also
@@ -99,14 +100,16 @@ preserved across updates.
   tokens, native tool round trips, and asynchronous SDK context categories.
 
 Reports contain metrics and model ids only. They do not retain message or tool
-result bodies. Markdown and JSON snapshots are updated automatically under
-`<globalStorage>/reports/`, so a completed run remains inspectable outside the
-webview. Use `SubHarness: Reset Session Metrics` before a controlled test.
+result bodies. The live report is saved as JSON at
+`<globalStorage>/reports/session-quality-live.json` and updated automatically;
+usage-experiment export writes Markdown and JSON files in the same folder on
+demand. Use `SubHarness: Reset Session Metrics` before a controlled test.
 
 ## Usage Experiments
 
 Use `SubHarness: Start Baseline Usage Experiment` and `SubHarness: Start
-Delegated Usage Experiment` with the exact same task label to compare two
+Delegated Usage Experiment` (also under Quick Access → **Usage** →
+**Experiments**) with the exact same task label to compare two
 routing strategies. Stop each run with `SubHarness: Stop and Export Usage
 Experiment`; the tracker records bounded provider usage samples and exports a
 Markdown/JSON comparison. This is intended for controlled repeated tasks, not
@@ -115,14 +118,14 @@ for comparing unrelated prompts or different model/effort settings.
 ## Repeatable Agent Benchmark
 
 1. Reload VS Code after installing the VSIX.
-2. Run the provider health check and keep the generated report.
+2. Run the provider health check; its result is in the Live Report Health tab.
 3. Reset session metrics.
 4. Start a new chat, select the same model and Thinking Effort used for the
    baseline, and submit the exact same audit prompt.
 5. Let the agent finish without manually compacting or changing models.
-6. Open the live report and retain its automatically written Markdown/JSON
-  snapshot. For an A/B routing comparison, also complete a matched Usage
-  Experiment pair.
+6. Open the Live Report and retain `session-quality-live.json` if needed.
+   Usage-experiment exports write Markdown and JSON files. For an A/B routing
+   comparison, also complete a matched Usage Experiment pair.
 7. Compare evidence quality and task completion together with cache hit rate,
    first-token latency, tool retries/rejections, tool loops, compaction, and
    overflow recovery.

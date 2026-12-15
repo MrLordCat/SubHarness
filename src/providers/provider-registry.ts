@@ -47,6 +47,27 @@ export interface ChatProviderRegistration {
  * any adapter change event drops them at once.
  */
 const CATALOG_REUSE_MS = 3_000;
+/**
+ * A provider whose catalog read fails keeps its last catalog this long, so one failed read
+ * (a timeout, a file being rewritten) does not empty the model picker and the favorites.
+ */
+export const STALE_CATALOG_MAX_MS = 30 * 60_000;
+/** A provider that keeps failing is logged again at most this often. */
+const FAILURE_LOG_INTERVAL_MS = 5 * 60_000;
+
+export interface ProviderRegistryOptions {
+	log?: (event: string, data: Record<string, unknown>) => void;
+	now?: () => number;
+}
+
+interface ProviderCatalogHealth {
+	/** The last catalog that had models, and when it was read. */
+	lastGood?: { models: vscode.LanguageModelChatInformation[]; at: number };
+	/** When a provider that had models answered with none. */
+	emptiedAt?: number;
+	/** When the current run of failed reads was last logged. */
+	failureLoggedAt?: number;
+}
 
 interface CatalogEntry {
 	generation: number;
@@ -62,6 +83,9 @@ export class ProviderRegistry implements vscode.Disposable {
 	private readonly owners = new Map<string, ChatProviderRegistration>();
 	private readonly subscriptions: vscode.Disposable[];
 	private readonly catalogs = new Map<boolean, CatalogEntry>();
+	private readonly health = new Map<ChatProviderRegistration, ProviderCatalogHealth>();
+	private readonly log?: (event: string, data: Record<string, unknown>) => void;
+	private readonly now: () => number;
 	private generation = 0;
 	readonly registrations: readonly ChatProviderRegistration[];
 	get sources(): readonly ProviderSourceDefinition[] {
@@ -74,7 +98,9 @@ export class ProviderRegistry implements vscode.Disposable {
 		];
 	}
 
-	constructor(registrations: readonly ChatProviderRegistration[]) {
+	constructor(registrations: readonly ChatProviderRegistration[], options: ProviderRegistryOptions = {}) {
+		this.log = options.log;
+		this.now = options.now ?? Date.now;
 		const ids = new Set<string>();
 		for (const registration of registrations) {
 			if (ids.has(registration.id)) { throw new Error(`Duplicate provider registration: ${registration.id}`); }
@@ -120,9 +146,11 @@ export class ProviderRegistry implements vscode.Disposable {
 			})));
 			const models = new Map<string, vscode.LanguageModelChatInformation>();
 			const owners = new Map<string, ChatProviderRegistration>();
-			for (const result of results) {
-				if (result.status !== "fulfilled") { continue; }
-				const { registration, models: catalog } = result.value;
+			for (const [index, result] of results.entries()) {
+				const registration = this.registrations[index];
+				const catalog = result.status === "fulfilled"
+					? this.recordCatalog(registration, result.value.models)
+					: this.fallbackCatalog(registration, result.reason);
 				for (const model of catalog) {
 					if (owners.has(model.id) && owners.get(model.id) !== registration) { throw new Error(`Model has multiple provider owners: ${model.id}`); }
 					owners.set(model.id, registration); models.set(model.id, model);
@@ -133,6 +161,41 @@ export class ProviderRegistry implements vscode.Disposable {
 		} finally {
 			source.dispose();
 		}
+	}
+
+	/** Remembers a catalog with models; logs when a provider that had models answers with none, and when they return. */
+	private recordCatalog(registration: ChatProviderRegistration, catalog: readonly vscode.LanguageModelChatInformation[]): readonly vscode.LanguageModelChatInformation[] {
+		const health = this.health.get(registration) ?? {};
+		const now = this.now();
+		health.failureLoggedAt = undefined;
+		if (catalog.length > 0) {
+			if (health.emptiedAt !== undefined) {
+				this.log?.("models.provider_restored", { provider: registration.id, models: catalog.length, afterMs: now - health.emptiedAt });
+				health.emptiedAt = undefined;
+			}
+			health.lastGood = { models: [...catalog], at: now };
+		} else if (health.lastGood) {
+			// The provider decided (signed out, turned off): its models go, and the log says when.
+			this.log?.("models.provider_emptied", { provider: registration.id, previous: health.lastGood.models.length });
+			health.lastGood = undefined;
+			health.emptiedAt = now;
+		}
+		this.health.set(registration, health);
+		return catalog;
+	}
+
+	/** A failed read keeps the provider's last catalog while it is recent enough. */
+	private fallbackCatalog(registration: ChatProviderRegistration, reason: unknown): readonly vscode.LanguageModelChatInformation[] {
+		const health = this.health.get(registration) ?? {};
+		const now = this.now();
+		const stale = health.lastGood !== undefined && now - health.lastGood.at <= STALE_CATALOG_MAX_MS ? health.lastGood.models : undefined;
+		if (health.failureLoggedAt === undefined || now - health.failureLoggedAt >= FAILURE_LOG_INTERVAL_MS) {
+			const message = reason instanceof Error ? reason.message : String(reason);
+			this.log?.("models.provider_failed", { provider: registration.id, message: message.slice(0, 300), stale: stale !== undefined, models: stale?.length ?? 0 });
+			health.failureLoggedAt = now;
+		}
+		this.health.set(registration, health);
+		return stale ?? [];
 	}
 
 	resolve(modelId: string): ChatProviderRegistration {
@@ -154,7 +217,7 @@ export class ProviderRegistry implements vscode.Disposable {
 		await Promise.allSettled(this.registrations.map(async registration => registration.abandonConversation?.(conversationId)));
 	}
 
-	dispose(): void { for (const subscription of this.subscriptions) { subscription.dispose(); } this.owners.clear(); this.catalogs.clear(); this.changed.dispose(); }
+	dispose(): void { for (const subscription of this.subscriptions) { subscription.dispose(); } this.owners.clear(); this.catalogs.clear(); this.health.clear(); this.changed.dispose(); }
 }
 
 function raceCancellation<T>(promise: Promise<T>, token: vscode.CancellationToken): Promise<T> {

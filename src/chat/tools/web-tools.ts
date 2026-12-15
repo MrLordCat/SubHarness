@@ -8,7 +8,7 @@ const MAX_PAGE_CHARS = 40_000;
 const LEAD_PARAGRAPH_CHARS = 2_000;
 
 const REQUEST_HEADERS: Record<string, string> = {
-	"User-Agent": "Mozilla/5.0 (compatible; AI-Agent-Bridge)",
+	"User-Agent": "Mozilla/5.0 (compatible; SubHarness)",
 	Accept: "text/html,application/xhtml+xml,text/plain,application/json;q=0.9,*/*;q=0.5",
 };
 

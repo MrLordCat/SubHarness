@@ -196,15 +196,17 @@ suite("Shared working context limit", () => {
 	test("Quick Access shows the shared limit for Cursor and Coco and explains Offline", () => {
 		const cursor = buildApiProfileItem(cursorProfile, "offline", undefined, "https://api.cursor.com/v1/models: HTTP 503", 258_400);
 		assert.match(String(cursor.tooltip), /HTTP 503/);
-		const working = cursor.children?.find(child => child.label === "Working Context");
-		assert.match(String(working?.description), /^258\.4K shared$/);
-		assert.strictEqual(working?.command?.command, "llamacpp.openContextControl");
+		assert.match(String(cursor.tooltip), /Working context: 258\.4K shared/);
+		assert.ok(!cursor.children?.some(child => child.label === "Working Context"));
 		const gateway = buildApiProfileItem({ ...cursorProfile, protocol: "openai", baseUrl: "https://gateway.example/v1" }, "online", undefined, undefined, 258_400);
-		assert.match(String(gateway.children?.find(child => child.label === "Working Context")?.description), /^510(?:\.0+)?K$/);
+		assert.match(String(gateway.tooltip), /Working context: 510(?:\.0+)?K/);
 		const coco = buildCocoItem(true, { state: "connected", summary: "Connected", modelCount: 2 }, 128_000,
 			{ modelId: "claude-opus-5-5", contextWindowTokens: 1_000_000, updatedAt: Date.now() }, 258_400);
-		const cocoWorking = coco.children?.find(child => child.id?.endsWith("coco.workingContext"));
-		assert.match(String(cocoWorking?.description), /^258\.4K shared$/);
-		assert.match(String(cocoWorking?.tooltip), /about 258\.4K/);
+		assert.match(String(coco.tooltip), /Shared working context: 258\.4K/);
+		assert.match(String(coco.tooltip), /about 258\.4K/);
+		assert.ok(!coco.children?.some(child => child.id?.endsWith("coco.workingContext")));
+		const contextWindow = coco.children?.find(child => child.id?.endsWith("coco.context"));
+		assert.strictEqual(contextWindow?.label, "Context Window");
+		assert.match(String(contextWindow?.description), /^1\.0M measured$/);
 	});
 });

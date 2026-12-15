@@ -19,6 +19,7 @@ import {
 	type ChatSessionMeta,
 	type ChatSignInOffer,
 	type ChatSubagentRun,
+	type ChatUnavailableFavorite,
 	type ChatTodoItem,
 	type ChatToolGroup,
 	type ChatUsage,
@@ -153,6 +154,8 @@ export class ChatStore {
 	contextSettings: ChatContextSettings | undefined;
 	/** Starred model ids; the model picker opens on them. */
 	favoriteModels: string[] = [];
+	/** Starred models no provider lists right now; the picker shows them dimmed. */
+	unavailableFavorites: ChatUnavailableFavorite[] = [];
 	/** Subagents kept open in the shown chat; the panel above the input lists them. */
 	openSubagents: ChatOpenSubagent[] = [];
 	run: ChatRunState = { running: false };
@@ -308,6 +311,9 @@ export class ChatStore {
 	setFavoriteModel = (modelId: string, favorite: boolean): void => {
 		const others = this.favoriteModels.filter(id => id !== modelId);
 		this.favoriteModels = favorite ? [...others, modelId] : others;
+		if (!favorite) {
+			this.unavailableFavorites = this.unavailableFavorites.filter(entry => entry.id !== modelId);
+		}
 		this.listeners.forEach(listener => listener());
 		postMessage({ type: "setFavoriteModel", modelId, favorite });
 	};
@@ -389,6 +395,7 @@ export class ChatStore {
 				this.signIn = update.signIn ?? [];
 				this.contextSettings = update.contextSettings;
 				this.favoriteModels = update.favoriteModels ?? [];
+				this.unavailableFavorites = update.unavailableFavorites ?? [];
 				this.openSubagents = update.subagents ?? [];
 				this.run = update.run;
 				this.queued = update.queued ?? [];
@@ -410,6 +417,7 @@ export class ChatStore {
 				this.signIn = update.signIn ?? [];
 				if (update.favoriteModels) {
 					this.favoriteModels = update.favoriteModels;
+					this.unavailableFavorites = update.unavailableFavorites ?? [];
 				}
 				if (update.selectedModelId !== undefined) {
 					this.selectedModelId = update.selectedModelId;

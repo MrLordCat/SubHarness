@@ -1,109 +1,110 @@
-# Cursor: история чата, сессии и кеш
+# Cursor: chat history, sessions and cache
 
-Cursor работает через официальный `@cursor/sdk` в локальном режиме: вывод идёт
-на серверах Cursor, а команды, правки и остальные действия выполняют инструменты
-SubHarness-чата. Built-in shell/filesystem/web, внешние MCP-серверы и настройки
-проекта в этот мост не загружаются. Профиль, ключ и каталог моделей описаны в
-[API_PROVIDERS.md](API_PROVIDERS.md).
+Cursor works through the official `@cursor/sdk` in local mode: inference runs on
+Cursor's servers, while commands, edits and other actions are executed by
+SubHarness chat tools. Built-in shell/filesystem/web tools, external MCP servers
+and project settings are not loaded into this bridge. Profile, key and model
+catalog are described in [API_PROVIDERS.md](API_PROVIDERS.md).
 
-## Нативная сессия
+## Native session
 
-Расширение хранит отдельного SDK-агента для сочетания workspace, профиля,
-ключа, модели/параметров, рабочей папки и conversation ID. Следующий запрос
-продолжает того же агента и передаёт только новые сообщения; возврат после
-другого провайдера добавляет его новые ходы и результаты инструментов.
-Завершённые собственные вызовы повторно не выполняются.
+The extension keeps a separate SDK agent for the combination of workspace,
+profile, key, model/parameters, working folder and conversation ID. The next
+request continues the same agent and sends only new messages; returning after
+another provider adds its new turns and tool results. Completed own calls are
+not executed again.
 
-После reload расширение вызывает `Agent.resume` с ID завершённой сессии и
-актуальными callback tools и отправляет только новые сообщения. При отказе
-resume сохраняется последний завершённый checkpoint и выводится причина;
-автоматическая замена восстановления полным prefill запрещена. Правка или
-перемотка ветки, несовместимая с сохранёнными якорями, останавливается до
-inference, а завершённая сессия сохраняется.
+After reload the extension calls `Agent.resume` with the completed session ID
+and current callback tools and sends only new messages. If resume is refused,
+the last completed checkpoint is kept and the reason is shown; automatic
+replacement of recovery with a full prefill is forbidden. Editing or rewinding a
+branch incompatible with saved anchors stops before inference, and the
+completed session is kept.
 
-Незавершённые сообщения остаются в видимом журнале и добавляются после
-последнего завершённого checkpoint. Если все native tool calls уже получили
-результат, checkpoint неудачного run сохраняется для следующего явного
-пользовательского сообщения; при ожидающих результатах он не принимается.
-Повтор той же партии результатов возвращает исходную ошибку, в том числе после
-reload, без нового SDK run. Обновление каталога инструментов, порядок параметров
-и обновления host-context сами по себе native state не сбрасывают; перепакованные
-TextParts не меняют канонические пользовательские якоря, поэтому при сохранённом
-последнем якоре отправляется только продолжение.
+Unfinished messages stay in the visible journal and are added after the last
+completed checkpoint. If all native tool calls already received results, the
+checkpoint of the failed run is kept for the next explicit user message; with
+pending results it is not accepted. Repeating the same batch of results returns
+the original error, including after reload, without a new SDK run. Updating the
+tool catalog, parameter order and host-context updates by themselves do not
+reset the native state; repacked TextParts do not change canonical user
+anchors, so when a saved last anchor exists only the continuation is sent.
 
-## Холодный перенос и переключение
+## Cold handoff and switching
 
-При первом переходе из Codex, Coco или Claude чат передаёт видимую историю как
-есть; перед этим её сокращает self-cleaning чата (`llamacpp.chatContextBudget`,
-[CHAT.md](CHAT.md)). Cursor готовит холодный handoff общим планировщиком
-[общего контекста](SHARED_CONTEXT.md) в токенах: один SDK run без импортов
-с ACK, текущий запрос и текущие изображения сохраняются целиком, полный
-оригинал и старые изображения — в архиве, путь к которому виден модели.
+On the first transition from Codex, Coco or Claude, the chat passes the visible
+history as is; the chat's self-cleaning shortens it first
+(`llamacpp.chatContextBudget`, [CHAT.md](CHAT.md)). Cursor prepares the cold
+handoff with the shared [context](SHARED_CONTEXT.md) planner in tokens: one SDK
+run without imports or ACKs; the current request and current images are kept
+whole, and the full original and old images go to an archive whose path the
+model can see.
 
-Warm/restored сессия отправляет только новые дельты; на каждом SDK-запросе
-доступен путь к актуальному JSON-журналу всего видимого чата, поэтому после
-нативной компактации модель может перечитать точные детали через инструменты
-VS Code. Конечное окно модели и серверная компактация остаются. Chat-only
-Cloud fallback не имеет локальных инструментов для архива и явно отклоняет
-переполнение контекста вместо молчаливого удаления истории.
+A warm/restored session sends only new deltas; on every SDK request the path to
+the current JSON journal of the whole visible chat is available, so after native
+compaction the model can reread exact details through VS Code tools. The model's
+finite window and server-side compaction still apply. The chat-only Cloud
+fallback has no local tools for the archive and explicitly rejects context
+overflow instead of silently dropping history.
 
-## Usage и кеш
+## Usage and cache
 
-Источник — `RunResult.usage` официального `@cursor/sdk`. Нативные результаты
-подтверждают: `inputTokens` уже содержит cache read/write, а SDK-helper
-`totalTokens` может прибавлять кеш повторно и в расчёте не используется.
-Например, input 224 876, read 4 121, write 220 751 означают **4 свежих токена**.
-Отсутствующие или некорректные счётчики остаются unreported; при частично
-отсутствующей usage сумма помечается estimated. Cumulative usage не
-превращается в заполненность контекста.
+The source is `RunResult.usage` of the official `@cursor/sdk`. Native results
+confirm that `inputTokens` already includes cache read/write, and the SDK helper
+`totalTokens` may add the cache again and is not used in calculations. For
+example, input 224,876, read 4,121, write 220,751 mean **4 fresh tokens**.
+Missing or invalid counters remain unreported; when usage is partially missing,
+the sum is marked estimated. Cumulative usage is not turned into context
+occupancy.
 
-- `modelSegments: 1` означает один SDK run, а не один вызов модели: внутри
-  одного run SDK может выполнить несколько model/tool iterations.
-- Cache-write токены означают обработку с записью кеша и включают новый
-  материал; это не измерение потерянного старого префикса.
-- Нулевой `coldRewriteTokens` в старом JSON — значение по умолчанию при
-  отсутствии детализации, то есть «не сообщено», а не «перезаписи не было».
-- `toolCatalogHash` и `toolCatalogChanged` сравнивают эффективные SDK
-  descriptions и schemas с предыдущим завершённым run; порядок ключей и
-  функции callbacks исключены. Изменение каталога инструментов ломает
-  префикс кеша, поэтому диагностика показывает его отдельно.
+- `modelSegments: 1` means one SDK run, not one model call: within one run the
+  SDK may perform several model/tool iterations.
+- Cache-write tokens mean processing with a cache write and include new
+  material; this is not a measure of the lost old prefix.
+- A zero `coldRewriteTokens` in an old JSON is the default when detail is
+  absent, that is "not reported", not "there was no rewrite".
+- `toolCatalogHash` and `toolCatalogChanged` compare effective SDK descriptions
+  and schemas with the previous completed run; key order and callback functions
+  are excluded. A tool catalog change breaks the cache prefix, so diagnostics
+  show it separately.
 
-Warm/restored сессия сама по себе не доказывает cache hit: кеш выдаёт сервер,
-его TTL и причина низкого hit rate неизвестны. Кеш Codex/Coco в Cursor не
-переносится; переносится доступная история. Live Report (Session Quality)
-показывает Cursor session mode, свежий вход, cache read, cache creation и долю
-чтения кеша, а также причину продолжения или новой сессии; число SDK prompts
-не выдаётся за число внутренних backend calls. Quick Access показывает
-Tokens/Prompt Cache/Throughput у соответствующего API-профиля.
+A warm/restored session by itself does not prove a cache hit: the cache is
+served by the server, its TTL and the reason for a low hit rate are unknown. The
+Codex/Coco cache is not moved into Cursor; the available history is moved. Live
+Report shows Cursor session mode, fresh input, cache read, cache creation and
+the cache read share, as well as the reason for continuing or starting a new
+session; the number of SDK prompts is not presented as the number of internal
+backend calls. Quick Access → **Providers** shows Tokens, Prompt Cache and
+Throughput for the matching API profile.
 
-## Восстановление после Premature close
+## Recovery after Premature close
 
-Ошибка `Premature close` Connect-транспорта SDK не сообщает причину и usage.
-На следующем новом сообщении расширение сопоставляет дополнительные SDK
-события с готовыми результатами видимой истории по имени, аргументам и
-количеству; при совпадении восстанавливается checkpoint, а недостающие
-завершённые результаты передаются как история без повторного выполнения.
-Отсутствующий результат, противоречащие аргументы, дубли и неразличимые вызовы
-блокируют восстановление; служебные записи хранят только call IDs.
+The `Premature close` error of the SDK Connect transport does not report a cause
+or usage. On the next new message the extension matches additional SDK events
+with completed results of the visible history by name, arguments and count; on
+a match the checkpoint is restored, and missing completed results are passed as
+history without re-execution. A missing result, conflicting arguments,
+duplicates and indistinguishable calls block recovery; service records store
+only call IDs.
 
-## Хранение
+## Storage
 
-Workspace storage содержит `cursor-sdk/` (нативный JSONL store и архивы) и
-`chat-history/` (общий видимый журнал, включая изображения). Это локальные
-копии содержимого чата, не файлы репозитория; удаление workspace storage
-удаляет их. С 2.1.2 через несколько секунд после старта удаляются нативные
-агенты (с запусками и checkpoint), не использованные 30 дней, и архивы, не
-изменявшиеся 30 дней; агенты из `completed-sessions.json` остаются. SDK для
-этого загружается, только если в `cursor-sdk/` есть файлы старше 30 дней.
-`chat-history/` хранит журналы, не изменявшиеся 30 дней, а папка ограничена
-100 МБ (сначала самые старые, моложе 7 дней не трогаются).
+Workspace storage contains `cursor-sdk/` (the native JSONL store and archives)
+and `chat-history/` (the shared visible journal, including images). These are
+local copies of chat content, not repository files; deleting workspace storage
+deletes them. After startup, native agents (with runs and checkpoints) not used
+for 30 days and archives unchanged for 30 days are deleted; agents in
+`completed-sessions.json` stay. The SDK is loaded for this only if `cursor-sdk/`
+contains files older than 30 days. `chat-history/` keeps journals unchanged for
+30 days, and the folder is limited to 100 MB (oldest first, files younger than 7
+days are not touched).
 
-WorkspaceState и `cursor-sdk/completed-sessions.json` содержат только ID, хеши
-пользовательских якорей/конфигурации, ссылку на завершённый native checkpoint и
-время. Дисковая запись атомарна и завершается до отправки следующего запроса;
-при потере workspaceState она восстанавливает привязку. Во время inference
-последний завершённый checkpoint остаётся сохранённым с отметкой inflight.
-Хранятся не более 32 checkpoints за 7 дней; до 8 idle агентов в памяти, idle
-timeout 30 минут. Журнал исходных ошибок хранит до 32 записей по 512 call IDs;
-записи старше суток не восстанавливаются. Chat API key остаётся в прежнем
-SecretStorage и не записывается в checkpoint.
+Workspace state and `cursor-sdk/completed-sessions.json` contain only IDs,
+hashes of user anchors/configuration, a reference to the completed native
+checkpoint and a time. The disk record is atomic and finishes before the next
+request is sent; if workspace state is lost it restores the binding. During
+inference the last completed checkpoint stays saved marked as inflight. At most
+32 checkpoints for 7 days are kept; up to 8 idle agents in memory, idle timeout
+30 minutes. The original error journal keeps up to 32 records of 512 call IDs;
+records older than a day are not restored. The profile API key stays in
+SecretStorage and is not written to a checkpoint.

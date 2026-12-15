@@ -10,6 +10,8 @@ import type { CocoProviderStatus } from "../coco/coco-provider";
 import { cocoNativeCompactionTokens } from "../coco/model-adapter";
 import { resolveClaudeContextLength } from "../claude/claude-provider";
 import { resolveClaudeCodeBinary } from "../claude/app-server-client";
+import { codexCliStorage, resolveBundledCodexCliPath, resolveCodexCliPath } from "../codex/app-server-client";
+import { installedCodexCliPath, installedCodexCliVersion } from "../codex/cli-installer";
 import { resolveClaudeKeepAliveSettings } from "../claude/keepalive-settings";
 import { CONFIG_SECTION, DEFAULT_LOCAL_REASONING_BUDGET, DEFAULT_SERVER_URL, DEEPSEEK_SERVER_URL } from "../constants";
 import { isDeepSeekEndpoint } from "../transport/openai-http";
@@ -90,8 +92,6 @@ export interface QuickAccessDependencies {
 	getExpiredMemoryCount?: () => number;
 	getCodexStatus?: () => string | undefined;
 	getClaudeStatus?: () => string | undefined;
-	getClaudeUsage?: () => string | undefined;
-	getClaudeLastRequest?: () => string | undefined;
 	getClaudeUsageLimits?: () => readonly QuickAccessUsageLimit[];
 	getLocalMetrics?: () => ProviderRuntimeMetrics | undefined;
 	getDeepSeekMetrics?: () => ProviderRuntimeMetrics | undefined;
@@ -106,7 +106,6 @@ export interface QuickAccessDependencies {
 	getDeepSeekBalance?: () => string | undefined;
 	getCodexUsageLimitPercent?: () => number | undefined;
 	getCodexUsageLimitReset?: () => string | undefined;
-	getCodexUsageLimitWindow?: () => string | undefined;
 	getClaudeUsageLimitPercent?: () => number | undefined;
 	getClaudeUsageLimitReset?: () => string | undefined;
 	getMemoryContextTokens?: () => number;
@@ -120,6 +119,8 @@ export interface QuickAccessDependencies {
 	/** Every configured Claude account; the active one owns the model picker. */
 	getClaudeAccounts?: () => readonly QuickAccessClaudeAccount[];
 	getCocoStatus?: () => QuickAccessCocoStatus | undefined;
+	/** Test seam for the Claude Code binary; production uses resolveClaudeCodeBinary. */
+	resolveClaudeRuntime?: () => string | undefined;
 	getProviderSnapshots?: () => ReadonlyMap<string, ProviderSnapshot>;
 	getUpdateStatus?: () => UpdateStatus | undefined;
 	getProviderUpdateStatus?: () => ProviderUpdateStatus | undefined;
@@ -147,13 +148,17 @@ export function buildRemoteItem(status: QuickAccessRemoteStatus): QuickAccessIte
 		}),
 	];
 	if (status.enabled) {
-		children.push(new QuickAccessItem("remote.status", "Status", {
-			description: status.summary, icon: new vscode.ThemeIcon(status.state === "online" ? "pass-filled" : status.state === "refused" || status.state === "update" ? "warning" : "info"),
-			command: command("llamacpp.remote.menu", "Show Remote Actions"),
-		}));
 		children.push(status.account
-			? new QuickAccessItem("remote.account", "Account", { description: status.account, icon: new vscode.ThemeIcon("account"), command: command("llamacpp.remote.signOut", "Sign Out of nodividin"), tooltip: "Click to sign out." })
-			: new QuickAccessItem("remote.signIn", "Sign In to nodividin", { icon: new vscode.ThemeIcon("account"), command: command("llamacpp.remote.signIn", "Sign In to nodividin") }));
+			? new QuickAccessItem("remote.account", "nodividin Account", {
+				description: status.account,
+				icon: new vscode.ThemeIcon("account"),
+				tooltip: "Open the Remote menu to sign out of nodividin or manage this device.",
+				command: command("llamacpp.remote.menu", "Show Remote Actions"),
+			})
+			: new QuickAccessItem("remote.signIn", "Sign In to nodividin", {
+				icon: new vscode.ThemeIcon("account"),
+				command: command("llamacpp.remote.signIn", "Sign In to nodividin"),
+			}));
 		if (status.state === "pending") {
 			children.push(new QuickAccessItem("remote.linkThis", "Link This Device", { description: "shows a code", icon: new vscode.ThemeIcon("link"), command: command("llamacpp.remote.linkThisDevice", "Link This Device") }));
 		}
@@ -174,6 +179,7 @@ export function buildRemoteItem(status: QuickAccessRemoteStatus): QuickAccessIte
 		description: status.enabled ? status.summary : "Off",
 		icon: new vscode.ThemeIcon("broadcast"),
 		tooltip: "Open chats marked Remote from your phone, a browser or another VS Code. End-to-end encrypted.",
+		command: command("llamacpp.remote.menu", "Show Remote Actions"),
 		children,
 	});
 }
@@ -198,7 +204,7 @@ export function buildUpdateItem(status: UpdateStatus, now = Date.now(), provider
 		providers.error ? `Error: ${providers.error}` : undefined,
 	].filter(Boolean).join("\n") : undefined;
 	const providerAction = providers
-		? new QuickAccessItem("update.providers", "Provider Updates", {
+		? new QuickAccessItem("update.providers", "Provider Runtime Updates", {
 			description: `${providerSummary}${providers.mode === "off" ? " · off" : ""}`,
 			tooltip: providerTooltip,
 			icon: new vscode.ThemeIcon(providerUpdates.length > 0 ? "cloud-download" : "extensions"),
@@ -209,6 +215,23 @@ export function buildUpdateItem(status: UpdateStatus, now = Date.now(), provider
 					: command("llamacpp.checkProviderUpdates", "Check Provider Updates"),
 		})
 		: undefined;
+	const providerSuffix = providerUpdates.length > 0 ? " · provider updates" : "";
+	if (status.distribution === "marketplace") {
+		return new QuickAccessItem("update", "Updates", {
+			description: `v${status.currentVersion} · Marketplace${providerSuffix}`,
+			tooltip: "Installed from the VS Code Marketplace; VS Code installs SubHarness updates.",
+			icon: new vscode.ThemeIcon("versions"),
+			children: [
+				new QuickAccessItem("update.marketplace", "SubHarness Updates", {
+					description: "Through VS Code",
+					tooltip: "VS Code's Extensions view installs SubHarness updates; this opens the SubHarness page there.",
+					icon: new vscode.ThemeIcon("extensions"),
+					command: command("llamacpp.checkForUpdates", "Check for SubHarness Updates"),
+				}),
+				...(providerAction ? [providerAction] : []),
+			],
+		});
+	}
 	const age = status.lastCheckAt === undefined ? undefined : Math.max(0, now - status.lastCheckAt);
 	const ago = age === undefined ? "never" : age < 60_000 ? "just now" : age < 3_600_000 ? `${Math.floor(age / 60_000)} min ago` : age < 86_400_000 ? `${Math.floor(age / 3_600_000)} h ago` : `${Math.floor(age / 86_400_000)} d ago`;
 	const manualWait = status.manualCheckAt === undefined ? 0 : Math.max(0, status.manualCheckAt - now);
@@ -217,12 +240,11 @@ export function buildUpdateItem(status: UpdateStatus, now = Date.now(), provider
 		: status.available
 			? new QuickAccessItem("update.install", "Install Update", { description: status.installing ? "installing…" : `${latest}`, tooltip: `Download ${status.latest!.asset.name}, verify its SHA-256 digest and install it.`, icon: new vscode.ThemeIcon("cloud-download"), command: command("llamacpp.installUpdate", "Install SubHarness Update") })
 			: undefined;
-	return new QuickAccessItem("update", "SubHarness", {
-		description: `v${status.currentVersion} · ${summary}${providerUpdates.length > 0 ? " · provider updates" : ""}`,
+	return new QuickAccessItem("update", "Updates", {
+		description: `v${status.currentVersion} · ${summary}${providerSuffix}`,
 		tooltip: `Installed version ${status.currentVersion}. Releases come from github.com/MrLordCat/SubHarness.`,
 		icon: new vscode.ThemeIcon(status.available || status.installedVersion ? "cloud-download" : "versions"),
 		children: [
-			new QuickAccessItem("update.current", "Current Version", { description: status.currentVersion, icon: new vscode.ThemeIcon("tag") }),
 			new QuickAccessItem("update.lastCheck", "Last Check", {
 				description: status.checking ? "checking…" : status.error ? `${ago} · failed` : latest ? `${ago} · latest ${latest}` : ago,
 				tooltip: [status.lastCheckAt === undefined ? "No update check yet." : `Checked ${new Date(status.lastCheckAt).toLocaleString()}.`, status.error,
@@ -236,7 +258,7 @@ export function buildUpdateItem(status: UpdateStatus, now = Date.now(), provider
 				command: command("llamacpp.checkForUpdates", "Check for SubHarness Updates"),
 			}),
 			...(action ? [action] : []),
-			new QuickAccessItem("update.mode", "Automatic Updates", {
+			new QuickAccessItem("update.mode", "SubHarness Updates", {
 				description: AUTO_UPDATE_LABELS[status.mode],
 				tooltip: "Notify: check every 5 hours and offer new releases. Install automatically: download, verify and install them, then offer a reload. Off: only manual checks.",
 				icon: toggleIcon(status.mode !== "off"),
@@ -266,12 +288,96 @@ function captureProviderView(dependencies: QuickAccessDependencies) {
 // Compatibility for existing consumers; production wiring uses named dependencies.
 const LEGACY_QUICK_ACCESS_KEYS: readonly (keyof QuickAccessDependencies)[] = [
 	"getLastThroughput", "getLastContextUsage", "getMemoryCount", "getLastPromptCache", "getSessionSummary",
-	"getExpiredMemoryCount", "getCodexStatus", "getClaudeStatus", "getClaudeUsage", "getClaudeLastRequest", "getClaudeUsageLimits",
+	"getExpiredMemoryCount", "getCodexStatus", "getClaudeStatus", "getClaudeUsageLimits",
 	"getLocalMetrics", "getDeepSeekMetrics", "getCodexMetrics", "getClaudeMetrics", "getCodexSubscriptionUsage", "getSubagentProfiles",
-	"getTokenUsageHistory", "getUsageExperiments", "getDeepSeekBalance", "getCodexUsageLimitPercent", "getCodexUsageLimitReset", "getCodexUsageLimitWindow",
+	"getTokenUsageHistory", "getUsageExperiments", "getDeepSeekBalance", "getCodexUsageLimitPercent", "getCodexUsageLimitReset",
 	"getClaudeUsageLimitPercent", "getClaudeUsageLimitReset", "getMemoryContextTokens", "getApiProviderSummary", "getProviderState",
 	"getTotalMemoryCount", "getApiProviders", "getCodexUsageLimits", "getCocoStatus",
 ];
+
+const THINKING_MODE_LABELS: Record<string, string> = { auto: "Auto", off: "Off", light: "Light", balanced: "Balanced", deep: "Deep" };
+const TOOL_CALLING_MODE_LABELS: Record<string, string> = { classic: "Classic", apiDirect: "API Direct" };
+const TOOL_RESULT_MODE_LABELS: Record<string, string> = { auto: "Auto", tool: "Tool Role", user: "User Text" };
+const KNOWLEDGE_MODE_LABELS: Record<string, string> = { off: "Off", adaptive: "Adaptive", strict: "Strict" };
+
+function modeLabel(labels: Record<string, string>, value: string): string {
+	return labels[value] ?? value;
+}
+
+/** One icon per provider across roots, usage rows, profiles and the Subagents page. */
+function providerIcon(key: string, color?: vscode.ThemeColor): vscode.ThemeIcon {
+	switch (key) {
+		case "local":
+		case "primary":
+			return new vscode.ThemeIcon("vm");
+		case "deepseek":
+			return new vscode.ThemeIcon("cloud", color);
+		case "codex":
+			return new vscode.ThemeIcon("hubot");
+		case "claude":
+			return new vscode.ThemeIcon("sparkle");
+		case "coco":
+			return new vscode.ThemeIcon("snowflake");
+		case "api":
+			return new vscode.ThemeIcon("server-environment");
+		default:
+			return new vscode.ThemeIcon(key.startsWith("api-") ? "server-environment" : "cloud");
+	}
+}
+
+function accountTreeKey(accountId: string): string {
+	return accountId ? `account.id.${accountId}` : "account.builtin";
+}
+
+/** Description for an enabled subscription provider, including its offline and runtime states. */
+function subscriptionProviderDescription(
+	enabled: boolean,
+	runtimeMissing: boolean,
+	state: ProviderState | undefined,
+	status: string | undefined,
+	percent: number | undefined,
+	reset: string | undefined
+): string {
+	if (!enabled) { return "Off"; }
+	const effectiveStatus = status && status !== "Checking..." ? status : undefined;
+	if (effectiveStatus && /not installed|runtime missing/i.test(effectiveStatus)) { return "Runtime missing"; }
+	if (runtimeMissing && !effectiveStatus) { return "Runtime missing"; }
+	if (state === "offline") { return "Offline"; }
+	if (effectiveStatus) { return formatProviderUsageLine(effectiveStatus, percent, reset); }
+	if (state === "unconfigured") { return "Not signed in"; }
+	if (state === "online") { return "Connected"; }
+	return runtimeMissing ? "Runtime missing" : "Checking...";
+}
+
+/** Explains the "70% R:..." usage line in provider tooltips instead of leaving "R:" cryptic. */
+function usageLineTooltip(status: string | undefined, percent: number | undefined, reset: string | undefined, hint: string): string {
+	const lines: string[] = [];
+	const clean = status && status !== "Checking..." ? status.replace(/\.$/, "") : undefined;
+	if (clean) { lines.push(`${clean}.`); }
+	if (percent !== undefined) {
+		lines.push(`${percent}% of the 5-hour window used${reset ? `; resets ${reset}` : ""}.`);
+		if (reset) { lines.push("R: on the row is that reset time in local time."); }
+	}
+	lines.push(hint);
+	return lines.join("\n");
+}
+
+/** Where the Codex CLI in use comes from; cheap enough for every tree render. */
+function codexCliDescription(): string {
+	const configured = String(vscode.workspace.getConfiguration(CONFIG_SECTION).get("codexCliPath") ?? "").trim();
+	if (configured) { return "Configured path"; }
+	if (resolveBundledCodexCliPath()) { return "From the OpenAI extension"; }
+	const root = codexCliStorage();
+	if (root) {
+		const executable = installedCodexCliPath(root);
+		if (executable) {
+			const version = installedCodexCliVersion(root);
+			return version ? `Downloaded ${version}` : "Downloaded";
+		}
+	}
+	if (resolveCodexCliPath()) { return "On PATH"; }
+	return "Install or update";
+}
 
 function formatUsageDuration(durationMs: number): string {
 	if (durationMs < 1_000) {
@@ -293,6 +399,47 @@ function formatUsageHeadline(usage: TokenUsageAggregate): string {
 }
 
 function usagePeriodItem(id: string, label: string, usage: TokenUsageAggregate): QuickAccessItem {
+	const details = [
+		new QuickAccessItem(`${id}.uncached`, "Uncached Input", {
+			description: usage.cacheReportedRequests > 0
+				? formatCompactTokenCount(Math.max(0, usage.cacheEligibleInputTokens - usage.cachedInputTokens))
+				: "Not reported",
+			tooltip: "Input tokens not served from the provider prompt cache",
+			icon: new vscode.ThemeIcon("circle-outline"),
+		}),
+		new QuickAccessItem(`${id}.zeroCacheReads`, "Zero Cache Reads", {
+			description: usage.cacheReportedRequests > 0
+				? `${usage.zeroCacheReadRequests}/${usage.cacheReportedRequests}`
+				: "Not reported",
+			tooltip: "Completed requests where cache telemetry was reported but cached input was zero",
+			icon: new vscode.ThemeIcon(usage.zeroCacheReadRequests > 0 ? "warning" : "pass"),
+		}),
+	];
+	if (usage.cacheWriteInputTokens > 0) {
+		details.push(new QuickAccessItem(`${id}.cacheWrites`, "Cache Writes", {
+			description: formatCompactTokenCount(usage.cacheWriteInputTokens),
+			tooltip: "Input tokens written to the provider prompt cache (reported by Claude)",
+			icon: new vscode.ThemeIcon("save"),
+		}));
+	}
+	if (usage.reasoningOutputTokens > 0) {
+		details.push(new QuickAccessItem(`${id}.reasoning`, "Reasoning Output", {
+			description: formatCompactTokenCount(usage.reasoningOutputTokens),
+			icon: new vscode.ThemeIcon("lightbulb"),
+		}));
+	}
+	if (usage.modelTurns > 0) {
+		details.push(new QuickAccessItem(`${id}.turns`, "Model Turns", {
+			description: String(usage.modelTurns),
+			icon: new vscode.ThemeIcon("git-pull-request-go-to-changes"),
+		}));
+	}
+	if (usage.durationMs > 0) {
+		details.push(new QuickAccessItem(`${id}.duration`, "Provider Time", {
+			description: formatUsageDuration(usage.durationMs),
+			icon: new vscode.ThemeIcon("clock"),
+		}));
+	}
 	const children = [
 		new QuickAccessItem(`${id}.requests`, "Requests", {
 			description: `${usage.requests}${usage.estimatedRequests > 0 ? ` · ${usage.estimatedRequests} estimated` : ""}`,
@@ -314,46 +461,12 @@ function usagePeriodItem(id: string, label: string, usage: TokenUsageAggregate):
 			tooltip: "Cache-read tokens divided by input tokens for requests where the provider reported cache telemetry",
 			icon: new vscode.ThemeIcon("database"),
 		}),
-		new QuickAccessItem(`${id}.uncached`, "Uncached Input", {
-			description: usage.cacheReportedRequests > 0
-				? formatCompactTokenCount(Math.max(0, usage.cacheEligibleInputTokens - usage.cachedInputTokens))
-				: "Not reported",
-			tooltip: "Input tokens not served from the provider prompt cache",
-			icon: new vscode.ThemeIcon("circle-outline"),
-		}),
-		new QuickAccessItem(`${id}.zeroCacheReads`, "Zero Cache Reads", {
-			description: usage.cacheReportedRequests > 0
-				? `${usage.zeroCacheReadRequests}/${usage.cacheReportedRequests}`
-				: "Not reported",
-			tooltip: "Completed requests where cache telemetry was reported but cached input was zero",
-			icon: new vscode.ThemeIcon(usage.zeroCacheReadRequests > 0 ? "warning" : "pass"),
+		new QuickAccessItem(`${id}.details`, "Details", {
+			tooltip: "Uncached input, zero-cache reads and extra provider counters",
+			icon: new vscode.ThemeIcon("list-tree"),
+			children: details,
 		}),
 	];
-	if (usage.cacheWriteInputTokens > 0) {
-		children.push(new QuickAccessItem(`${id}.cacheWrites`, "Cache Writes", {
-			description: formatCompactTokenCount(usage.cacheWriteInputTokens),
-			tooltip: "Input tokens written to the provider prompt cache (reported by Claude)",
-			icon: new vscode.ThemeIcon("save"),
-		}));
-	}
-	if (usage.reasoningOutputTokens > 0) {
-		children.push(new QuickAccessItem(`${id}.reasoning`, "Reasoning Output", {
-			description: formatCompactTokenCount(usage.reasoningOutputTokens),
-			icon: new vscode.ThemeIcon("lightbulb"),
-		}));
-	}
-	if (usage.modelTurns > 0) {
-		children.push(new QuickAccessItem(`${id}.turns`, "Model Turns", {
-			description: String(usage.modelTurns),
-			icon: new vscode.ThemeIcon("git-pull-request-go-to-changes"),
-		}));
-	}
-	if (usage.durationMs > 0) {
-		children.push(new QuickAccessItem(`${id}.duration`, "Provider Time", {
-			description: formatUsageDuration(usage.durationMs),
-			icon: new vscode.ThemeIcon("clock"),
-		}));
-	}
 	return new QuickAccessItem(id, label, {
 		description: formatUsageHeadline(usage),
 		icon: new vscode.ThemeIcon(label === "Today" ? "calendar" : "history"),
@@ -365,10 +478,7 @@ function usageProviderItem(
 	provider: TokenUsageProvider,
 	label: string,
 	usage: TokenUsageHistorySummary,
-	metrics: ProviderRuntimeMetrics | undefined,
-	openCommand: vscode.Command,
-	sessionSummary?: string,
-	lastRequest?: string
+	metrics: ProviderRuntimeMetrics | undefined
 ): QuickAccessItem {
 	const children = [
 		usagePeriodItem(`usage.${provider}.today`, "Today", usage.today.providers[provider]),
@@ -376,25 +486,18 @@ function usageProviderItem(
 		...(provider === "api" ? [] : [new QuickAccessItem(`usage.${provider}.current`, metrics?.phase === "running" ? "Current Request" : "Last Request", {
 			description: formatProviderTokens(metrics),
 			icon: new vscode.ThemeIcon("pulse"),
-			children: runtimeMetricItems(`usage.${provider}.current`, metrics, openCommand),
+			children: runtimeMetricItems(`usage.${provider}.current`, metrics, undefined),
 		})]),
 	];
-	if (sessionSummary) {
-		children.push(new QuickAccessItem(`usage.${provider}.session`, "Current VS Code Session", {
-			description: sessionSummary,
-			tooltip: lastRequest ? `Last request: ${lastRequest}` : undefined,
-			icon: new vscode.ThemeIcon("graph"),
-		}));
-	}
 	return new QuickAccessItem(`usage.${provider}`, label, {
 		description: formatUsageHeadline(usage.today.providers[provider]),
-		icon: new vscode.ThemeIcon(provider === "local" ? "vm" : provider === "codex" ? "hubot" : provider === "claude" ? "sparkle" : "cloud"),
+		icon: providerIcon(provider),
 		children,
 	});
 }
 
 const usageProviderLabels: Record<TokenUsageProvider, string> = {
-	local: "Local / Qwen",
+	local: "Local",
 	deepseek: "DeepSeek",
 	codex: "Codex",
 	claude: "Claude",
@@ -518,7 +621,7 @@ function claudeUsageLimitItem(id: string, label: string, description: string): Q
 }
 
 /**
- * Quick Access root for one enabled API profile: source state, provider
+ * Quick Access card for one enabled API profile: source state, provider
  * balance (OpenRouter / Cloudflare) and the configured context window.
  */
 export function buildApiProfileItem(
@@ -533,27 +636,27 @@ export function buildApiProfileItem(
 	// Cursor and OpenCode follow the shared working context, not the profile slider.
 	const shared = sharedContext !== undefined && followsSharedContext(profile) ? sharedContext : undefined;
 	const sharedWorking = shared === undefined ? undefined : Math.min(shared, profile.maximumContextLength ?? shared);
+	const workingText = sharedWorking !== undefined
+		? `${formatCompactTokenCount(sharedWorking)} shared`
+		: profile.contextLength === undefined ? undefined : formatCompactTokenCount(profile.contextLength);
+	const openManager = command("llamacpp.openApiProviders", "Manage API Providers");
 	return new QuickAccessItem(id, profile.name, {
 		description: state === "unsupported" ? "Unsupported API" : state === "offline" ? "Offline" : profile.hasApiKey ? "API provider" : "No API key",
-		icon: new vscode.ThemeIcon("cloud"), tooltip: [profile.baseUrl, detail].filter(Boolean).join("\n"),
+		icon: providerIcon("api"),
+		tooltip: [profile.baseUrl, detail, workingText ? `Working context: ${workingText}` : undefined].filter(Boolean).join("\n"),
+		command: openManager,
 		children: [
-			new QuickAccessItem(`${id}.source`, "Source", { description: "On", tooltip: "Enabled API provider; disable it in the Providers Manager.", icon: toggleIcon(true), command: command("llamacpp.openApiProviders", "Manage API Providers") }),
 			...providerRuntimeItems(id, metrics),
 			...(balance ? [new QuickAccessItem(`${id}.balance`, balance.label ?? "Balance", {
 				description: balance.usage ? providerUsageSummary(balance.usage) : balance.summary,
 				tooltip: balance.tooltip + (profile.balanceUpdating ? "\nRefreshing cached values…" : ""), icon: new vscode.ThemeIcon("credit-card"), expanded: true,
-				command: command("llamacpp.openApiProviders", "Manage API Providers"),
-				children: balance.rows?.length ? balance.rows.map(row => new QuickAccessItem(`${id}.balance.${row.id}`, row.label, { description: row.summary, tooltip: row.tooltip, icon: new vscode.ThemeIcon("credit-card"), command: command("llamacpp.openApiProviders", "Manage API Providers") })) : undefined,
+				children: balance.rows?.length ? balance.rows.map(row => new QuickAccessItem(`${id}.balance.${row.id}`, row.label, { description: row.summary, tooltip: row.tooltip, icon: new vscode.ThemeIcon("credit-card") })) : undefined,
 			})] : []),
 			new QuickAccessItem(`${id}.context`, "Maximum Context", {
 				description: profile.maximumContextLength === undefined ? "Detecting" : formatCompactTokenCount(profile.maximumContextLength),
 				tooltip: profile.contextMaximumReported ? "Maximum context discovered from the provider's models." : "The API has not reported a maximum; discovery may use a fallback.",
-				icon: new vscode.ThemeIcon("symbol-numeric"), command: command("llamacpp.openApiProviders", "Manage API Providers"),
+				icon: new vscode.ThemeIcon("symbol-numeric"),
 			}),
-			new QuickAccessItem(`${id}.workingContext`, "Working Context", sharedWorking !== undefined
-				? { description: `${formatCompactTokenCount(sharedWorking)} shared`, tooltip: `Shared working context ${formatCompactTokenCount(shared!)} for Codex, Claude, Coco and Cursor, capped by the model window. Change it in Provider Context.`, icon: new vscode.ThemeIcon("settings"), command: command("llamacpp.openContextControl", "Open Provider Context Control") }
-				: { description: profile.contextLength === undefined ? "Automatic" : formatCompactTokenCount(profile.contextLength), tooltip: "Choose a smaller working context with the slider in the Providers Manager.", icon: new vscode.ThemeIcon("settings"), command: command("llamacpp.openApiProviders", "Adjust Working Context") }),
-			new QuickAccessItem(`${id}.manage`, "Providers Manager", { description: "Edit, disable or delete", icon: new vscode.ThemeIcon("server-process"), command: command("llamacpp.openApiProviders", "Manage API Providers") }),
 		],
 	});
 }
@@ -565,7 +668,7 @@ export function providerRuntimeItems(id: string, metrics?: ProviderRuntimeMetric
 
 export function buildProviderSnapshotItem(snapshot: ProviderSnapshot): QuickAccessItem {
 	return new QuickAccessItem(`provider.${snapshot.sourceId}`, snapshot.label, {
-		description: snapshot.accountSummary ?? snapshot.state, tooltip: snapshot.summary, icon: new vscode.ThemeIcon("cloud"),
+		description: snapshot.accountSummary ?? snapshot.state, tooltip: snapshot.summary, icon: providerIcon(snapshot.sourceId),
 		children: [...providerRuntimeItems(`provider.${snapshot.sourceId}`, snapshot.metrics),
 			...(snapshot.usage ? [new QuickAccessItem(`provider.${snapshot.sourceId}.usage`, "Usage", { description: providerUsageSummary(snapshot.usage), tooltip: snapshot.usage.origin })] : []),
 		],
@@ -575,21 +678,21 @@ export function buildCocoItem(
 	enabled: boolean, status: QuickAccessCocoStatus | undefined, contextLength: number, metrics?: ProviderRuntimeMetrics, sharedContext?: number
 ): QuickAccessItem {
 	const summary = enabled ? status?.summary ?? "Checking..." : "Off";
-	const window = metrics?.contextWindowTokens ?? contextLength;
+	const measuredWindow = metrics?.contextWindowTokens;
+	const window = measuredWindow ?? contextLength;
 	const tooltip = [
 		"Snowflake Cortex Code connection checked through ACP; no model request is sent.",
 		status?.checkedAt ? `Last check: ${new Date(status.checkedAt).toLocaleString()}` : undefined,
+		sharedContext !== undefined
+			? `Shared working context: ${formatCompactTokenCount(Math.min(sharedContext, window))} (capped by the ${formatCompactTokenCount(window)} model window; Coco CLI auto-compacts natively at about ${formatCompactTokenCount(cocoNativeCompactionTokens(sharedContext, window))}).`
+			: undefined,
 	].filter(Boolean).join("\n");
 	return new QuickAccessItem("coco", "Coco", {
 		description: summary,
-		icon: new vscode.ThemeIcon("cloud"),
+		icon: providerIcon("coco"),
 		tooltip,
+		command: command("llamacpp.cocoShowStatus", "Check Coco Connection Status"),
 		children: [
-			new QuickAccessItem("coco.status", "Connection Status", {
-				description: summary, tooltip,
-				icon: new vscode.ThemeIcon(status?.state === "connected" && enabled ? "pass-filled" : "info"),
-				command: command("llamacpp.cocoShowStatus", "Check Coco Connection Status"),
-			}),
 			...providerRuntimeItems("coco", metrics),
 			new QuickAccessItem("coco.source", "Source", {
 				description: enabled ? "On" : "Off", icon: toggleIcon(enabled),
@@ -604,20 +707,13 @@ export function buildCocoItem(
 				icon: new vscode.ThemeIcon("refresh"),
 				command: command("llamacpp.cocoRefreshModels", "Refresh Coco Models"),
 			}),
-			new QuickAccessItem("coco.context", metrics?.contextWindowTokens ? "Maximum Context" : "Fallback Context", {
-				description: formatCompactTokenCount(window), icon: new vscode.ThemeIcon("symbol-numeric"),
-				tooltip: "The last measured model window, when available; otherwise the global fallback. Exact model baselines and live windows are used in the model picker.",
-				command: command("llamacpp.cocoOpenSettings", "Open Coco Settings"),
+			new QuickAccessItem("coco.context", "Context Window", {
+				description: `${formatCompactTokenCount(window)} ${measuredWindow !== undefined ? "measured" : "fallback"}`,
+				icon: new vscode.ThemeIcon("symbol-numeric"),
+				tooltip: measuredWindow !== undefined
+					? "The last measured model window; exact model baselines and live windows are used in the model picker."
+					: "The global fallback Coco context window. Exact model baselines and live windows are used in the model picker.",
 			}),
-			...(sharedContext !== undefined ? [new QuickAccessItem("coco.workingContext", "Working Context", {
-				description: `${formatCompactTokenCount(Math.min(sharedContext, window))} shared`,
-				tooltip: [
-					`Shared working context ${formatCompactTokenCount(sharedContext)} for Codex, Claude, Coco and Cursor, capped by the ${formatCompactTokenCount(window)} model window.`,
-					`Coco CLI auto-compacts natively at about ${formatCompactTokenCount(cocoNativeCompactionTokens(sharedContext, window))}: its threshold is 20-99% of the window, and the server caps it at 75% for 1M windows (90% below).`,
-				].join("\n"),
-				icon: new vscode.ThemeIcon("settings"),
-				command: command("llamacpp.openContextControl", "Open Provider Context Control"),
-			})] : []),
 			new QuickAccessItem("coco.settings", "Coco Settings", {
 				icon: new vscode.ThemeIcon("settings-gear"),
 				command: command("llamacpp.cocoOpenSettings", "Open Coco Settings"),
@@ -649,8 +745,6 @@ export class LlamaQuickActionsProvider implements vscode.TreeDataProvider<QuickA
 	private get getLastPromptCache() { return this.dependencies.getLastPromptCache ?? (() => undefined); }
 	private get getSessionSummary() { return this.dependencies.getSessionSummary ?? (() => undefined); }
 	private get getExpiredMemoryCount() { return this.dependencies.getExpiredMemoryCount ?? (() => 0); }
-	private get getClaudeUsage() { return this.dependencies.getClaudeUsage ?? (() => undefined); }
-	private get getClaudeLastRequest() { return this.dependencies.getClaudeLastRequest ?? (() => undefined); }
 	private get getClaudeUsageLimits() { return this.dependencies.getClaudeUsageLimits ?? (() => []); }
 	private get getCodexSubscriptionUsage() { return this.dependencies.getCodexSubscriptionUsage ?? (() => undefined); }
 	private get getSubagentProfiles() { return this.dependencies.getSubagentProfiles ?? (() => []); }
@@ -705,6 +799,12 @@ export class LlamaQuickActionsProvider implements vscode.TreeDataProvider<QuickA
 	private async buildRootItems(): Promise<QuickAccessItem[]> {
 		const view = captureProviderView(this.dependencies);
 		const config = vscode.workspace.getConfiguration(CONFIG_SECTION);
+		// One provider-snapshot read per render: await the profile list before
+		// building the Providers group; view stays the captured snapshot.
+		let apiProfiles: readonly QuickAccessApiProvider[] = [];
+		let apiProfilesUnavailable = false;
+		try { apiProfiles = await this.getApiProviders(); }
+		catch { apiProfilesUnavailable = true; }
 		const serverUrl = String(config.get("serverUrl", DEFAULT_SERVER_URL) || DEFAULT_SERVER_URL);
 		const deepSeekServerUrl = isDeepSeekEndpoint(serverUrl) ? serverUrl : DEEPSEEK_SERVER_URL;
 		const localServerUrl = String(config.get("localServerUrl", DEFAULT_SERVER_URL) || DEFAULT_SERVER_URL);
@@ -738,6 +838,7 @@ export class LlamaQuickActionsProvider implements vscode.TreeDataProvider<QuickA
 		const sharedContext = resolveSharedContextLimit(config);
 		const claudeEnabled = config.get<boolean>("enableClaudeSubscription", true) !== false;
 		const claudeContextLength = resolveClaudeContextLength(sharedContext);
+		const cocoEnabled = config.get<boolean>("enableCoco", true) !== false;
 		const thinkingMode = String(config.get("thinkingMode", "auto"));
 		const reasoningBudget = Number(config.get("reasoningBudget", DEFAULT_LOCAL_REASONING_BUDGET));
 		const effectiveReasoningBudget = resolveReasoningBudget(
@@ -771,8 +872,6 @@ export class LlamaQuickActionsProvider implements vscode.TreeDataProvider<QuickA
 		const claudeUsageLimitReset = this.getClaudeUsageLimitReset();
 		const claudeKeepAlive = resolveClaudeKeepAliveSettings(config);
 		const claudeCacheKeepAliveEnabled = claudeKeepAlive.enabled;
-		const claudeUsage = this.getClaudeUsage();
-		const claudeLastRequest = this.getClaudeLastRequest();
 		const claudeUsageLimits = this.getClaudeUsageLimits();
 		const localMetrics = view.metrics.get("local");
 		const deepSeekMetrics = view.metrics.get("deepseek");
@@ -783,42 +882,11 @@ export class LlamaQuickActionsProvider implements vscode.TreeDataProvider<QuickA
 		const usageExperiments = this.getUsageExperiments();
 		const apiProviderSummary = this.getApiProviderSummary();
 
-		const apiProviders = new QuickAccessItem("apiProviders", "Providers", {
-			description: apiProviderSummary.total > 0
-				? `${apiProviderSummary.enabled}/${apiProviderSummary.total} active`
-				: "Add sources",
-			icon: new vscode.ThemeIcon("server-environment"),
-			tooltip: "Manage multiple OpenAI-compatible API endpoints and credentials. API keys are stored in VS Code SecretStorage.",
-			children: [
-				new QuickAccessItem("apiProviders.sharedContext", "Shared Context", {
-					description: config.get<boolean>("sharedContextFollowCodex", false) === true
-						? `${formatCompactTokenCount(sharedContext)} · follows Codex Sol`
-						: formatCompactTokenCount(sharedContext),
-					tooltip: "One working context for Codex, Claude, Coco and Cursor. Each provider caps it to its real model window and uses it as the native auto-compaction threshold. It can follow the window of the newest Codex Sol model with a known window.",
-					icon: new vscode.ThemeIcon("symbol-numeric"),
-					command: command("llamacpp.openContextControl", "Open Provider Context Control"),
-				}),
-				new QuickAccessItem("apiProviders.switchContext", "Context on Model Switch", {
-					description: formatCompactTokenCount(resolveProviderSwitchContextTokens()),
-					tooltip: "Maximum context a model receives when it takes over a chat from another model. Only the newest turns that fit are transferred, so a switch does not replay the whole chat. Change it with the slider in Provider Context.",
-					icon: new vscode.ThemeIcon("arrow-swap"),
-					command: command("llamacpp.openContextControl", "Open Provider Context Control"),
-				}),
-				new QuickAccessItem("apiProviders.manage", "Providers Manager", {
-					description: apiProviderSummary.total > 0 ? `${apiProviderSummary.total} configured` : "Add, edit or remove",
-					icon: new vscode.ThemeIcon("server-process"),
-					command: command("llamacpp.openApiProviders", "Manage API Providers"),
-				}),
-				new QuickAccessItem("apiProviders.refresh", "Refresh Model Catalogs", {
-					icon: new vscode.ThemeIcon("refresh"),
-					command: command("llamacpp.refreshModels", "Refresh Models"),
-				}),
-			],
-		});
-
+		const localState = view.state("local");
 		const local = new QuickAccessItem("local", "Local LLM", {
-			description: localServerEnabled ? formatEndpointLabel(localServerUrl) : "Off",
-			icon: new vscode.ThemeIcon("vm"),
+			description: !localServerEnabled ? "Off" : localState === "offline" ? "Offline" : formatEndpointLabel(localServerUrl),
+			tooltip: [localServerUrl, view.snapshots.get("local")?.summary].filter(Boolean).join("\n"),
+			icon: providerIcon("local"),
 			children: [
 				new QuickAccessItem("local.source", "Source", {
 					description: localServerEnabled ? "On" : "Off",
@@ -830,7 +898,7 @@ export class LlamaQuickActionsProvider implements vscode.TreeDataProvider<QuickA
 					description: formatCompactTokenCount(localOutputCap),
 					tooltip: "Effective default max_tokens for local models: the lower of localDefaultMaxOutputTokens, maxOutputTokensCap, and the provider's 32K local output limit. A specific model or server may impose a lower limit.",
 					icon: new vscode.ThemeIcon("output"),
-					command: command("llamacpp.openSettings", "Open Output Settings"),
+					command: command("workbench.action.openSettings", "Open Local Output Setting", "@id:llamacpp.localDefaultMaxOutputTokens"),
 				}),
 				new QuickAccessItem("local.endpoint", "Endpoint", {
 					description: formatEndpointLabel(localServerUrl),
@@ -841,14 +909,20 @@ export class LlamaQuickActionsProvider implements vscode.TreeDataProvider<QuickA
 			],
 		});
 
+		const deepSeekState = view.state("deepseek");
 		const deepSeek = new QuickAccessItem("deepseek", "DeepSeek", {
-			description: deepSeekEnabled
-				? deepSeekPricing.isPeak ? "V4 Pro · PEAK 2×" : "V4 Pro"
-				: "Off",
-			icon: new vscode.ThemeIcon(
-				"cloud",
-				deepSeekEnabled && deepSeekPricing.isPeak ? new vscode.ThemeColor("charts.orange") : undefined
-			),
+			description: !deepSeekEnabled ? "Off"
+				: deepSeekState === "offline" ? "Offline"
+					: deepSeekState === "unconfigured" ? "No API key"
+						: deepSeekState === "online"
+							? `Connected${deepSeekPricing.isPeak ? " · peak" : ""}`
+							: "Checking...",
+			icon: providerIcon("deepseek", deepSeekEnabled && deepSeekPricing.isPeak ? new vscode.ThemeColor("charts.orange") : undefined),
+			tooltip: [
+				`DeepSeek API at ${formatEndpointLabel(deepSeekServerUrl)}`,
+				`Maximum context: ${formatCompactTokenCount(deepSeekContextLength)} · Max output: ${formatCompactTokenCount(deepSeekMaxOutputTokens)}`,
+				deepSeekState === "offline" ? view.snapshots.get("deepseek")?.summary : undefined,
+			].filter(Boolean).join("\n"),
 			children: [
 				new QuickAccessItem("deepseek.source", "Source", {
 					description: deepSeekEnabled ? "On" : "Off",
@@ -860,7 +934,6 @@ export class LlamaQuickActionsProvider implements vscode.TreeDataProvider<QuickA
 					description: this.getDeepSeekBalance() ?? "n/a",
 					tooltip: "DeepSeek account balance from the official /user/balance endpoint. Refreshes after each DeepSeek request, when Quick Access opens and every 15 minutes.",
 					icon: new vscode.ThemeIcon("credit-card"),
-					command: command("llamacpp.openSettings", "Open Settings"),
 				}),
 				new QuickAccessItem("deepseek.peakHours", "Peak Hours", {
 					description: deepSeekPricing.state === "flat"
@@ -877,23 +950,10 @@ export class LlamaQuickActionsProvider implements vscode.TreeDataProvider<QuickA
 						deepSeekPricing.state === "flat" ? "calendar" : deepSeekPricing.isPeak ? "flame" : "moon",
 						deepSeekPricing.isPeak ? new vscode.ThemeColor("charts.orange") : undefined
 					),
-					command: command("llamacpp.openSettings", "Open Settings"),
-				}),
-				new QuickAccessItem("deepseek.contextLimit", "Maximum Context", {
-					description: formatCompactTokenCount(deepSeekContextLength),
-					tooltip: "Open the DeepSeek sliders to set the context window advertised to VS Code for DeepSeek requests.",
-					icon: new vscode.ThemeIcon("symbol-numeric"),
-					command: command("llamacpp.openContextControl", "Open DeepSeek Context Slider"),
-				}),
-				new QuickAccessItem("deepseek.maxOutput", "Max Output", {
-					description: formatCompactTokenCount(deepSeekMaxOutputTokens),
-					tooltip: "Open the DeepSeek sliders to set max output tokens per request. Reasoning counts toward the budget.",
-					icon: new vscode.ThemeIcon("output"),
-					command: command("llamacpp.openContextControl", "Open DeepSeek Max Output Slider"),
 				}),
 				new QuickAccessItem("deepseek.compactionSummary", "AI Compaction Summaries", {
 					description: deepSeekCompactionSummary ? "On (paid)" : "Off",
-					tooltip: "Use deepseek-v4-flash for semantic summaries when local or DeepSeek HTTP history is compacted. Each compaction makes a separate paid API request; failures use the local fallback. Claude and Codex keep their native compaction paths.",
+					tooltip: "Use deepseek-v4-flash for semantic summaries when local or DeepSeek HTTP history is compacted. Each compaction makes a separate paid API request; failures use the local fallback. Chat compaction follows llamacpp.chat.compactionModel first; Claude and Codex keep their native compaction paths.",
 					icon: toggleIcon(deepSeekCompactionSummary),
 					command: command("llamacpp.toggleDeepSeekCompactionSummary", "Toggle DeepSeek Compaction Summaries"),
 				}),
@@ -915,7 +975,8 @@ export class LlamaQuickActionsProvider implements vscode.TreeDataProvider<QuickA
 		const codexAccountItems = codexAccounts.map(account => {
 			const accountId = account.id;
 			const signedIn = account.state === "connected";
-			return new QuickAccessItem(`codex.account.${account.id || "default"}`, account.label, {
+			const treeId = `codex.${accountTreeKey(account.id)}`;
+			return new QuickAccessItem(treeId, account.label, {
 				description: account.active ? `Active · ${account.summary}` : account.summary,
 				tooltip: account.active
 					? `${account.label} is the active account: Codex subagents try it first, and the Codex rows here show its usage.`
@@ -923,20 +984,20 @@ export class LlamaQuickActionsProvider implements vscode.TreeDataProvider<QuickA
 				icon: account.active ? new vscode.ThemeIcon("pass-filled") : new vscode.ThemeIcon("circle-large-outline"),
 				command: command("llamacpp.selectCodexAccount", `Switch to Codex Account ${account.label}`, { accountId }),
 				children: [
-					new QuickAccessItem(`codex.account.${account.id || "default"}.signIn`, signedIn ? "Sign In Again" : "Sign In", {
+					new QuickAccessItem(`${treeId}.signIn`, signedIn ? "Sign In Again" : "Sign In", {
 						icon: new vscode.ThemeIcon("sign-in"),
 						tooltip: signedIn
 							? "Sign in again to this Codex home; the current login of this account is replaced."
 							: "Open the ChatGPT sign-in flow for this account in your browser",
 						command: command("llamacpp.codexAccountSignIn", `Sign In to ${account.label}`, { accountId }),
 					}),
-					new QuickAccessItem(`codex.account.${account.id || "default"}.signOut`, "Sign Out", {
+					new QuickAccessItem(`${treeId}.signOut`, "Sign Out", {
 						icon: new vscode.ThemeIcon("sign-out"),
 						tooltip: "Sign out of this account only; the other ChatGPT account stays signed in",
 						command: command("llamacpp.codexAccountSignOut", `Sign Out of ${account.label}`, { accountId }),
 					}),
 					...(account.id
-						? [new QuickAccessItem(`codex.account.${account.id}.remove`, "Remove Account", {
+						? [new QuickAccessItem(`${treeId}.remove`, "Remove Account", {
 							icon: new vscode.ThemeIcon("trash"),
 							tooltip: "Remove this account from Quick Access. Its ~/.codex-<id> folder and login stay on disk, so adding the same id again restores it.",
 							command: command("llamacpp.removeCodexAccount", `Remove Codex Account ${account.label}`, { accountId }),
@@ -945,11 +1006,17 @@ export class LlamaQuickActionsProvider implements vscode.TreeDataProvider<QuickA
 				],
 			});
 		});
+		const codexState = view.state("codex");
+		const codexCli = codexCliDescription();
+		const codexRuntimeMissing = codexCli === "Install or update";
 		const codex = new QuickAccessItem("codex", "Codex", {
-			description: codexEnabled
-				? formatProviderUsageLine(codexStatus ?? "Checking...", codexUsageLimitPercent, codexUsageLimitReset)
-				: "Off",
-			icon: new vscode.ThemeIcon("hubot"),
+			description: subscriptionProviderDescription(codexEnabled, codexRuntimeMissing, codexState, codexStatus, codexUsageLimitPercent, codexUsageLimitReset),
+			icon: providerIcon("codex"),
+			tooltip: [
+				usageLineTooltip(codexStatus, codexUsageLimitPercent, codexUsageLimitReset, "Expand for accounts, CLI, usage windows and settings; ChatGPT Accounts opens the subscription status."),
+				codexState === "offline" ? view.snapshots.get("codex")?.summary : undefined,
+				`Working context: ${codexMetrics?.contextWindowTokens ? `${formatCompactTokenCount(Math.min(sharedContext, codexMetrics.contextWindowTokens))} shared / ${formatCompactTokenCount(codexMetrics.contextWindowTokens)} max` : `${formatCompactTokenCount(sharedContext)} shared`}.`,
+			].filter(Boolean).join("\n"),
 			children: [
 				// Always present: adding a second subscription starts here, and each
 				// account keeps its own sign-in without editing settings by hand.
@@ -969,18 +1036,10 @@ export class LlamaQuickActionsProvider implements vscode.TreeDataProvider<QuickA
 					],
 				}),
 				new QuickAccessItem("codex.cli", "Codex CLI", {
-					description: "Install or update",
-					tooltip: "Downloads the official Codex CLI from npm (checked against its sha512) into the extension's storage. Used when the OpenAI extension is not installed and no codex is on PATH.",
+					description: codexCli,
+					tooltip: `Currently: ${codexCli}. Downloads the official Codex CLI from npm (checked against its sha512) into the extension's storage. Lookup order: configured path, OpenAI extension binary, downloaded CLI, codex on PATH.`,
 					icon: new vscode.ThemeIcon("cloud-download"),
 					command: command("llamacpp.codexInstallCli", "Install or Update Codex CLI"),
-				}),
-				new QuickAccessItem("codex.contextTarget", "Working Context", {
-					description: codexMetrics?.contextWindowTokens
-						? `${formatCompactTokenCount(Math.min(sharedContext, codexMetrics.contextWindowTokens))} shared / ${formatCompactTokenCount(codexMetrics.contextWindowTokens)} max`
-						: `${formatCompactTokenCount(sharedContext)} shared`,
-					tooltip: "Shared working context for Codex, Claude, Coco and Cursor, capped to Codex's server-reported model window. Below 90% of that window it is also Codex's native auto-compaction limit. Open Provider Context to change it.",
-					icon: new vscode.ThemeIcon("settings"),
-					command: command("llamacpp.openContextControl", "Open Provider Context Control"),
 				}),
 				...(codexUsageLimits.length > 0
 					? codexUsageLimits.map((limit, index) =>
@@ -997,7 +1056,12 @@ export class LlamaQuickActionsProvider implements vscode.TreeDataProvider<QuickA
 					]),
 				new QuickAccessItem("codex.settings", "Settings", {
 					description: `deferred ${codexDeferredToolsEnabled ? "on" : "off"} · keep-alive ${codexCacheKeepAliveEnabled ? "on" : "off"}`,
-					tooltip: "Codex works only through VS Code tools: its built-in command, file, web, MCP, browser, plugin and subagent actions are blocked, so every action uses a native VS Code tool card.",
+					tooltip: [
+						"Subscription Source: use the ChatGPT subscription.",
+						"Deferred Tools: keep Codex on VS Code tools and load uncommon tool schemas on demand.",
+						"Cache Keep-Alive: refresh the server-side prompt cache while idle; pauses at 90% subscription usage.",
+						"Ignore Usage-Limit Pause: keep the keep-alive running past that pause.",
+					].join("\n"),
 					icon: new vscode.ThemeIcon("settings-gear"),
 					children: [
 						new QuickAccessItem("codex.source", "Subscription Source", {
@@ -1008,6 +1072,7 @@ export class LlamaQuickActionsProvider implements vscode.TreeDataProvider<QuickA
 						new QuickAccessItem("codex.deferredTools", "Deferred Tools", {
 							description: codexDeferredToolsEnabled ? "On" : "Off",
 							icon: toggleIcon(codexDeferredToolsEnabled),
+							tooltip: "Codex works only through VS Code tools: its built-in command, file, web, MCP, browser, plugin and subagent actions are blocked, so every action uses a native VS Code tool card. Uncommon extension, MCP and chat tool schemas load on demand through Codex tool search, which reduces repeated prompt tokens.",
 							command: command("llamacpp.toggleCodexDeferredTools", "Toggle Codex Deferred Tools"),
 						}),
 						new QuickAccessItem("codex.cacheKeepAlive", "Cache Keep-Alive", {
@@ -1017,14 +1082,16 @@ export class LlamaQuickActionsProvider implements vscode.TreeDataProvider<QuickA
 							tooltip: "Refreshes the Codex server-side prompt cache while idle so the next turn after a pause stays warm. Billed per token, so disabled by default. Pauses at 90% subscription usage.",
 							icon: toggleIcon(codexCacheKeepAliveEnabled),
 							command: command("llamacpp.toggleCodexCacheKeepAlive", "Toggle Codex Cache Keep-Alive"),
-						}),
-						new QuickAccessItem("codex.cacheKeepAliveIgnoreUsage", "Ignore usage-limit pause", {
-							description: config.get<boolean>("codexCacheKeepAliveIgnoreUsageLimit", false) === true
-								? "On"
-								: "Off",
-							tooltip: "When on, the Codex keep-alive continues even when the subscription usage limit reaches 90%.",
-							icon: toggleIcon(config.get<boolean>("codexCacheKeepAliveIgnoreUsageLimit", false) === true),
-							command: command("llamacpp.toggleCodexCacheKeepAliveIgnoreUsageLimit", "Toggle Codex Ignore Usage-Limit Pause"),
+							children: [
+								new QuickAccessItem("codex.cacheKeepAliveIgnoreUsage", "Ignore Usage-Limit Pause", {
+									description: config.get<boolean>("codexCacheKeepAliveIgnoreUsageLimit", false) === true
+										? "On"
+										: "Off",
+									tooltip: "When on, the Codex keep-alive continues even when the subscription usage limit reaches 90%.",
+									icon: toggleIcon(config.get<boolean>("codexCacheKeepAliveIgnoreUsageLimit", false) === true),
+									command: command("llamacpp.toggleCodexCacheKeepAliveIgnoreUsageLimit", "Toggle Codex Ignore Usage-Limit Pause"),
+								}),
+							],
 						}),
 					],
 				}),
@@ -1033,11 +1100,12 @@ export class LlamaQuickActionsProvider implements vscode.TreeDataProvider<QuickA
 
 		const claudeAccounts = this.getClaudeAccounts();
 		const activeClaudeAccount = claudeAccounts.find(account => account.active) ?? claudeAccounts[0];
-		const claudeRuntime = resolveClaudeCodeBinary();
+		const claudeRuntime = (this.dependencies.resolveClaudeRuntime ?? resolveClaudeCodeBinary)();
 		const claudeAccountItems = claudeAccounts.map(account => {
 			const accountId = account.id;
 			const signedIn = account.state === "connected";
-			return new QuickAccessItem(`claude.account.${account.id || "default"}`, account.label, {
+			const treeId = `claude.${accountTreeKey(account.id)}`;
+			return new QuickAccessItem(treeId, account.label, {
 				description: account.active ? `Active · ${account.summary}` : account.summary,
 				tooltip: account.active
 					? `${account.label} is the active account: Claude subagents try it first, and the Claude rows here show its usage.`
@@ -1045,20 +1113,20 @@ export class LlamaQuickActionsProvider implements vscode.TreeDataProvider<QuickA
 				icon: account.active ? new vscode.ThemeIcon("pass-filled") : new vscode.ThemeIcon("circle-large-outline"),
 				command: command("llamacpp.selectClaudeAccount", `Switch to Claude Account ${account.label}`, { accountId }),
 				children: [
-					new QuickAccessItem(`claude.account.${account.id || "default"}.signIn`, signedIn ? "Sign In Again" : "Sign In", {
+					new QuickAccessItem(`${treeId}.signIn`, signedIn ? "Sign In Again" : "Sign In", {
 						icon: new vscode.ThemeIcon("sign-in"),
 						tooltip: signedIn
 							? "Sign in again to this Claude config folder; the current login of this account is replaced."
 							: "Open the Claude sign-in flow for this account in your browser",
 						command: command("llamacpp.claudeAccountSignIn", `Sign In to ${account.label}`, { accountId }),
 					}),
-					new QuickAccessItem(`claude.account.${account.id || "default"}.signOut`, "Sign Out", {
+					new QuickAccessItem(`${treeId}.signOut`, "Sign Out", {
 						icon: new vscode.ThemeIcon("sign-out"),
 						tooltip: "Sign out of this account only; the other Claude accounts stay signed in",
 						command: command("llamacpp.claudeAccountSignOut", `Sign Out of ${account.label}`, { accountId }),
 					}),
 					...(account.id
-						? [new QuickAccessItem(`claude.account.${account.id}.remove`, "Remove Account", {
+						? [new QuickAccessItem(`${treeId}.remove`, "Remove Account", {
 							icon: new vscode.ThemeIcon("trash"),
 							tooltip: "Remove this account from Quick Access. Its ~/.claude-<id> folder and login stay on disk, so adding the same id again restores it. Its stored chat sessions are cleared.",
 							command: command("llamacpp.removeClaudeAccount", `Remove Claude Account ${account.label}`, { accountId }),
@@ -1073,56 +1141,43 @@ export class LlamaQuickActionsProvider implements vscode.TreeDataProvider<QuickA
 			icon: new vscode.ThemeIcon("add"),
 			command: command("llamacpp.addClaudeAccount", "Add Claude Account"),
 		});
-		const claudeAccountsSection = claudeAccounts.length > 1
-			? [new QuickAccessItem("claude.accounts", "Claude Accounts", {
-				description: `Active: ${activeClaudeAccount?.label ?? "Default"} · ${claudeAccounts.length} total`,
-				tooltip: `${claudeStatus ?? "Checking..."}\nExpand to switch, sign in to or add Claude subscriptions; each account keeps its own CLAUDE_CONFIG_DIR, login, sessions and usage windows, and the picker shows the models of every account in its own group.`,
-				icon: new vscode.ThemeIcon("account"),
-				command: command("llamacpp.claudeShowStatus", "Show Claude Subscription Status"),
-				children: [
-					...claudeAccountItems,
-					addClaudeAccountItem("Add Account…"),
-				],
-			})]
-			: [];
-
-		const claude = new QuickAccessItem("claude", "Claude", {
-			description: claudeEnabled
-				? formatProviderUsageLine(claudeStatus ?? "Checking...", claudeUsageLimitPercent, claudeUsageLimitReset)
-				: "Off",
-			icon: new vscode.ThemeIcon("sparkle"),
+		const claudeAccountsSection = new QuickAccessItem("claude.accounts", "Claude Accounts", {
+			description: `Active: ${activeClaudeAccount?.label ?? "Default"} · ${claudeAccounts.length} total`,
+			tooltip: `${claudeStatus ?? "Checking..."}\nExpand to switch, sign in to or add Claude subscriptions; each account keeps its own CLAUDE_CONFIG_DIR, login, sessions and usage windows, and the picker shows the models of every account in its own group.`,
+			icon: new vscode.ThemeIcon("account"),
+			command: command("llamacpp.claudeShowStatus", "Show Claude Subscription Status"),
 			children: [
-				...claudeAccountsSection,
-				new QuickAccessItem("claude.status", "Account", {
-					description: claudeStatus ?? "Checking...",
-					tooltip: "Click for the Claude subscription status, session usage and rate-limit state. Expand to sign in or turn the source off.",
-					icon: new vscode.ThemeIcon("account"),
-					command: command("llamacpp.claudeShowStatus", "Show Claude Subscription Status"),
-					children: [
-						new QuickAccessItem("claude.source", "Subscription Source", {
-							description: claudeEnabled ? "On" : "Off",
-							icon: toggleIcon(claudeEnabled),
-							command: command("llamacpp.toggleClaudeSubscription", "Toggle Claude Subscription Source"),
-						}),
-						new QuickAccessItem("claude.signIn", "Sign In", {
-							icon: new vscode.ThemeIcon("sign-in"),
-							command: command("llamacpp.claudeSignIn", "Sign In to Claude Subscription"),
-						}),
-					],
+				...claudeAccountItems,
+				addClaudeAccountItem("Add Account…"),
+				new QuickAccessItem("claude.source", "Subscription Source", {
+					description: claudeEnabled ? "On" : "Off",
+					icon: toggleIcon(claudeEnabled),
+					command: command("llamacpp.toggleClaudeSubscription", "Toggle Claude Subscription Source"),
 				}),
+				new QuickAccessItem("claude.signIn", "Sign In", {
+					icon: new vscode.ThemeIcon("sign-in"),
+					command: command("llamacpp.claudeSignIn", "Sign In to Claude Subscription"),
+				}),
+			],
+		});
+		const claudeState = view.state("claude");
+		const claude = new QuickAccessItem("claude", "Claude", {
+			description: subscriptionProviderDescription(claudeEnabled, !claudeRuntime, claudeState, claudeStatus, claudeUsageLimitPercent, claudeUsageLimitReset),
+			icon: providerIcon("claude"),
+			tooltip: [
+				usageLineTooltip(claudeStatus, claudeUsageLimitPercent, claudeUsageLimitReset, "Expand for accounts, usage limits, cache keep-alive and runtime; Claude Accounts opens the subscription status."),
+				claudeState === "offline" ? view.snapshots.get("claude")?.summary : undefined,
+				`Working context: ${formatCompactTokenCount(claudeContextLength)} shared / 1M max.`,
+			].filter(Boolean).join("\n"),
+			children: [
+				claudeAccountsSection,
 				// Shown only while the runtime is missing: an installed one needs no attention.
 				...(claudeRuntime ? [] : [new QuickAccessItem("claude.runtime", "Claude Runtime", {
-					description: "Not installed",
+					description: "Runtime missing",
 					tooltip: "Downloads the Claude Code runtime that matches the installed Agent SDK from npm (sha512 checked) into the extension's storage.",
 					icon: new vscode.ThemeIcon("cloud-download"),
 					command: command("llamacpp.claudeInstallRuntime", "Install Claude Runtime"),
 				})]),
-				new QuickAccessItem("claude.contextLimit", "Working Context", {
-					description: `${formatCompactTokenCount(claudeContextLength)} shared / 1M max`,
-					tooltip: `Shared working context ${formatCompactTokenCount(sharedContext)} for Codex, Claude, Coco and Cursor. Claude uses the real Opus 5 1M runtime and this value as its auto-compaction threshold, bounded to 258.4K-967K.`,
-					icon: new vscode.ThemeIcon("settings"),
-					command: command("llamacpp.openContextControl", "Open Provider Context Control"),
-				}),
 				...(claudeUsageLimits.length > 0
 					? claudeUsageLimits.map(limit => claudeUsageLimitItem(`claude.limit.${limit.id}`, limit.label, limit.description))
 					: [new QuickAccessItem("claude.limit.none", "Usage Limit", {
@@ -1138,35 +1193,16 @@ export class LlamaQuickActionsProvider implements vscode.TreeDataProvider<QuickA
 					tooltip: "Refreshes the Anthropic prompt cache while you are idle so the next turn after a pause stays warm. Runs only for a Claude session with a 100K+ token prefix used in this window, stops after the idle limit (llamacpp.claudeCacheKeepAliveMaxIdleMs), and pauses automatically at 90% usage limit.",
 					icon: toggleIcon(claudeCacheKeepAliveEnabled),
 					command: command("llamacpp.toggleClaudeCacheKeepAlive", "Toggle Claude Cache Keep-Alive"),
-				}),
-				new QuickAccessItem("claude.cacheKeepAliveIgnoreUsage", "Ignore usage-limit pause", {
-					description: config.get<boolean>("claudeCacheKeepAliveIgnoreUsageLimit", false) === true
-						? "On"
-						: "Off",
-					tooltip: "When on, keep-alive continues even when the 5-hour usage limit reaches 90%. Useful when you need the prefix cache to survive across the usage-limit window.",
-					icon: toggleIcon(config.get<boolean>("claudeCacheKeepAliveIgnoreUsageLimit", false) === true),
-					command: command("llamacpp.toggleClaudeCacheKeepAliveIgnoreUsageLimit", "Toggle Ignore Usage-Limit Pause"),
-				}),
-				...(claudeAccounts.length === 1 ? [addClaudeAccountItem("Add Claude Account…")] : []),
-			],
-		});
-
-		const tokenUsage = new QuickAccessItem("usage", "Token Usage", {
-			description: `${formatCompactTokenCount(tokenUsageHistory.today.total.inputTokens + tokenUsageHistory.today.total.outputTokens)} today · ${formatCompactTokenCount(tokenUsageHistory.week.total.inputTokens + tokenUsageHistory.week.total.outputTokens)} / 7d`,
-			tooltip: [
-				"Persistent provider token and prompt-cache statistics recorded by this extension. History starts when this version is installed.",
-				lastPromptCache ? `Last local cache snapshot: ${lastPromptCache}` : undefined,
-			].filter((value): value is string => Boolean(value)).join("\n"),
-			icon: new vscode.ThemeIcon("graph-line"),
-			children: [
-				...TOKEN_USAGE_PROVIDERS.map(provider => usageProviderItem(provider, usageProviderLabels[provider], tokenUsageHistory,
-					({ local: localMetrics, deepseek: deepSeekMetrics, codex: codexMetrics, claude: claudeMetrics, coco: view.metrics.get("coco"), api: undefined })[provider],
-					provider === "codex" ? command("llamacpp.codexShowStatus", "Show Codex Subscription Status") : provider === "claude" ? command("llamacpp.claudeShowStatus", "Show Claude Subscription Status") : command("llamacpp.openLatestLog", "Open Latest Log"),
-					provider === "claude" ? claudeUsage : undefined, provider === "claude" ? claudeLastRequest : undefined)),
-				new QuickAccessItem("usage.clear", "Clear Usage History", {
-					tooltip: "Delete the locally recorded daily token statistics",
-					icon: new vscode.ThemeIcon("trash"),
-					command: command("llamacpp.clearTokenUsageHistory", "Clear Token Usage History"),
+					children: [
+						new QuickAccessItem("claude.cacheKeepAliveIgnoreUsage", "Ignore Usage-Limit Pause", {
+							description: config.get<boolean>("claudeCacheKeepAliveIgnoreUsageLimit", false) === true
+								? "On"
+								: "Off",
+							tooltip: "When on, keep-alive continues even when the 5-hour usage limit reaches 90%. Useful when you need the prefix cache to survive across the usage-limit window.",
+							icon: toggleIcon(config.get<boolean>("claudeCacheKeepAliveIgnoreUsageLimit", false) === true),
+							command: command("llamacpp.toggleClaudeCacheKeepAliveIgnoreUsageLimit", "Toggle Claude Ignore Usage-Limit Pause"),
+						}),
+					],
 				}),
 			],
 		});
@@ -1229,7 +1265,7 @@ export class LlamaQuickActionsProvider implements vscode.TreeDataProvider<QuickA
 				})
 			);
 		}
-		const experiments = new QuickAccessItem("experiments", "Usage Experiments", {
+		const experiments = new QuickAccessItem("experiments", "Experiments", {
 			description: usageExperiments.active
 				? `${usageExperiments.active.variant} · ${usageExperiments.active.label}`
 				: experimentComparison
@@ -1238,6 +1274,42 @@ export class LlamaQuickActionsProvider implements vscode.TreeDataProvider<QuickA
 			tooltip: "Controlled baseline/delegated runs. Use the same task label and repository state; Codex savings exclude child-provider tokens.",
 			icon: new vscode.ThemeIcon("beaker"),
 			children: experimentChildren,
+		});
+
+		const providerMetrics: Record<TokenUsageProvider, ProviderRuntimeMetrics | undefined> = {
+			local: localMetrics,
+			deepseek: deepSeekMetrics,
+			codex: codexMetrics,
+			claude: claudeMetrics,
+			coco: view.metrics.get("coco"),
+			api: undefined,
+		};
+		const usage = new QuickAccessItem("usage", "Usage", {
+			description: `${formatCompactTokenCount(tokenUsageHistory.today.total.inputTokens + tokenUsageHistory.today.total.outputTokens)} today · ${formatCompactTokenCount(tokenUsageHistory.week.total.inputTokens + tokenUsageHistory.week.total.outputTokens)} / 7d`,
+			tooltip: [
+				"Persistent provider token and prompt-cache statistics recorded by this extension. History starts when this version is installed.",
+				lastPromptCache ? `Last local cache snapshot: ${lastPromptCache}` : undefined,
+			].filter((value): value is string => Boolean(value)).join("\n"),
+			icon: new vscode.ThemeIcon("graph-line"),
+			children: [
+				new QuickAccessItem("usage.liveReport", "Live Report", {
+					description: sessionSummary ?? "No turns",
+					tooltip: "Cache, performance, errors and provider health in one live webview. Its Subscriptions tab shows input, output, cache hits and misses per 5-hour and weekly Codex and Claude window.",
+					icon: new vscode.ThemeIcon("graph"),
+					command: command("llamacpp.openSessionReport", "Open Live Report"),
+				}),
+				new QuickAccessItem("usage.resetSession", "Reset Session Metrics", {
+					icon: new vscode.ThemeIcon("clear-all"),
+					command: command("llamacpp.resetSessionReport", "Reset Session Metrics"),
+				}),
+				...TOKEN_USAGE_PROVIDERS.map(provider => usageProviderItem(provider, usageProviderLabels[provider], tokenUsageHistory, providerMetrics[provider])),
+				experiments,
+				new QuickAccessItem("usage.clear", "Clear Usage History", {
+					tooltip: "Delete the locally recorded daily token statistics",
+					icon: new vscode.ThemeIcon("trash"),
+					command: command("llamacpp.clearTokenUsageHistory", "Clear Token Usage History"),
+				}),
+			],
 		});
 
 		// The subagent list as the subagent tool offers it; every entry opens the Subagents page, where models are
@@ -1253,7 +1325,7 @@ export class LlamaQuickActionsProvider implements vscode.TreeDataProvider<QuickA
 			const unavailableCount = profiles.filter(profile => profile.availability === "unavailable").length;
 			return new QuickAccessItem(`agents.${provider}`, label, {
 				description: `${availableCount} available${unavailableCount > 0 ? ` · ${unavailableCount} unavailable` : ""}`,
-				icon: new vscode.ThemeIcon(provider === "local" ? "vm" : provider === "codex" ? "hubot" : "cloud"),
+				icon: providerIcon(provider),
 				children: profiles.map(profile => {
 					const availability = profile.availability ?? "unknown";
 					const availabilityLabel = availability === "available"
@@ -1285,28 +1357,44 @@ export class LlamaQuickActionsProvider implements vscode.TreeDataProvider<QuickA
 		].filter((group): group is QuickAccessItem => group !== undefined);
 		const agents = new QuickAccessItem("agents", "Subagents", {
 			description: `${subagentProfiles.length} on the list${subagentNewCount > 0 ? ` · ${subagentNewCount} new` : ""}`,
-			tooltip: "Models the subagent tool offers, with their descriptions and reasoning. Open the Subagents page to add or remove models and change both.",
+			tooltip: `Models the subagent tool offers, with their descriptions and reasoning. Open the Subagents page to add or remove models and change both.${subagentNewCount > 0 ? "\nModels that appeared after your last change wait on the Subagents page until you add them." : ""}`,
 			icon: new vscode.ThemeIcon("organization"),
 			command: openSubagents,
-			children: [
-				new QuickAccessItem("agents.manage", "Manage Subagents", {
-					description: subagentNewCount > 0 ? `${subagentNewCount} new to review` : "Add, remove, reasoning",
-					tooltip: subagentNewCount > 0
-						? "Models that appeared after your last change wait on the Subagents page until you add them."
-						: "Add or remove subagent models, edit their descriptions and pick their reasoning.",
-					icon: new vscode.ThemeIcon("settings-gear"),
-					command: openSubagents,
-				}),
-				...subagentGroups,
-			],
+			children: subagentGroups,
 		});
 
-		const modelBehavior = new QuickAccessItem("modelBehavior", "Model Behavior", {
-			description: `${thinkingMode} / ${toolCallingMode} / ${knowledgeMode}`,
+		const contextGroup = new QuickAccessItem("modelsContext.context", "Context", {
+			description: `${formatCompactTokenCount(sharedContext)} shared · ${Math.round(compactionTargetRatio * 100)}% retained`,
+			icon: new vscode.ThemeIcon("symbol-numeric"),
+			children: [
+				new QuickAccessItem("apiProviders.sharedContext", "Shared Context", {
+					description: config.get<boolean>("sharedContextFollowCodex", false) === true
+						? `${formatCompactTokenCount(sharedContext)} · follows Codex Sol`
+						: formatCompactTokenCount(sharedContext),
+					tooltip: "One working context for Codex, Claude, Coco and Cursor. Each provider caps it to its real model window and uses it as the native auto-compaction threshold. It can follow the window of the newest Codex Sol model with a known window.",
+					icon: new vscode.ThemeIcon("symbol-numeric"),
+					command: command("llamacpp.openContextControl", "Open Provider Context Control"),
+				}),
+				new QuickAccessItem("apiProviders.switchContext", "Context on Model Switch", {
+					description: formatCompactTokenCount(resolveProviderSwitchContextTokens()),
+					tooltip: "Maximum context a model receives when it takes over a chat from another model. Only the newest turns that fit are transferred, so a switch does not replay the whole chat. Change it with the slider in Provider Context.",
+					icon: new vscode.ThemeIcon("arrow-swap"),
+					command: command("llamacpp.openContextControl", "Open Provider Context Control"),
+				}),
+				new QuickAccessItem("modelBehavior.compactionTarget", "Compaction Target", {
+					description: `${Math.round(compactionTargetRatio * 100)}% retained`,
+					tooltip: "Share of the message context, at most the soft input target, retained by proactive and overflow compaction. 25% is extreme compression and works best with DeepSeek AI summaries.",
+					icon: new vscode.ThemeIcon("fold-down"),
+					command: command("llamacpp.setCompactionTargetRatio", "Set Compaction Target"),
+				}),
+			],
+		});
+		const modelDefaults = new QuickAccessItem("modelsContext.defaults", "Model Defaults", {
+			description: `${modeLabel(THINKING_MODE_LABELS, thinkingMode)} · ${modeLabel(TOOL_CALLING_MODE_LABELS, toolCallingMode)}`,
 			icon: new vscode.ThemeIcon("settings-gear"),
 			children: [
-				new QuickAccessItem("modelBehavior.thinking", "Thinking", {
-					description: thinkingMode,
+				new QuickAccessItem("modelBehavior.thinking", "Thinking Mode", {
+					description: modeLabel(THINKING_MODE_LABELS, thinkingMode),
 					tooltip: "Global default. The native chat-session selector overrides it when available.",
 					icon: new vscode.ThemeIcon("lightbulb"),
 					command: command("llamacpp.setThinkingMode", "Set Thinking Mode"),
@@ -1317,37 +1405,33 @@ export class LlamaQuickActionsProvider implements vscode.TreeDataProvider<QuickA
 					icon: new vscode.ThemeIcon("symbol-numeric"),
 					command: command("llamacpp.setReasoningBudget", "Set Reasoning Budget"),
 				}),
-				new QuickAccessItem("modelBehavior.compactionTarget", "Compaction Target", {
-					description: `${Math.round(compactionTargetRatio * 100)}% retained`,
-					tooltip: "Share of the message context, at most the soft input target, retained by proactive and overflow compaction. 25% is extreme compression and works best with DeepSeek AI summaries.",
-					icon: new vscode.ThemeIcon("fold-down"),
-					command: command("llamacpp.setCompactionTargetRatio", "Set Compaction Target"),
-				}),
-				new QuickAccessItem("modelBehavior.toolCalling", "Tool Calling", {
-					description: toolCallingMode,
+				new QuickAccessItem("modelBehavior.toolCalling", "Tool Calling Mode", {
+					description: modeLabel(TOOL_CALLING_MODE_LABELS, toolCallingMode),
+					tooltip: "Classic sends full tool schemas; API Direct sends a compact prioritized subset to reduce token cost.",
 					icon: new vscode.ThemeIcon("tools"),
 					command: command("llamacpp.setToolCallingMode", "Set Tool Calling Mode"),
 				}),
-				new QuickAccessItem("modelBehavior.toolResults", "Tool Results", {
-					description: toolResultMode,
+				new QuickAccessItem("modelBehavior.toolResults", "Tool Result Format", {
+					description: modeLabel(TOOL_RESULT_MODE_LABELS, toolResultMode),
+					tooltip: "Auto prefers the OpenAI tool role and falls back to user text; Tool Role always uses the tool role; User Text always flattens results into user text.",
 					icon: new vscode.ThemeIcon("output"),
 					command: command("llamacpp.setToolResultMode", "Set Tool Result Mode"),
 				}),
 				new QuickAccessItem("modelBehavior.knowledge", "Knowledge Verification", {
-					description: knowledgeMode,
+					description: modeLabel(KNOWLEDGE_MODE_LABELS, knowledgeMode),
 					tooltip: "Controls when the model verifies changing external knowledge with primary sources.",
 					icon: new vscode.ThemeIcon("book"),
 					command: command("llamacpp.setKnowledgeMode", "Set Knowledge Verification"),
 				}),
 			],
 		});
+		const modelBehavior = new QuickAccessItem("modelsContext", "Models & Context", {
+			description: `${modeLabel(THINKING_MODE_LABELS, thinkingMode)} / ${modeLabel(TOOL_CALLING_MODE_LABELS, toolCallingMode)} / ${modeLabel(KNOWLEDGE_MODE_LABELS, knowledgeMode)}`,
+			icon: new vscode.ThemeIcon("settings-gear"),
+			children: [contextGroup, modelDefaults],
+		});
 
 		const memoryChildren = [
-			new QuickAccessItem("memory.open", "Shared Memory", {
-				description: memoryDescription,
-				icon: new vscode.ThemeIcon("database"),
-				command: command("llamacpp.openMemory", "Open Shared Memory"),
-			}),
 			new QuickAccessItem("memory.health", "Memory Health", {
 				description: "Stats · longest · duplicates",
 				tooltip: "Shows entry count, size distribution, the five longest entries and duplicate candidates (similarity ≥ 80%).",
@@ -1366,6 +1450,7 @@ export class LlamaQuickActionsProvider implements vscode.TreeDataProvider<QuickA
 		const memory = new QuickAccessItem("memory", "Memory", {
 			description: memoryDescription,
 			icon: new vscode.ThemeIcon("database"),
+			command: command("llamacpp.openMemory", "Open Shared Memory"),
 			children: memoryChildren,
 		});
 
@@ -1375,28 +1460,6 @@ export class LlamaQuickActionsProvider implements vscode.TreeDataProvider<QuickA
 				.filter(Boolean).join("\n"),
 			icon: new vscode.ThemeIcon("pulse"),
 			children: [
-				new QuickAccessItem("diagnostics.session", "Live Report", {
-					description: sessionSummary ?? "No turns",
-					tooltip: "Cache, performance, errors and provider health in one live webview. Its Subscriptions tab shows input, output, cache hits and misses per 5-hour and weekly Codex and Claude window.",
-					icon: new vscode.ThemeIcon("graph"),
-					command: command("llamacpp.openSessionReport", "Open Live Report"),
-				}),
-				new QuickAccessItem("diagnostics.resetSession", "Reset Session Metrics", {
-					icon: new vscode.ThemeIcon("clear-all"),
-					command: command("llamacpp.resetSessionReport", "Reset Session Metrics"),
-				}),
-				new QuickAccessItem("diagnostics.chatImages", "Chat Images Kept", {
-					description: `${Math.max(0, Math.round(Number(config.get("journalImageRetention", 100)) || 0))}`,
-					tooltip: "Images kept in the shared chat transcript used for model switches and reloads. Older screenshots are replaced with a short marker and their files are deleted, so a long chat does not load hundreds of images on the next request. Change it in Settings.",
-					icon: new vscode.ThemeIcon("files"),
-					command: command("workbench.action.openSettings", "Open Chat Image Retention Setting", "@id:llamacpp.journalImageRetention"),
-				}),
-				new QuickAccessItem("diagnostics.context", "Context Usage", {
-					description: lastContextUsage?.summary ?? "n/a",
-					tooltip: lastContextUsage?.breakdown,
-					icon: new vscode.ThemeIcon("pie-chart"),
-					command: command("llamacpp.openLatestLog", "Open Latest Log"),
-				}),
 				new QuickAccessItem("diagnostics.logs", "Logs", {
 					description: `file ${fileLoggingEnabled ? "on" : "off"} · stream ${streamChunkLoggingEnabled ? "on" : "off"}`,
 					icon: new vscode.ThemeIcon("file-text"),
@@ -1444,31 +1507,7 @@ export class LlamaQuickActionsProvider implements vscode.TreeDataProvider<QuickA
 			],
 		});
 
-		// Providers that are enabled but unreachable are hidden from Quick
-		// Access and reappear as soon as the availability probe reports them
-		// online again. The Providers group stays visible so the reason can
-		// be inspected in the Providers Manager.
-		const providerRoots = [
-			{ key: "local", item: local },
-			{ key: "deepseek", item: deepSeek },
-			{ key: "codex", item: codex },
-			{ key: "claude", item: claude },
-			{ key: "coco", item: buildCocoItem(
-				config.get<boolean>("enableCoco", true), this.getCocoStatus(),
-				config.get<number>("cocoContextLength", 128_000), view.metrics.get("coco"), sharedContext
-			) },
-		];
-		const visibleProviders = providerRoots
-			// Keep Coco's reconnect and setup controls visible when its runtime is unavailable.
-			.filter(({ key }) => key === "coco" || view.state(key) !== "offline")
-			.map(({ item }) => item);
-
-		let apiProfiles: readonly QuickAccessApiProvider[] = [];
-		try { apiProfiles = await this.getApiProviders(); }
-		catch {
-			apiProviders.description = "Profiles unavailable";
-			apiProviders.tooltip = "Unable to read API profiles. Open Providers Manager to check their configuration.";
-		}
+		const coco = buildCocoItem(cocoEnabled, this.getCocoStatus(), config.get<number>("cocoContextLength", 128_000), view.metrics.get("coco"), sharedContext);
 		const apiProfileItems = apiProfiles.map(profile => {
 			const key = `api-${profile.id}`;
 			return buildApiProfileItem(profile, view.state(key), view.metrics.get(key), view.snapshots.get(key)?.summary, sharedContext);
@@ -1476,10 +1515,63 @@ export class LlamaQuickActionsProvider implements vscode.TreeDataProvider<QuickA
 		const genericProviders = [...view.snapshots.values()]
 			.filter(snapshot => !["primary", "local", "deepseek", "codex", "claude", "coco"].includes(snapshot.sourceId) && !snapshot.sourceId.startsWith("api-") && snapshot.state !== "offline")
 			.map(buildProviderSnapshotItem);
+		const builtinProviders = [
+			{ key: "local", enabled: localServerEnabled },
+			{ key: "deepseek", enabled: deepSeekEnabled },
+			{ key: "codex", enabled: codexEnabled },
+			{ key: "claude", enabled: claudeEnabled },
+			{ key: "coco", enabled: cocoEnabled },
+		];
+		let onlineCount = 0;
+		let offlineCount = 0;
+		let checkingCount = 0;
+		for (const { key, enabled } of builtinProviders) {
+			if (!enabled) { continue; }
+			const state = view.state(key);
+			if (state === "online") { onlineCount++; }
+			else if (state === "offline" || state === "unconfigured" || state === "paused") { offlineCount++; }
+			else if (state === "checking" || state === undefined) { checkingCount++; }
+		}
+		const providerSummary = [`${onlineCount} online`];
+		if (offlineCount > 0) { providerSummary.push(`${offlineCount} offline`); }
+		if (checkingCount > 0) { providerSummary.push(`${checkingCount} checking`); }
+		if (apiProfiles.length > 0) { providerSummary.push(`${apiProfiles.length} API profile${apiProfiles.length === 1 ? "" : "s"}`); }
+		const providers = new QuickAccessItem("providers", "Providers", {
+			description: apiProfilesUnavailable ? "Profiles unavailable" : providerSummary.join(" · "),
+			icon: new vscode.ThemeIcon("server-environment"),
+			tooltip: apiProfilesUnavailable
+				? "Unable to read API profiles. Open Providers Manager to check their configuration."
+				: "Local, subscription and API model sources. API keys are stored in VS Code SecretStorage. Providers stay visible while offline so their setup and recovery actions remain reachable.",
+			children: [
+				local,
+				deepSeek,
+				codex,
+				claude,
+				coco,
+				...apiProfileItems,
+				...genericProviders,
+				new QuickAccessItem("providers.manage", "Manage API Providers…", {
+					description: apiProviderSummary.total > 0 ? `${apiProviderSummary.total} configured` : "Add, edit or remove",
+					icon: new vscode.ThemeIcon("server-process"),
+					command: command("llamacpp.openApiProviders", "Manage API Providers"),
+				}),
+				new QuickAccessItem("providers.refresh", "Refresh Models", {
+					icon: new vscode.ThemeIcon("refresh"),
+					command: command("llamacpp.refreshModels", "Refresh Models"),
+				}),
+			],
+		});
 		const updateStatus = this.dependencies.getUpdateStatus?.();
 		const remoteStatus = this.dependencies.getRemoteStatus?.();
-		return [apiProviders, ...apiProfileItems, ...visibleProviders, ...genericProviders, tokenUsage, experiments, agents, modelBehavior, memory,
-			...(remoteStatus ? [buildRemoteItem(remoteStatus)] : []), diagnostics,
-			...(updateStatus ? [buildUpdateItem(updateStatus, Date.now(), this.dependencies.getProviderUpdateStatus?.())] : [])];
+		return [
+			providers,
+			agents,
+			usage,
+			modelBehavior,
+			memory,
+			...(remoteStatus ? [buildRemoteItem(remoteStatus)] : []),
+			diagnostics,
+			...(updateStatus ? [buildUpdateItem(updateStatus, Date.now(), this.dependencies.getProviderUpdateStatus?.())] : []),
+		];
 	}
 }

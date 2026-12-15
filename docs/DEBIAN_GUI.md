@@ -9,21 +9,21 @@ so the VSIX installation and subsequent reloads can be tested manually.
 Build the GUI image from the repository:
 
 ```powershell
-docker build -f Dockerfile.gui -t ai-agent-bridge-debian-gui .
+docker build -f Dockerfile.gui -t subharness-debian-gui .
 ```
 
 Use the Linux x64 VSIX from the latest release. The file is named
-`llama-vscode-chat-<version>-linux-x64.vsix`; replace `<version>` below with the
-downloaded version:
+`llama-vscode-chat-v<version>-linux-x64.vsix`; replace `<version>` below with the
+release version without the leading `v` (for example `2.3.0`):
 
 ```powershell
 $version = "<version>"
-$vsix = (Resolve-Path ".\llama-vscode-chat-${version}-linux-x64.vsix").Path
-docker run -d --name ai-agent-bridge-debian-gui --shm-size=1g `
+$vsix = (Resolve-Path ".\llama-vscode-chat-v${version}-linux-x64.vsix").Path
+docker run -d --name subharness-debian-gui --shm-size=1g `
   -p 127.0.0.1:6080:6080 `
-  --mount "type=volume,source=ai-agent-bridge-debian-gui-home,target=/home/node" `
-   --mount "type=bind,source=$vsix,target=/packages/llama-vscode-chat-${version}-linux-x64.vsix,readonly" `
-  ai-agent-bridge-debian-gui
+  --mount "type=volume,source=subharness-debian-gui-home,target=/home/node" `
+   --mount "type=bind,source=$vsix,target=/packages/llama-vscode-chat-v${version}-linux-x64.vsix,readonly" `
+  subharness-debian-gui
 ```
 
 Open [the Debian desktop](http://127.0.0.1:6080/vnc.html?autoconnect=true&resize=scale).
@@ -37,7 +37,7 @@ credential folders are not mounted.
 
 1. In VS Code, open **Extensions** and its **…** menu.
 2. Choose **Install from VSIX…** and select
-   `/packages/llama-vscode-chat-<version>-linux-x64.vsix`.
+   `/packages/llama-vscode-chat-v<version>-linux-x64.vsix`.
 3. Run **Developer: Reload Window**.
 4. Open the SubHarness chat in the secondary side bar. The SubHarness icon in
    the activity bar opens Quick Access, the control tree.
@@ -63,9 +63,9 @@ reproduces the read-only application case.
 ## Stop, resume and diagnose
 
 ```powershell
-docker stop ai-agent-bridge-debian-gui
-docker start ai-agent-bridge-debian-gui
-docker logs --tail 20 ai-agent-bridge-debian-gui
+docker stop subharness-debian-gui
+docker start subharness-debian-gui
+docker logs --tail 20 subharness-debian-gui
 ```
 
 Desktop, VNC and VS Code logs are under `~/gui-logs`. Removing the container

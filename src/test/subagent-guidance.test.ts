@@ -12,6 +12,7 @@ import {
 	blockedSubagentModel,
 	unavailableSubagentModelProfiles,
 	applySubagentModelChange,
+	resolveSubagentModelSettings,
 	getSubagentCandidates,
 	parseSubagentModelSettings,
 	setSubagentModelSettings,
@@ -326,7 +327,7 @@ suite("subagent model guidance", () => {
 
 		test("descriptions and reasoning reach the list and reset to the provider's own", () => {
 			let settings = applySubagentModelChange({}, getSubagentCandidates(), { label: "GPT-6-Luna (Codex)", useWhen: "  Code searches\nand  checks. ", reasoning: "HIGH" });
-			assert.deepStrictEqual(settings, { "GPT-6-Luna (Codex)": { useWhen: "Code searches and checks", reasoning: "high" } });
+			assert.deepStrictEqual(settings, { "GPT-6-Luna (Codex)": { useWhen: "Code searches and checks", reasoning: "high", id: "codex::gpt-6-luna" } });
 			assert.ok(!subagentListConfigured(settings), "a description alone does not fix the list");
 			setSubagentModelSettings(settings);
 			const luna = getSubagentModelProfiles().find(profile => profile.label === "GPT-6-Luna (Codex)");
@@ -336,9 +337,37 @@ suite("subagent model guidance", () => {
 			assert.strictEqual(subagentReasoningSetting("codex::gpt-6.3-astra"), undefined);
 
 			settings = applySubagentModelChange(settings, getSubagentCandidates(), { label: "GPT-6-Luna (Codex)", useWhen: "Small steps." });
-			assert.deepStrictEqual(settings, { "GPT-6-Luna (Codex)": { reasoning: "high" } }, "the provider's own text is not stored");
+			assert.deepStrictEqual(settings, { "GPT-6-Luna (Codex)": { reasoning: "high", id: "codex::gpt-6-luna" } }, "the provider's own text is not stored");
 			settings = applySubagentModelChange(settings, getSubagentCandidates(), { label: "GPT-6-Luna (Codex)", reasoning: null });
 			assert.deepStrictEqual(settings, {}, "Auto removes the entry");
+		});
+
+		test("an entry follows a model its provider renamed", () => {
+			setSubagentModelSettings({ "Flash 1017 (OpenCode)": { enabled: true, reasoning: "max" }, "Flash (DeepSeek)": { enabled: false } });
+			setSubagentModelProfiles("api", [
+				{ id: "cursor::opus", label: "Opus (Cursor)", provider: "api", useWhen: "Paid", defaultEnabled: false },
+				{ id: "opencode::flash", label: "Flash 1214 (OpenCode)", provider: "api", useWhen: "Included" },
+			]);
+			assert.ok(labels().includes("Flash 1214 (OpenCode)"), "the new build date keeps the model on the list");
+			assert.strictEqual(subagentReasoningSetting("opencode::flash"), "max");
+			assert.strictEqual(getSubagentCandidates().find(candidate => candidate.profile.label === "Flash 1214 (OpenCode)")?.isNew, false);
+			assert.deepStrictEqual(Object.keys(resolveSubagentModelSettings()).sort(), ["Flash (DeepSeek)", "Flash 1214 (OpenCode)"]);
+
+			const next = applySubagentModelChange(subagentModelSettings(), getSubagentCandidates(), { label: "Flash 1214 (OpenCode)", reasoning: "high" });
+			assert.deepStrictEqual(next["Flash 1214 (OpenCode)"], { enabled: true, reasoning: "high", id: "opencode::flash" }, "the page writes it under the new name with the id");
+			assert.ok(!("Flash 1017 (OpenCode)" in next));
+
+			setSubagentModelSettings(next);
+			setSubagentModelProfiles("api", [{ id: "opencode::flash", label: "Flash Turbo (OpenCode)", provider: "api", useWhen: "Included" }]);
+			assert.ok(labels().includes("Flash Turbo (OpenCode)"), "with an id any new name follows");
+
+			setSubagentModelSettings({ "Pro 1017 (OpenCode)": { enabled: true } });
+			setSubagentModelProfiles("api", [
+				{ id: "opencode::pro-a", label: "Pro 1214 (OpenCode)", provider: "api", useWhen: "Included" },
+				{ id: "opencode::pro-b", label: "Pro 1215 (OpenCode)", provider: "api", useWhen: "Included" },
+			]);
+			assert.ok(!labels().some(label => label.startsWith("Pro ")), "two equally close names: no guess");
+			assert.ok("Pro 1017 (OpenCode)" in resolveSubagentModelSettings(), "the entry stays as missing");
 		});
 
 		test("forgets a model and ignores malformed settings", () => {

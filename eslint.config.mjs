@@ -36,16 +36,6 @@ export default tseslint.config(
 		}
 	},
 	{
-		files: ['scripts/debian/**/*.cjs'],
-		languageOptions: {
-			sourceType: 'commonjs',
-			globals: {
-				require: 'readonly', exports: 'readonly', process: 'readonly', setTimeout: 'readonly', console: 'readonly'
-			}
-		},
-		rules: { '@typescript-eslint/no-require-imports': 'off' }
-	},
-	{
 		plugins: {
 			'@stylistic': stylistic
 		},

@@ -6,6 +6,7 @@ import { CONFIG_SECTION } from "../constants";
 import {
 	applySubagentModelChange,
 	getSubagentCandidates,
+	resolveSubagentModelSettings,
 	setSubagentModelSettings,
 	subagentListConfigured,
 	subagentModelSettings,
@@ -68,9 +69,11 @@ export function buildSubagentManagerState(
 	models: readonly ModelInfoLike[]
 ): SubagentManagerState {
 	const modelById = new Map(models.map(model => [model.id, model]));
+	// An entry of a renamed model counts for it under its new name and is not listed as missing.
+	const resolved = resolveSubagentModelSettings(settings, candidates.map(candidate => candidate.profile));
 	const rows = candidates.map((candidate): SubagentManagerRow => {
 		const profile = candidate.profile;
-		const setting = settings[profile.label];
+		const setting = resolved[profile.label];
 		const info = modelById.get(profile.id);
 		const thinking = info ? thinkingOptions(info) : undefined;
 		const autoLevel = info ? subagentThinking(info) ?? thinking?.default : undefined;
@@ -94,7 +97,7 @@ export function buildSubagentManagerState(
 		};
 	});
 	const labels = new Set(candidates.map(candidate => candidate.profile.label));
-	const missing = Object.entries(settings)
+	const missing = Object.entries(resolved)
 		.filter(([label]) => !labels.has(label))
 		.map(([label, setting]) => ({ label, enabled: setting.enabled === true }));
 	return {

@@ -18,8 +18,9 @@ policy and source-oriented tool guidance.
 Adaptive is the default. Strict mode is intentionally more expensive because it
 can produce additional web and source tool calls.
 
-Change the mode from Quick Access under **Model Behavior**, run
-`SubHarness: Set Knowledge Verification`, or use settings JSON:
+Change the mode from Quick Access → **Models & Context** → **Model Defaults** →
+**Knowledge Verification**, run `SubHarness: Set Knowledge Verification`, or use
+settings JSON:
 
 ```json
 {

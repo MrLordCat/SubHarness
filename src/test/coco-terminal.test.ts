@@ -3,7 +3,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import * as vscode from "vscode";
-import { CocoTerminalManager, collapseProgress, directoryForCd, looksLikeInputPrompt, POWERSHELL_UTF8_COMMAND, shellPrepareCommand, type CocoTerminalHost } from "../coco/terminal-manager";
+import { CocoTerminalManager, collapseProgress, directoryForCd, looksLikeInputPrompt, POWERSHELL_UTF8_COMMAND, shellPrepareCommand, TERMINAL_RG_MAX_COLUMNS, writeTerminalRipgrepConfig, type CocoTerminalHost } from "../coco/terminal-manager";
 import { selectCocoChatTools } from "../coco/terminal-tools";
 import { CocoTurnBridge } from "../coco/turn-bridge";
 
@@ -273,6 +273,38 @@ suite("Coco interactive terminals", () => {
 		now = 200;
 		assert.strictEqual(manager.closeOwner("a"), 1);
 		assert.strictEqual(manager.closeOwner("a"), 0);
+	});
+
+	test("agent terminals get a ripgrep config that cuts long lines and keeps the user's own", async () => {
+		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "terminal-rg-"));
+		try {
+			const plain = writeTerminalRipgrepConfig(path.join(dir, "a"), undefined);
+			assert.ok(plain);
+			const lines = fs.readFileSync(plain, "utf8").split("\n").filter(line => line && !line.startsWith("#"));
+			assert.deepStrictEqual(lines, [`--max-columns=${TERMINAL_RG_MAX_COLUMNS}`, "--max-columns-preview"]);
+
+			const user = path.join(dir, "user-rc");
+			fs.writeFileSync(user, "--smart-case\n--hidden\n");
+			const merged = fs.readFileSync(writeTerminalRipgrepConfig(path.join(dir, "b"), user)!, "utf8");
+			assert.match(merged, /^--smart-case\n--hidden\n#[^\n]*\n--max-columns=500\n--max-columns-preview\n$/);
+
+			fs.writeFileSync(user, "-M\n2000\n");
+			assert.strictEqual(fs.readFileSync(writeTerminalRipgrepConfig(path.join(dir, "c"), user)!, "utf8"), "-M\n2000\n", "the user's own limit wins");
+			assert.ok(writeTerminalRipgrepConfig(path.join(dir, "d"), path.join(dir, "missing")), "an unreadable user config is skipped");
+		} finally {
+			fs.rmSync(dir, { recursive: true, force: true });
+		}
+
+		const withEnv = new CocoTerminalManager(host, 20, undefined, "Chat", { env: { RIPGREP_CONFIG_PATH: "/tmp/rgrc" } });
+		try {
+			const pending = withEnv.run({ command: "rg x" }, source.token);
+			await new Promise<void>(resolve => setImmediate(resolve));
+			assert.deepStrictEqual(host.terminals.at(-1)?.options.env, { GIT_PAGER: "cat", PAGER: "cat", RIPGREP_CONFIG_PATH: "/tmp/rgrc" });
+			host.complete(host.commands.length - 1);
+			await pending;
+		} finally {
+			withEnv.dispose();
+		}
 	});
 
 	test("automatically reuses an idle shell after a failed command without a terminalId", async () => {

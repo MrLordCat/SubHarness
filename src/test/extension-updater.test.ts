@@ -168,12 +168,14 @@ suite("Extension updater", () => {
 		const latest = parseLatestRelease(release("1.20.0", new Uint8Array([1])), "win32", "x64");
 		const base = { currentVersion: "1.19.3", mode: "notify" as const, checking: false, installing: false };
 		const item = buildUpdateItem({ ...base, lastCheckAt: 0, latest, available: true }, 2 * 3_600_000);
+		assert.strictEqual(item.label, "Updates");
 		assert.strictEqual(item.description, "v1.19.3 · update 1.20.0 available");
 		const children = new Map(item.children!.map(child => [child.id!.replace("llamacpp.quickAccess.", ""), child]));
-		assert.strictEqual(children.get("update.current")?.description, "1.19.3");
+		assert.ok(!children.has("update.current"), "the installed version stays on the root row");
 		assert.strictEqual(children.get("update.lastCheck")?.description, "2 h ago · latest 1.20.0");
 		assert.strictEqual(children.get("update.check")?.command?.command, "llamacpp.checkForUpdates");
 		assert.strictEqual(children.get("update.install")?.command?.command, "llamacpp.installUpdate");
+		assert.strictEqual(children.get("update.mode")?.label, "SubHarness Updates");
 		assert.strictEqual(children.get("update.mode")?.description, "Notify");
 		const never = buildUpdateItem({ ...base, available: false });
 		assert.strictEqual(never.description, "v1.19.3 · not checked yet");
@@ -182,5 +184,30 @@ suite("Extension updater", () => {
 		assert.strictEqual(pending.children!.find(child => child.id?.endsWith("update.reload"))?.command?.command, "workbench.action.reloadWindow");
 		const cooling = buildUpdateItem({ ...base, lastCheckAt: 0, manualCheckAt: MANUAL_CHECK_COOLDOWN_MS, latest, available: false }, 60_000);
 		assert.strictEqual(cooling.children!.find(child => child.id?.endsWith("update.check"))?.description, "again in 4 min");
+	});
+
+	test("a Marketplace build leaves updates to VS Code", async () => {
+		const messages: string[] = [];
+		let fetches = 0, pageOpens = 0;
+		const updater = new ExtensionUpdater({
+			state: memento(), storageDir: root, currentVersion: "2.3.0", platform: "win32", arch: "x64",
+			mode: () => "install", distribution: "marketplace",
+			fetch: async () => { fetches++; return new Response("{}"); },
+			openExtensionPage: async () => { pageOpens++; },
+			ui: ui(messages),
+		});
+		updater.start();
+		const internals = updater as unknown as { timer?: unknown; startTimer?: unknown };
+		assert.strictEqual(internals.timer, undefined, "start() schedules no automatic check");
+		assert.strictEqual(internals.startTimer, undefined, "start() schedules no startup check");
+		assert.strictEqual(updater.automaticCheckDue(), false);
+		await updater.check(true);
+		assert.strictEqual(pageOpens, 1);
+		assert.strictEqual(fetches, 0);
+		assert.match(messages[0], /VS Code Marketplace/);
+		assert.strictEqual(await updater.install(true), false);
+		assert.strictEqual(fetches, 0);
+		assert.strictEqual(updater.status.distribution, "marketplace");
+		updater.dispose();
 	});
 });

@@ -1,14 +1,7 @@
-# API Providers
-
-> **Renamed in 1.14.2**: the manager is now the unified **Providers Manager** —
-> Local LLM, DeepSeek, Codex, Claude, and custom API profiles share one window.
-> Offline providers are hidden from Quick Access and reappear when they come
-> back online; the reason for being offline is shown in the manager.
-
 SubHarness can load models from multiple OpenAI-compatible HTTP APIs at
 the same time. Profiles are managed from:
 
-`Quick Access → Providers → Providers Manager`
+`Quick Access → Providers → Manage API Providers…`
 
 Each enabled profile contributes its discovered models to the SubHarness chat
 model picker alongside Local LLM and DeepSeek.
@@ -43,12 +36,12 @@ Choosing a model updates the current chat without sending a message.
 
 ### Cursor billing
 
-Cursor balance and budget integration was removed in 1.17.15. The Admin API
-requires additional administrative access that ordinary chat credentials do not
-provide. Quick Access and Providers Manager do not display a Cursor balance or
-request an Admin token, and no background budget requests are made.
-Check billing in the Cursor dashboard. Chat keys, models, context settings and
-per-request token metrics continue to work independently of billing access.
+Cursor billing is not shown: its Admin API needs administrative access that
+ordinary chat credentials do not provide. Quick Access and the Providers
+Manager do not display a Cursor balance, request an Admin token, or make
+background budget requests; use the Cursor dashboard. Chat keys, models,
+context settings and per-request token metrics work independently of billing
+access.
 
 ### Cursor official API
 
@@ -82,14 +75,15 @@ message and code, with credentials redacted, instead of only `status error`.
 
 Cursor models advertise **Tools** and **Vision**, so the chat gives them its
 tools and attached images. The SDK requires Node.js
-22.13 or newer in the extension
-host and its supported platform package (Windows x64, Linux/macOS x64 or arm64).
-It loads only when Cursor is used; the JSONL store avoids a node:sqlite dependency.
-On unsupported hosts the Cloud Agents transport remains a chat-only fallback
-and the models do not advertise Tools. Cancelling stops the active SDK run;
-profile/key changes and stale tool results cannot resume another conversation.
-Compatible gateways remain ordinary OpenAI-compatible profiles. There is no
-separate Cursor enable setting or key store.
+22.13 or newer in the extension host. SubHarness is released only for Windows
+x64 and Linux x64 on Node 22; other SDK platform packages (macOS x64/arm64,
+Linux arm64) are not packaged or validated. The SDK loads only when Cursor is
+used; the JSONL store avoids a node:sqlite dependency. On unsupported hosts the
+Cloud Agents transport remains a chat-only fallback and the models do not
+advertise Tools. Cancelling stops the active SDK run; profile/key changes and
+stale tool results cannot resume another conversation. Compatible gateways
+remain ordinary OpenAI-compatible profiles. There is no separate Cursor enable
+setting or key store.
 
 Cursor SDK sessions stay warm between user messages and restore completed
 native checkpoints after reload, using an atomic disk binding in addition to
@@ -131,9 +125,9 @@ cannot read usage" and a used-up window arrives as an ordinary 429 error.
   and its reasoning levels, which become the **Thinking Effort** picker; the
   picked level is sent as `reasoning_effort`.
 - **Working context.** Like Cursor, an OpenCode profile follows the shared
-  working context of Codex, Claude and Coco (Provider Context → Shared
-  Context), capped by the model's window, instead of its own slider; switching
-  between them keeps the same context size.
+  working context of Codex, Claude and Coco (Quick Access → Models & Context →
+  Context → Shared Context), capped by the model's window, instead of its own
+  slider; switching between them keeps the same context size.
 - **Requests.** Go asks other agents to identify themselves and to keep one
   session per conversation for routing and prompt caching. Every request sends
   `User-Agent: SubHarness/<version> (…)` and `x-opencode-session:

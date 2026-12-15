@@ -2,15 +2,21 @@
 
 # SubHarness for VS Code
 
-Formerly **AI Agent Bridge**. The repository moved from
-`MrLordCat/ai-agent-bridge` to `MrLordCat/SubHarness`; old links redirect.
+An AI coding agent in one VS Code chat for the subscriptions and models you
+already have: Codex with your ChatGPT plan, Claude with your Claude plan,
+Cursor, Snowflake Coco, OpenCode Go, DeepSeek, OpenAI-compatible APIs and
+local llama.cpp servers. Pick any of them for the next message: the chat keeps
+one working context across models, runs its tools with approval prompts and
+hands bounded steps to subagents on cheaper models. Quick Access puts
+connections, model settings and diagnostics in one sidebar.
 
-One agent chat in VS Code for your AI subscriptions and models: Codex with a
-ChatGPT account, Claude, Cursor, Snowflake Coco, OpenCode Go, DeepSeek, custom
-APIs and local llama.cpp servers. The chat runs its own tools with approval prompts,
-hands work to subagents on cheaper models and keeps one working context when
-you switch models. Quick Access puts connections, model settings and
-diagnostics in one sidebar.
+**Quick start:** [install](#install) SubHarness, open **Quick Access** from the
+SubHarness icon in the activity bar, sign in to a source under **Providers**,
+then pick its model in the chat in the secondary side bar.
+
+SubHarness is an independent open-source project, not affiliated with OpenAI,
+Anthropic, Cursor, Snowflake, DeepSeek or OpenCode. Codex and Claude run
+through their official clients (Codex CLI, Claude Code) with your own sign-in.
 
 [![GitHub release](https://img.shields.io/github/v/release/MrLordCat/SubHarness?label=release)](https://github.com/MrLordCat/SubHarness/releases/latest)
 [![License](https://img.shields.io/github/license/MrLordCat/SubHarness)](LICENSE)
@@ -52,11 +58,15 @@ Open Chat in Editor** opens the same chat as an editor tab.
   included, waits for Keep or Undo. `changes_diff` gives the agent, or a
   reviewer subagent, the same changes as a diff.
 - **One working context.** Switching models hands the conversation over,
-  compacted when it is too long. A long chat cleans itself: over its budget
-  (200,000 tokens by default, `llamacpp.chatContextBudget`), stale tool results
+  compacted when it is too long. A long chat cleans itself when a request
+  would fill 90% of the model's context window or the `llamacpp.chatContextBudget`
+  cap (1,048,576 tokens by default), whichever is lower: stale tool results
   and then older turns leave the model's context, and the full history stays
-  in the chat. You do not need to start a new chat. The counter shows the
-  prompt size against the window, **cache N%** the prompt-cache hit.
+  in the chat. You do not need to start a new chat. Cleaning brings the history
+  down to about 60% of that ceiling, at most 70% of
+  `llamacpp.providerSwitchContextTokens`; the budget is at least 64,000 tokens,
+  and 0 turns cleaning off. The counter shows the prompt size against the
+  window, **cache N%** the prompt-cache hit.
 - **Chats in the background.** Several chats run at once. The header badge
   counts running, waiting and finished chats, and the system notifies you when
   a turn finishes or needs an approval while VS Code is not focused.
@@ -70,8 +80,8 @@ Open Chat in Editor** opens the same chat as an editor tab.
 - **Everyday work:** attachments and pasted images, editing sent messages,
   queued messages while the agent works, chat history, and clickable file
   links in answers.
-- **Diagnostics.** Session Quality and Live Report show usage, cache, context
-  and slow steps.
+- **Live Report.** Shows usage, cache, context and slow steps in a live
+  webview, with a Health tab for provider checks.
 
 | Model picker | Subscription limits | Context settings |
 | :---: | :---: | :---: |
@@ -83,32 +93,59 @@ See [the chat guide](docs/CHAT.md).
 
 ## Install
 
-Requires **VS Code 1.131+** on Windows x64 or Linux x64.
+Requires **VS Code 1.131+** on Windows x64, macOS (Apple silicon or Intel) or
+Linux (x64 or arm64). Other platforms get the extension without the Cursor
+provider.
 
-1. Download your platform's VSIX from [Releases](https://github.com/MrLordCat/SubHarness/releases/latest).
-2. Open Extensions → **…** → **Install from VSIX…**, or use the CLI:
+Download the VSIX for your platform from
+[Releases](https://github.com/MrLordCat/SubHarness/releases/latest), named
+`llama-vscode-chat-v<version>-<platform>.vsix` (`win32-x64`, `darwin-arm64`,
+`darwin-x64`, `linux-x64` or `linux-arm64`). Open Extensions → **…** →
+**Install from VSIX…**, or run
+`code --install-extension llama-vscode-chat-v<version>-win32-x64.vsix`, then
+**Developer: Reload Window**. This copy updates itself from GitHub; see
+[Updates](#updates). A VS Code Marketplace listing is planned.
 
-   ```sh
-   # Windows x64
-   code --install-extension llama-vscode-chat-v2.2.7-win32-x64.vsix
-   # Linux x64
-   code --install-extension llama-vscode-chat-v2.2.7-linux-x64.vsix
-   ```
+Each source you enable needs its own account or key: a ChatGPT account
+for Codex, a Claude account for Claude, a DeepSeek API key, a Snowflake
+connection for Coco (with the Snowflake VS Code extension installed), a
+nodividin.ee account with Remote access for Remote, or an API key for an API
+profile. The Cursor SDK needs Node.js 22.13+ in the extension host; Coco's
+automatic SDK transport needs Node.js 22.22+ and uses ACP on older hosts.
+Codex CLI and the Claude runtime are downloaded on first use.
 
-3. Run **Developer: Reload Window**.
+### First run
+
+1. Click the **SubHarness** icon in the activity bar to open **Quick Access**.
+2. Open **Providers** and enable or sign in to the sources you need. Run
+   **SubHarness: Sign In to Codex Subscription** (downloads the Codex CLI if
+   needed), **SubHarness: Sign In to Claude Subscription** (downloads the
+   Claude runtime if needed), **SubHarness: Configure DeepSeek**, or add an API
+   profile under **Providers → Manage API Providers…**.
+3. Run **SubHarness: Refresh Models** and pick a model in the chat's model
+   picker.
+4. Open the SubHarness chat in the secondary side bar and send a message.
 
 ### Updates
 
-The extension checks the latest GitHub release every 5 hours (30 minutes after
-a check that could not reach GitHub) and offers a newer version. Manual checks
-ask GitHub at most once every 5 minutes. The **SubHarness** group in Quick
-Access shows the installed version and the time of the last check. It also has
-**Check for Updates**, **Install Update** and the **Automatic Updates** mode.
-The setting `llamacpp.autoUpdate` is `notify` (default), `install` (download,
-verify and install, then offer a reload) or `off` (manual checks only). The
-package is downloaded only from this repository's releases and is installed
-only when its SHA-256 digest matches the release. An older release never
-replaces a newer local build.
+A VSIX from GitHub Releases updates itself. It checks the latest GitHub release
+every 5 hours (30 minutes after a check that could not reach GitHub) and offers
+a newer version; manual checks ask GitHub at most once every 5 minutes. Quick
+Access → **Updates** shows the installed version and the time of the last
+check, with **Check for Updates**, **Install Update** and the automatic update
+mode (**SubHarness Updates**). The setting `llamacpp.autoUpdate` is `notify`
+(default), `install` (download, verify and install, then offer a reload) or
+`off` (manual checks only). The package is downloaded only from this
+repository's releases and is installed only when its SHA-256 digest matches the
+release. An older release never replaces a newer local build.
+
+**Provider Runtime Updates** checks once a day for newer Claude Code,
+Snowflake and OpenAI Codex extensions that your enabled providers use and for
+the Codex CLI that SubHarness downloaded. A copy from the VS Code Marketplace,
+once it is published, will update through VS Code instead, and its **SubHarness
+Updates** row will open the extension's page.
+
+### Upgrading from older versions
 
 Versions before 2.0.5 do not recognize the new repository name: install the
 latest release once from [Releases](https://github.com/MrLordCat/SubHarness/releases/latest),
@@ -116,19 +153,20 @@ then updates arrive as before.
 
 ## Connect a model
 
-Open **SubHarness: Open Sidebar**, enable the sources you need, configure
-one below, then run **SubHarness: Refresh Models**. Select its model in the
+Open **Quick Access** from the SubHarness icon in the activity bar, enable the
+sources under **Providers**, configure one below, then run **SubHarness:
+Refresh Models** (or **Providers → Refresh Models**). Select its model in the
 chat's model picker.
 
 | Source | Setup |
 | --- | --- |
-| Local llama.cpp / compatible server | Start the server, then run **Set Local Server URL** |
-| Custom API, including OpenRouter, Cloudflare and Cursor | Quick Access → **Providers Manager** → add a profile and API key |
-| OpenCode Go | **Providers Manager** → preset **OpenCode Go** → personal API key from the OpenCode Console; `llamacpp.openCodeModels` picks the models (DeepSeek V4.1 Flash by default) |
-| DeepSeek | Run **Configure DeepSeek** and enter the API key |
-| Codex with a ChatGPT account | Run **Sign In to Codex Subscription**; without the OpenAI extension or `codex` on PATH it offers to download the official Codex CLI |
-| Claude | The VSIX includes its platform runtime; run **Sign In to Claude Subscription** (the Claude Code extension is not needed) |
-| Snowflake Coco | Install the Snowflake extension, configure a CLI connection, then check Quick Access → **Coco** |
+| Local llama.cpp / compatible server | Start the server, then run **Set Local Server URL** (`Providers → Local LLM`) |
+| Custom API, including OpenRouter, Cloudflare and Cursor | **Providers → Manage API Providers…** → add a profile and API key |
+| OpenCode Go | **Manage API Providers…** → preset **OpenCode Go** → personal API key from the OpenCode Console; `llamacpp.openCodeModels` picks the models (DeepSeek V4.1 Flash by default) |
+| DeepSeek | Run **Configure DeepSeek** and enter the API key (`Providers → DeepSeek`) |
+| Codex with a ChatGPT account | Run **Sign In to Codex Subscription**. It checks `llamacpp.codexCliPath`, the CLI bundled with the OpenAI extension, the downloaded Codex CLI and `codex` on PATH, and offers to download the official Codex CLI when none is found |
+| Claude | Uses your own Claude Code installation and your own Claude sign-in; run **Sign In to Claude Subscription**. The runtime downloads from npm on first use (the Claude Code extension is not needed); **Providers → Claude → Claude Runtime** shows when it is missing |
+| Snowflake Coco | Install the Snowflake extension, configure a CLI connection, then check **Providers → Coco** |
 
 Command names above use the **SubHarness:** prefix. Accounts, model access
 and server availability are required separately. API keys are stored in VS Code
@@ -140,7 +178,7 @@ Codex keeps every credential, thread and limit window under `CODEX_HOME`
 (`~/.codex` by default). Adding an account gives it its own home and its own
 Codex process, so both logins coexist.
 
-Open Quick Access → **Codex** → **ChatGPT Accounts** and pick **Add Account…**:
+Open Quick Access → **Providers** → **Codex** → **ChatGPT Accounts** and pick **Add Account…**:
 enter a short id (`work`) and a name, and the window offers to reload. After the
 reload the ChatGPT sign-in page opens by itself, and the new account is already
 the active one. The same group holds everything afterwards:
@@ -183,10 +221,11 @@ it ran on (`GPT-6-Luna (Codex 2)`).
 Claude works the same way. Claude Code keeps the login, its state and the
 sessions of an account under one config folder (`~/.claude` by default), so an
 added account gets its own `CLAUDE_CONFIG_DIR` (`~/.claude-<id>`), and every
-Claude process of that account runs with it. Quick Access → **Claude** →
-**Add Claude Account…** asks for an id and a name, reloads the window and opens
-the sign-in by itself; **Claude Accounts** then holds Sign In, Sign Out and
-Remove for each account and selects the active one. By hand:
+Claude process of that account runs with it. Quick Access → **Providers** →
+**Claude** → **Claude Accounts** → **Add Account…** asks for an id and a name,
+reloads the window and opens the sign-in by itself; **Claude Accounts** then
+holds Sign In, Sign Out and Remove for each account and selects the active
+one. By hand:
 
 ```json
 "llamacpp.claudeAccounts": [
@@ -212,6 +251,40 @@ close them. Images and reasoning choices depend on the connected runtime.
 Coco keeps conversation sessions across requests and reloads and reports
 native token and cache usage. See [Coco setup and behavior](docs/COCO.md).
 
+## Privacy
+
+SubHarness itself collects no telemetry or analytics. Provider SDKs and CLIs
+it starts (Codex CLI, Claude Code, Cursor SDK, Snowflake SDK) follow their own
+vendors' policies.
+
+The extension sends network requests only to:
+
+- the model providers you enable: a local llama.cpp server (on your machine),
+  DeepSeek, Codex (ChatGPT/OpenAI), Claude (Anthropic), Cursor, Snowflake
+  Coco, OpenCode Go or your API profiles;
+- the GitHub Releases API for self-updates of a GitHub VSIX copy;
+- the VS Code Marketplace extension query for provider runtime updates;
+- the npm registry when downloading the Codex CLI or Claude runtime;
+- `remote.nodividin.ee` and `id.nodividin.ee` (sign-in), only while Remote is
+  on. Remote is off by default and
+  makes no network connection while off. Chats and saved copies are
+  end-to-end encrypted (X25519, Ed25519, HKDF, AES-GCM); the relay only routes
+  sealed envelopes and stores sealed blobs, so it sees connection metadata but
+  not chat content. See [Remote](docs/REMOTE.md).
+
+Agent tools such as `fetch_webpage` can access the network when the model asks
+them to.
+
+Data stays local. API keys, tokens and Remote device keys are stored in VS Code
+SecretStorage. Chats, Keep/Undo snapshots, attachments and chat history are
+stored in VS Code workspace storage. Logs (`logs/*.jsonl`), shared memory,
+session state, usage history, the downloaded Codex CLI and the Claude runtime
+are stored in the extension's global storage. Subscription sign-in is handled
+by Codex CLI and Claude Code's own login. To show whether a Claude account is
+signed in, the extension only checks that Claude Code's credentials file exists
+and reads the account id from `.claude.json`; it never reads, stores or sends
+Codex or Claude tokens.
+
 ## Documentation
 
 - Chat: [the chat guide](docs/CHAT.md), [agent instructions](docs/AGENT-INSTRUCTIONS.md),
@@ -224,7 +297,7 @@ native token and cache usage. See [Coco setup and behavior](docs/COCO.md).
   [diagnostics](docs/RELIABILITY_DIAGNOSTICS.md).
 - Development: [architecture](docs/ARCHITECTURE.md), [Quick Access](docs/QUICK_ACCESS.md),
   [Debian desktop in Docker](docs/DEBIAN_GUI.md), [work plan](docs/WORK_PLAN_AGENTS.md).
-- [Changelog](CHANGELOG.md) · [Release notes](docs/RELEASE_NOTES.md).
+- [Security policy](SECURITY.md) · [Contributing](CONTRIBUTING.md) · [Changelog](CHANGELOG.md) · [Release notes](docs/RELEASE_NOTES.md).
 
 ## Development
 
@@ -232,16 +305,16 @@ See [development and release workflow](docs/DEVELOPMENT_WORKFLOW.md) and
 [provider contracts](docs/ARCHITECTURE.md#provider-contracts) for the current
 maintenance contracts.
 
-**Latest release: 2.2.8. Current build: 2.2.8.**
+**Latest release: 2.3.0. Current build: 2.3.0.**
 
 ```sh
 npm ci
 npm run compile
 npm run check:metadata
 npm run lint
-npm test              # 1908 extension-host tests passed on VS Code 1.143.1 in the 2.2.8 build
+npm test              # 1921 extension-host tests passed on VS Code 1.143.1 in the 2.3.0 build
 npm run package       # builds the local VSIX
-code --install-extension ./llama-vscode-chat-2.2.8.vsix --force
+code --install-extension ./llama-vscode-chat-2.3.0.vsix --force
 ```
 
 The extension ID is `mrlordcat.llama-vscode-chat`; settings and commands retain

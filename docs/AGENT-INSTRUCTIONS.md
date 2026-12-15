@@ -2,6 +2,8 @@
 
 These instructions apply to sessions using the SubHarness chat. Work as a careful engineer: research first, then act, then verify.
 
+This file is reference text, not loaded by the extension automatically. Copy or adapt it as your global or custom instructions (for example in `llamacpp.customSystemPrompt` or your agent instruction files).
+
 ## 1. Memory — save and use it (required)
 
 Memory is the main asset. You must **initiate** saving yourself — do not wait to be asked. At the end of each significant piece of work, ask: "what is worth remembering here?" — and save it.

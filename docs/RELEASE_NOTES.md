@@ -1,11 +1,14 @@
-# SubHarness 2.2.8
+# SubHarness 2.3.0
 
-A patch release on the 2.2 line: a **Subagents** page to choose which models
-subagents use, with their descriptions and reasoning; a daily check for
-updates of the provider extensions and the downloaded Codex CLI; and a fix for
-compaction summaries that a summary model answered instead of writing.
+A stable release that tidies up SubHarness before its VS Code Marketplace
+listing: a simpler Quick Access where providers that need attention stay
+visible, packages for macOS and Linux arm64, fixes for starred models and the
+second Claude account disappearing, for subagent models a provider renamed
+and for a window freeze caused by agent searches, and documentation rewritten
+for new users.
 
-Earlier notes: [2.2.7](https://github.com/MrLordCat/SubHarness/blob/9da3de3/docs/RELEASE_NOTES.md),
+Earlier notes: [2.2.8](https://github.com/MrLordCat/SubHarness/blob/c141ba4/docs/RELEASE_NOTES.md),
+[2.2.7](https://github.com/MrLordCat/SubHarness/blob/9da3de3/docs/RELEASE_NOTES.md),
 [2.2.6](https://github.com/MrLordCat/SubHarness/blob/dc656f9/docs/RELEASE_NOTES.md),
 [2.2.5](https://github.com/MrLordCat/SubHarness/blob/46a66c6/docs/RELEASE_NOTES.md),
 [2.2.4](https://github.com/MrLordCat/SubHarness/blob/0503d556de2d108f88fec738a8b9dc40f5f70794/docs/RELEASE_NOTES.md),
@@ -18,50 +21,70 @@ Every change is listed in the [changelog](https://github.com/MrLordCat/SubHarnes
 
 ## Upgrade notes
 
-- 2.0.5 and later offer 2.2.8 at their next update check; Quick Access →
+- 2.0.5 and later offer 2.3.0 at their next update check; Quick Access →
   **SubHarness** → **Install Update** installs it right away. Versions before
   2.0.5 need one manual install from
   https://github.com/MrLordCat/SubHarness/releases/latest
-  (`llama-vscode-chat-v2.2.8-win32-x64.vsix` or
-  `llama-vscode-chat-v2.2.8-linux-x64.vsix`), then **Developer: Reload
+  (`llama-vscode-chat-v2.3.0-<platform>.vsix`), then **Developer: Reload
   Window**.
-- Paid per-use API models (Cursor and other gateways) leave the subagent list.
-  If your agents used one as a subagent, add it again on the **Subagents**
-  page.
+- Quick Access rows moved: providers are under **Providers**, usage and the
+  Live Report under **Usage**, context and model defaults under **Models &
+  Context**, and the update rows under **Updates**.
+- **SubHarness: Manage Primary Server** is gone; set the local server with
+  **Set Local Server URL**. **Set Primary API Key** is now **Set Local Server
+  API Key**.
+- The approval rules `llamacpp.chat.dangerousCommands` count only in your
+  user settings now. If you kept your own rules in a workspace's
+  `.vscode/settings.json`, move them to your user settings.
 - The Remote web client is unchanged; nodividin.ee needs no new client.
 
-## Subagents
+## Quick Access
 
-- The **Subagents** page (Quick Access → **Subagents**, or **SubHarness:
-  Subagents**) lists every model of every provider. Add a model to the
-  subagent list or remove it, for example a DeepSeek API model without
-  balance; rewrite the description the main agent reads to choose a model;
-  pick the reasoning level a subagent runs with. Auto keeps the deepest level
-  for Codex and DeepSeek and the provider's default for the others.
-- Until your first change the list holds the newest Codex Luna and Terra,
-  DeepSeek, Claude, OpenCode Go and local models. After it, models that appear
-  later stay off until you add them; the page and Quick Access count them as
-  new. Codex Sol, Astra and older versions can now be added too.
-- Quick Access → **Subagents** shows the models on the list with their
-  availability and reasoning and their description in the tooltip; a click
-  opens the page.
+- Eight groups: **Providers** (Local LLM, DeepSeek, Codex, Claude, Coco, your
+  API profiles, **Manage API Providers…**, **Refresh Models**),
+  **Subagents**, **Usage** (Live Report, usage by provider, Experiments),
+  **Models & Context** (Context and Model Defaults, with readable mode
+  names), **Memory**, **Remote**, **Diagnostics** and **Updates**.
+- A provider that is off, offline, not signed in or missing its runtime stays
+  in the list with its state and the actions that fix it, instead of
+  disappearing.
+- Claude accounts sit under **Claude Accounts**, like **ChatGPT Accounts**
+  for Codex. Context settings are no longer repeated for every provider, and
+  the report window is called **Live Report** everywhere.
 
-## Provider updates
+## Fixes
 
-- Once a day SubHarness checks the Claude Code, Snowflake and OpenAI Codex
-  extensions of enabled providers and the Codex CLI it downloaded. Provider
-  extensions do not update themselves when VS Code's automatic extension
-  updates are off, and an old Codex CLI does not list new models: GPT-6.3
-  Astra needs Codex CLI 0.177.3 or later.
-- One notification offers **Update**, **Later** and **Skip These Versions**.
-  Quick Access → **SubHarness** → **Provider Updates** shows the state and
-  checks on demand; `llamacpp.providerUpdates` turns the daily check off.
+- Starred models and the second Claude account sometimes vanished from the
+  model picker. A provider whose model list fails to load keeps its last list
+  for up to 30 minutes, a Claude login that seems gone is checked again
+  before the account counts as signed out, and a starred model that is not
+  available now stays in the picker, dimmed, under **Starred, unavailable
+  now**.
+- With a second Codex or Claude account active, the provider list showed the
+  first account's state, for example "not signed in" while the second account
+  worked.
+- A model its provider renamed fell off the subagent list: OpenCode renamed
+  DeepSeek V4.1 Flash 1017 to 1214. Subagent choices now follow the model.
+- An agent's search over a minified file could freeze the VS Code window.
+  The chat's terminals now cut `rg` lines over 500 characters.
+- Security: a repository's `.vscode/settings.json` could replace or empty the
+  approval rules for dangerous terminal commands; they are read from your
+  user settings only.
 
-## Compaction
+## Platforms
 
-- A summary model (OpenCode DeepSeek, a Codex model) sometimes answered the
-  newest turns of the chat instead of summarizing them, and compaction fell
-  back with "compaction summary is missing required sections". The request to
-  write the summary now follows the evidence, headings written as
-  `# Objective`, `**Objective**` or `Objective:` are accepted, and the log
-  keeps the start of a rejected answer.
+- Packages for macOS (Apple silicon and Intel) and Linux arm64 join Windows
+  x64 and Linux x64, and the update check picks the package for your
+  platform. The macOS packages pass the test suite in CI; they have not been
+  tried by hand on a Mac yet, so please report problems.
+- The release also builds the VS Code Marketplace packages (marked Preview);
+  they are published later. A Marketplace copy will update through VS Code
+  and never check GitHub.
+
+## Documentation
+
+- The README opens with a quick start for new users and has a Privacy
+  section: SubHarness itself sends no telemetry. The Cursor and shared
+  context guides are in English, the architecture guide covers Remote, and
+  defaults and Quick Access paths are corrected throughout.
+- Coco, provider probes and web tools identify themselves as SubHarness.

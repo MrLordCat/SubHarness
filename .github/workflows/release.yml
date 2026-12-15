@@ -46,3 +46,26 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+
+  # VS Code Marketplace through Trusted Publishing (OIDC): the publisher mrlordcat has a policy for this repository
+  # and this workflow file, so no token is stored. Off until the repository variable MARKETPLACE_PUBLISH is "true".
+  marketplace:
+    needs: release
+    if: vars.MARKETPLACE_PUBLISH == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: marketplace-vsix-*
+          path: marketplace
+          merge-multiple: true
+      - run: npx vsce publish --oidc --packagePath marketplace/*.vsix

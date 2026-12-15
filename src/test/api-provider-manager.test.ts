@@ -33,7 +33,7 @@ suite("API provider manager", () => {
 		const html = renderApiProviderManagerHtml({ profiles: [], providers: [] });
 		assert.match(html, /No custom API providers yet/);
 		assert.match(html, /Add provider/);
-		assert.match(html, /Refresh models/);
+		assert.match(html, /Refresh Models/);
 	});
 
 	test("renders built-in provider controls with real command actions", () => {

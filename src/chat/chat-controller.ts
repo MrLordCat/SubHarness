@@ -53,6 +53,7 @@ import type {
 	ChatProviderQuota,
 	ChatQueuedMessage,
 	ChatQuestion,
+	ChatModelGroup,
 	ChatQuestionAnswer,
 	ChatQuestionRequest,
 	ChatRunState,
@@ -61,6 +62,7 @@ import type {
 	ChatSessionMeta,
 	ChatSignInOffer,
 	ChatStructuredPart,
+	ChatUnavailableFavorite,
 	ChatSubagentRun,
 	ChatTextKind,
 	ChatToolGroup,
@@ -196,6 +198,16 @@ const LAST_MODEL_KEY = "llamacpp.chat.lastModel";
 /** Starred model ids; kept in the global state, so every workspace shares them. */
 const FAVORITE_MODELS_KEY = "llamacpp.chat.favoriteModels";
 const FAVORITE_MODELS_LIMIT = 200;
+/** Name and provider group of each starred model when it was last listed, so a star of a missing model stays readable. */
+const FAVORITE_MODEL_INFO_KEY = "llamacpp.chat.favoriteModelInfo";
+
+interface FavoriteModelInfo { name: string; provider: string }
+
+function sameFavoriteInfo(left: Record<string, FavoriteModelInfo>, right: Record<string, FavoriteModelInfo>): boolean {
+	const keys = Object.keys(left);
+	return keys.length === Object.keys(right).length
+		&& keys.every(id => right[id]?.name === left[id].name && right[id]?.provider === left[id].provider);
+}
 /** Reasoning level per model id. */
 const THINKING_KEY = "llamacpp.chat.thinking";
 const SESSION_ID = /^[A-Za-z0-9-]{1,64}$/;
@@ -3762,6 +3774,54 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 		this._broadcastModels();
 	}
 
+	/**
+	 * Starred models the providers do not list now, with the name and group they had when last listed.
+	 * Remembers those names on the way; nothing is reported before the first catalog arrives.
+	 */
+	private _unavailableFavorites(groups: readonly ChatModelGroup[]): ChatUnavailableFavorite[] {
+		const favorites = this._favoriteModels();
+		if (favorites.length === 0 || groups.length === 0) {
+			return [];
+		}
+		const memento = this._deps.globalState ?? this._deps.state;
+		const stored = memento.get<unknown>(FAVORITE_MODEL_INFO_KEY);
+		const known: Record<string, FavoriteModelInfo> = {};
+		if (stored && typeof stored === "object" && !Array.isArray(stored)) {
+			for (const [id, value] of Object.entries(stored as Record<string, unknown>)) {
+				const info = value as { name?: unknown; provider?: unknown } | null;
+				if (typeof info?.name === "string" && typeof info.provider === "string") {
+					known[id] = { name: info.name, provider: info.provider };
+				}
+			}
+		}
+		const listed = new Map<string, FavoriteModelInfo>();
+		for (const group of groups) {
+			for (const model of group.models) {
+				listed.set(model.id, { name: model.name, provider: group.provider });
+			}
+		}
+		const next: Record<string, FavoriteModelInfo> = {};
+		const unavailable: ChatUnavailableFavorite[] = [];
+		for (const id of favorites) {
+			const current = listed.get(id);
+			if (current) {
+				next[id] = current;
+				continue;
+			}
+			const last = known[id];
+			if (last) {
+				next[id] = last;
+			}
+			unavailable.push({ id, name: last?.name ?? id, provider: last?.provider ?? "" });
+		}
+		if (!sameFavoriteInfo(next, known)) {
+			void Promise.resolve(memento.update(FAVORITE_MODEL_INFO_KEY, next)).catch(error => {
+				this._log("chat.favorites.save_failed", { message: errorMessage(error) });
+			});
+		}
+		return unavailable;
+	}
+
 	/** The remembered level when the model still offers it; otherwise the provider's default applies. */
 	private _thinkingFor(modelId: string | undefined): string | undefined {
 		const model = modelId === undefined ? undefined : this._models.find(candidate => candidate.id === modelId);
@@ -4073,11 +4133,12 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 		const draft = remote ? undefined : this._draft(runtime.meta.id);
 		const contextSettings = remote ? undefined : this._contextSettings();
 		const selected = remote ? this._modelFor(runtime) : this._selectedModelId;
+		const groups = groupModels(this._models);
 		return {
 			type: "init",
 			session: { ...runtime.meta },
 			messages: runtime.messages.map(message => viewMessage(message, runtime.running?.message === message)),
-			models: groupModels(this._models),
+			models: groups,
 			selectedModelId: selected,
 			run: this._runState(runtime),
 			tools: this._toolGroups(),
@@ -4092,6 +4153,7 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 			signIn: remote ? [] : this._signInOffers(),
 			...(contextSettings ? { contextSettings } : {}),
 			favoriteModels: this._favoriteModels(),
+			unavailableFavorites: this._unavailableFavorites(groups),
 			subagents: this._subagentViews(runtime),
 			alwaysAllowed: remote ? [] : this._alwaysAllowedKinds(),
 			remoteEnabled: this._remoteEnabled(),
@@ -4153,13 +4215,16 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 	}
 
 	private _broadcastModels(): void {
+		const groups = groupModels(this._models);
+		const unavailableFavorites = this._unavailableFavorites(groups);
 		this._broadcast({
 			type: "models",
-			models: groupModels(this._models),
+			models: groups,
 			selectedModelId: this._selectedModelId,
 			selectedThinking: this._thinkingFor(this._selectedModelId),
 			signIn: this._signInOffers(),
 			favoriteModels: this._favoriteModels(),
+			unavailableFavorites,
 		});
 		// Each remote viewer sees the model of the chat it has open.
 		for (const client of this._remoteClients) {
@@ -4169,8 +4234,8 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 			}
 			const selected = this._modelFor(runtime);
 			this._postRemote(client, {
-				type: "models", models: groupModels(this._models), selectedModelId: selected, selectedThinking: this._thinkingFor(selected),
-				signIn: [], favoriteModels: this._favoriteModels(),
+				type: "models", models: groups, selectedModelId: selected, selectedThinking: this._thinkingFor(selected),
+				signIn: [], favoriteModels: this._favoriteModels(), unavailableFavorites,
 			});
 		}
 	}

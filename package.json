@@ -2,13 +2,29 @@
 	"name": "llama-vscode-chat",
 	"publisher": "mrlordcat",
 	"displayName": "SubHarness",
-	"description": "One agent chat in VS Code for your AI subscriptions: Codex, Claude, Cursor, Snowflake Coco, DeepSeek and local models, with tools, subagents, shared context, memory and diagnostics.",
+	"description": "AI coding agent in one chat for your Codex (ChatGPT) and Claude subscriptions, DeepSeek, OpenCode Go, Cursor, Snowflake Coco, OpenAI-compatible APIs and local llama.cpp models, with subagents, shared context, memory and remote access.",
 	"icon": "assets/logo.png",
+	"preview": true,
+	"pricing": "Free",
+	"keywords": [
+		"ai",
+		"agent",
+		"coding agent",
+		"codex",
+		"chatgpt",
+		"claude",
+		"deepseek",
+		"opencode",
+		"llama.cpp",
+		"local llm",
+		"subagents",
+		"mcp"
+	],
 	"repository": {
 		"type": "git",
 		"url": "https://github.com/MrLordCat/SubHarness.git"
 	},
-	"version": "2.2.8",
+	"version": "2.3.0",
 	"engines": {
 		"vscode": "^1.131.0",
 		"node": ">=20"
@@ -116,7 +132,8 @@
 						"\\b(?:drop\\s+(?:table|database|schema)|truncate\\s+table)\\b",
 						"\\b(?:taskkill|Stop-Process|pkill|killall)\\b[^\\n;&|]*\\bcode(?:\\.exe)?\\b"
 					],
-					"markdownDescription": "Regular expressions (case-insensitive) for terminal commands that the SubHarness chat runs only after you allow them in the chat. Every other tool call runs without asking. Remove an entry to stop asking for it, or add patterns for commands you want to confirm. **Always allow** on an approval card skips one rule without removing it; see `#llamacpp.chat.alwaysAllow#`."
+					"scope": "application",
+					"markdownDescription": "Regular expressions (case-insensitive) for terminal commands that the SubHarness chat runs only after you allow them in the chat. Every other tool call runs without asking. Remove an entry to stop asking for it, or add patterns for commands you want to confirm. **Always allow** on an approval card skips one rule without removing it; see `#llamacpp.chat.alwaysAllow#`. Only your user settings count: a workspace's `.vscode/settings.json` cannot change these rules."
 				},
 				"llamacpp.chat.alwaysAllow": {
 					"type": "array",
@@ -231,6 +248,10 @@
 							"reasoning": {
 								"type": "string",
 								"description": "Reasoning level for subagent runs, one the model offers (for example high, xhigh or max). Without it Codex and DeepSeek use their deepest level and other models their default."
+							},
+							"id": {
+								"type": "string",
+								"description": "The model's id, written by the Subagents page, so the entry stays with the model when its provider renames it."
 							}
 						},
 						"additionalProperties": false
@@ -291,7 +312,7 @@
 					"type": "string",
 					"scope": "machine",
 					"default": "",
-					"description": "Optional path to the Codex CLI executable. Empty uses the CLI bundled with the official OpenAI VS Code extension, then falls back to codex on PATH."
+					"description": "Optional path to the Codex CLI executable. Empty uses the CLI bundled with the official OpenAI VS Code extension, then the Codex CLI downloaded by SubHarness (Install or Update Codex CLI), then codex on PATH."
 				},
 				"llamacpp.codexAccounts": {
 					"type": "array",
@@ -387,26 +408,26 @@
 					"default": 900000,
 					"minimum": 65536,
 					"maximum": 4000000,
-					"description": "Maximum serialized VS Code conversation characters sent in one Codex turn. Older middle messages are omitted first, leaving headroom below the Codex app-server hard input limit."
+					"description": "Maximum serialized SubHarness conversation characters sent in one Codex turn. Older middle messages are omitted first, leaving headroom below the Codex app-server hard input limit."
 				},
 				"llamacpp.codexMaxToolResultChars": {
 					"type": "number",
 					"default": 12000,
 					"minimum": 1024,
 					"maximum": 100000,
-					"description": "Maximum characters retained from each historical VS Code tool result before Codex conversation serialization. Preserves more user and assistant history in long chats."
+					"description": "Maximum characters retained from each historical SubHarness tool result before Codex conversation serialization. Preserves more user and assistant history in long chats."
 				},
 				"llamacpp.codexDeferNonCoreTools": {
 					"type": "boolean",
 					"default": true,
-					"description": "Keep core coding tools immediately visible to Codex and load uncommon Copilot tool schemas on demand through Codex tool search. Reduces repeated prompt tokens when many tools are installed."
+					"description": "Keep core coding tools immediately visible to Codex and load uncommon extension, MCP and chat tool schemas on demand through Codex tool search. Reduces repeated prompt tokens when many tools are installed."
 				},
 				"llamacpp.codexMaxOutputTokens": {
 					"type": "number",
 					"default": 32768,
 					"minimum": 1024,
 					"maximum": 131072,
-					"description": "Output reserve advertised to VS Code for Codex models. Codex still applies the selected model and subscription limits."
+					"description": "Output reserve advertised by SubHarness for Codex models. Codex still applies the selected model and subscription limits."
 				},
 				"llamacpp.codexReasoningEffort": {
 					"type": "string",
@@ -451,7 +472,7 @@
 				"llamacpp.enableClaudeSubscription": {
 					"type": "boolean",
 					"default": true,
-					"description": "Advertise Claude subscription models through the official Claude Agent SDK. Built-in Claude Code tools are disabled; actions are delegated to native VS Code Chat tools."
+					"description": "Advertise Claude subscription models through the official Claude Agent SDK. Built-in Claude Code tools are disabled; actions are delegated to SubHarness chat tools."
 				},
 				"llamacpp.claudeAccounts": {
 					"type": "array",
@@ -516,12 +537,12 @@
 					"type": "string",
 					"scope": "machine",
 					"default": "",
-					"description": "Absolute path to the Claude Code CLI binary. Leave empty to use the binary bundled with the official 'anthropic.claude-code' extension."
+					"description": "Absolute path to the Claude Code CLI binary. Leave empty to use the binary from the official 'anthropic.claude-code' extension, then the Agent SDK platform package, then the matching Claude Code runtime downloaded from npm on first use (or with Install Claude Runtime)."
 				},
 				"llamacpp.claudeCacheKeepAliveEnabled": {
 					"type": "boolean",
 					"default": true,
-					"description": "Keep the Anthropic prompt cache warm while you are idle. A minimal turn refreshes the largest eligible prefix above 100k tokens. Pauses when the 5-hour usage snapshot is unknown, stale, or at least 90% used. Runtime state and the last result are visible in Session Quality."
+					"description": "Keep the Anthropic prompt cache warm while you are idle. A minimal turn refreshes the largest eligible prefix above 100k tokens. Pauses when the 5-hour usage snapshot is unknown, stale, or at least 90% used. Runtime state and the last result are visible in Live Report."
 				},
 				"llamacpp.claudeCacheKeepAliveMs": {
 					"type": "number",
@@ -607,7 +628,7 @@
 				"llamacpp.modelFamily": {
 					"type": "string",
 					"default": "llama",
-					"description": "Model family advertised to VS Code Chat. Use auto to infer from model id, or set a value like qwen, llama, mistral, deepseek, gemma, or phi."
+					"description": "Model family advertised to SubHarness chat and model metadata. Use auto to infer from model id, or set a value like qwen, llama, mistral, deepseek, gemma, or phi."
 				},
 				"llamacpp.modelListCacheTtlMs": {
 					"type": "number",
@@ -638,7 +659,7 @@
 				"llamacpp.deepSeekCompactionSummary": {
 					"type": "boolean",
 					"default": false,
-					"description": "Use deepseek-v4-flash to generate a semantic summary when the extension compacts local or DeepSeek HTTP chat history. Each compaction makes a separate paid DeepSeek API request. Disabled by default; failures safely fall back to deterministic local summarization. Claude and Codex keep their provider-native compaction paths."
+					"description": "Use the DeepSeek API (deepseek-v4-flash) to generate a semantic summary when the extension compacts local or DeepSeek HTTP chat history. Each compaction makes a separate paid DeepSeek API request. Disabled by default; failures safely fall back to deterministic local summarization. For SubHarness chat compaction, llamacpp.chat.compactionModel chooses the summary writer; Claude and Codex keep their provider-native compaction paths."
 				},
 				"llamacpp.accurateTokenCounting": {
 					"type": "boolean",
@@ -767,7 +788,7 @@
 					"default": 0.72,
 					"minimum": 0.4,
 					"maximum": 0.9,
-					"description": "Diagnostic only: lower reference point for the hard input target shown in logs and the dashboard. Compaction itself uses a single soft scheme (see autoCompact)."
+					"description": "Diagnostic only: lower reference point for the hard input target shown in logs and the Live Report. Compaction itself uses a single soft scheme (see autoCompact)."
 				},
 				"llamacpp.compactKeepLastTurns": {
 					"type": "number",
@@ -790,7 +811,7 @@
 					],
 					"default": "notify",
 					"scope": "application",
-					"description": "Automatic updates from the GitHub releases of MrLordCat/SubHarness, stable and patch releases. Automatic checks run at most every 5 hours, 30 minutes after a check that could not reach GitHub. Only versions newer than the installed one are offered, so a local development build is never replaced by an older release."
+					"description": "Automatic updates of the VSIX from the GitHub releases of MrLordCat/SubHarness, stable and patch releases. Automatic checks run at most every 5 hours, 30 minutes after a check that could not reach GitHub. Only versions newer than the installed one are offered, so a local development build is never replaced by an older release. A copy installed from the VS Code Marketplace updates through VS Code, and this setting has no effect there."
 				},
 				"llamacpp.providerUpdates": {
 					"type": "string",
@@ -965,7 +986,7 @@
 					"default": 16384,
 					"minimum": 256,
 					"maximum": 65536,
-					"description": "Maximum hidden reasoning tokens for compatible local servers. light uses up to 512, balanced up to 2048, and high/deep/auto use this cap. DeepSeek uses high/max effort instead of this numeric value."
+					"description": "Maximum hidden reasoning tokens for compatible local servers. light uses up to 512, balanced up to 2048, and deep/auto use this cap. DeepSeek uses high/max effort instead of this numeric value."
 				},
 				"llamacpp.preserveThinking": {
 					"type": "boolean",
@@ -985,7 +1006,7 @@
 				"llamacpp.memoryEnabled": {
 					"type": "boolean",
 					"default": true,
-					"description": "Enable shared durable memory across chats, workspaces, local models, and DeepSeek."
+					"description": "Enable shared durable memory across chats, workspaces and every provider and model."
 				},
 				"llamacpp.memoryAutoInject": {
 					"type": "boolean",
@@ -1104,12 +1125,12 @@
 				"title": "SubHarness: Open Sidebar"
 			},
 			{
-				"command": "llamacpp.manage",
-				"title": "SubHarness: Manage Primary Server"
-			},
-			{
 				"command": "llamacpp.setLocalServerUrl",
 				"title": "SubHarness: Set Local Server URL"
+			},
+			{
+				"command": "llamacpp.setApiKey",
+				"title": "SubHarness: Set Local Server API Key"
 			},
 			{
 				"command": "llamacpp.toggleLocalServer",
@@ -1133,7 +1154,7 @@
 			},
 			{
 				"command": "llamacpp.setDeepSeekContextLength",
-				"title": "SubHarness: Set DeepSeek Maximum Context"
+				"title": "SubHarness: Set DeepSeek Provider Context"
 			},
 			{
 				"command": "llamacpp.toggleCodexSubscription",
@@ -1245,15 +1266,11 @@
 			},
 			{
 				"command": "llamacpp.setClaudeContextLength",
-				"title": "SubHarness: Set Shared Working Context"
+				"title": "SubHarness: Set Claude Provider Context"
 			},
 			{
 				"command": "llamacpp.openContextControl",
 				"title": "SubHarness: Open Provider Context Control"
-			},
-			{
-				"command": "llamacpp.setApiKey",
-				"title": "SubHarness: Set Primary API Key"
 			},
 			{
 				"command": "llamacpp.openSettings",
@@ -1341,7 +1358,7 @@
 			},
 			{
 				"command": "llamacpp.openSessionReport",
-				"title": "SubHarness: Open Session Quality Report"
+				"title": "SubHarness: Open Live Report"
 			},
 			{
 				"command": "llamacpp.resetSessionReport",
@@ -1397,8 +1414,19 @@
 			},
 			{
 				"command": "llamacpp.toggleClaudeCacheKeepAlive",
-				"title": "SubHarness: Toggle Claude Cache Keep-Alive",
-				"category": "SubHarness"
+				"title": "SubHarness: Toggle Claude Cache Keep-Alive"
+			},
+			{
+				"command": "llamacpp.toggleClaudeCacheKeepAliveIgnoreUsageLimit",
+				"title": "SubHarness: Toggle Claude Ignore Usage-Limit Pause"
+			},
+			{
+				"command": "llamacpp.toggleCodexCacheKeepAlive",
+				"title": "SubHarness: Toggle Codex Cache Keep-Alive"
+			},
+			{
+				"command": "llamacpp.toggleCodexCacheKeepAliveIgnoreUsageLimit",
+				"title": "SubHarness: Toggle Codex Ignore Usage-Limit Pause"
 			}
 		],
 		"menus": {
@@ -1438,14 +1466,14 @@
 				{
 					"command": "llamacpp.chat.addSelection",
 					"when": "editorHasSelection",
-					"group": "9_aiAgentBridge@1"
+					"group": "9_subharness@1"
 				}
 			],
 			"explorer/context": [
 				{
 					"command": "llamacpp.chat.addFile",
 					"when": "!explorerResourceIsFolder",
-					"group": "9_aiAgentBridge@1"
+					"group": "9_subharness@1"
 				}
 			]
 		}
@@ -1479,7 +1507,7 @@
 		"@vscode/dts": "^0.4.1",
 		"@vscode/test-cli": "^0.0.15",
 		"@vscode/test-electron": "^3.1.0",
-		"@vscode/vsce": "4.0.0",
+		"@vscode/vsce": "4.1.1",
 		"esbuild": "^0.28.2",
 		"eslint": "^10.8.1",
 		"marked": "^18.2.1",

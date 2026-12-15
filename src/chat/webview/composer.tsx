@@ -11,6 +11,7 @@ import {
 	type ChatRunState,
 	type ChatSignInOffer,
 	type ChatToolGroup,
+	type ChatUnavailableFavorite,
 } from "../shared/protocol";
 import { ContextIndicator } from "./context-popup";
 import { formatQuotaExhausted, parseUriList, type CacheHitLabel } from "./format";
@@ -58,6 +59,8 @@ interface ComposerProps {
 	onSelectModel: (modelId: string) => void;
 	/** Starred models; the picker opens on them. */
 	favoriteModels?: string[];
+	/** Starred models no provider lists right now. */
+	unavailableFavorites?: ChatUnavailableFavorite[];
 	onSetFavoriteModel?: (modelId: string, favorite: boolean) => void;
 	onSelectThinking: (value: string) => void;
 	onRefreshQuota: () => void;
@@ -120,6 +123,7 @@ export function Composer({
 	onStop,
 	onSelectModel,
 	favoriteModels,
+	unavailableFavorites,
 	onSetFavoriteModel,
 	onSelectThinking,
 	onRefreshQuota,
@@ -401,6 +405,7 @@ export function Composer({
 							onRefreshQuota={onRefreshQuota}
 							onSelectModel={onSelectModel}
 							favorites={favoriteModels}
+							unavailableFavorites={unavailableFavorites}
 							onSetFavorite={onSetFavoriteModel}
 							signIn={signIn}
 							onSignIn={onSignIn}

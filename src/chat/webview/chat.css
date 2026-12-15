@@ -1825,6 +1825,22 @@ body.vscode-light {
 	opacity: 0.6;
 }
 
+/* Starred models no provider lists now: readable, not choosable; the star still unstars them. */
+.picker-option.picker-option-unavailable {
+	cursor: default;
+	opacity: 0.6;
+}
+
+.picker-option.picker-option-unavailable:hover {
+	background: none;
+}
+
+.picker-option-provider {
+	flex: 0 0 auto;
+	color: var(--vscode-descriptionForeground);
+	font-size: 11px;
+}
+
 .picker-option {
 	display: flex;
 	align-items: center;

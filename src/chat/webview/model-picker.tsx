@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "preact/hooks";
-import type { ChatModelEntry, ChatModelGroup, ChatProviderQuota, ChatSignInOffer } from "../shared/protocol";
+import type { ChatModelEntry, ChatModelGroup, ChatProviderQuota, ChatSignInOffer, ChatUnavailableFavorite } from "../shared/protocol";
 import { OPEN_MODEL_PICKER_EVENT } from "./events";
 import { exhaustedWindow, formatQuotaExhausted, formatQuotaSummary, formatQuotaTitle, quotaSeverity } from "./format";
 import { matchesQuery, popupPlacement, useDismiss, useKeepInView } from "./popup";
@@ -12,6 +12,8 @@ interface ModelPickerProps {
 	onSelectModel: (modelId: string) => void;
 	/** Starred model ids; when one is available the picker opens on them. */
 	favorites?: string[];
+	/** Starred models no provider lists right now; shown dimmed so a star does not seem lost. */
+	unavailableFavorites?: ChatUnavailableFavorite[];
 	onSetFavorite?: (modelId: string, favorite: boolean) => void;
 	/** Subscriptions to sign in to, listed below the models. */
 	signIn?: ChatSignInOffer[];
@@ -56,7 +58,7 @@ function favoritesFilter(models: readonly ChatModelGroup[], favorites: ReadonlyS
 	return selectedModelId === undefined ? favorites : new Set([...favorites, selectedModelId]);
 }
 
-export function ModelPicker({ models, selectedModelId, quota, onRefreshQuota, onSelectModel, favorites, onSetFavorite, signIn, onSignIn }: ModelPickerProps) {
+export function ModelPicker({ models, selectedModelId, quota, onRefreshQuota, onSelectModel, favorites, unavailableFavorites, onSetFavorite, signIn, onSignIn }: ModelPickerProps) {
 	const instanceId = useId();
 	const [open, setOpen] = useState(false);
 	const [placement, setPlacement] = useState<"above" | "below">("above");
@@ -290,6 +292,29 @@ export function ModelPicker({ models, selectedModelId, quota, onRefreshQuota, on
 							);
 						})}
 						{flat.length === 0 ? <div class="picker-empty">No models match</div> : null}
+						{!query && onSetFavorite && unavailableFavorites && unavailableFavorites.length > 0 ? (
+							// Not part of the arrow-key list: these rows cannot be chosen until their provider lists them again.
+							<div class="picker-group picker-group-unavailable" role="group" aria-label="Starred, unavailable now">
+								<div class="picker-group-label">
+									<span class="picker-group-name">Starred, unavailable now</span>
+								</div>
+								{unavailableFavorites.map(entry => (
+									<div
+										key={entry.id}
+										class="picker-option picker-option-unavailable"
+										role="option"
+										aria-selected={false}
+										aria-disabled="true"
+										title={`${entry.name}${entry.provider ? ` · ${entry.provider}` : ""}: its provider does not list it right now (signed out, limit or a failed check).`}
+									>
+										<span class="picker-option-name">{entry.name}</span>
+										{entry.provider ? <span class="picker-option-provider">{entry.provider}</span> : null}
+										<FavoriteStar name={entry.name} favorite={true} onToggle={favorite => onSetFavorite(entry.id, favorite)} />
+										<span class="picker-option-check" aria-hidden="true"></span>
+									</div>
+								))}
+							</div>
+						) : null}
 					</div>
 					{favoritesOnly && !query ? (
 						<button

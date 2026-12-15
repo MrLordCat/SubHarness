@@ -176,9 +176,13 @@ suite("chat tool policy", () => {
 
 	test("package.json offers the same defaults as the code", () => {
 		const manifest = JSON.parse(fs.readFileSync(path.join(__dirname, "..", "..", "package.json"), "utf8")) as {
-			contributes: { configuration: { properties: Record<string, { default?: unknown }> } };
+			contributes: { configuration: { properties: Record<string, { default?: unknown; scope?: string }> } };
 		};
-		assert.deepStrictEqual(manifest.contributes.configuration.properties["llamacpp.chat.dangerousCommands"]?.default, [...DEFAULT_DANGEROUS_COMMANDS]);
+		const properties = manifest.contributes.configuration.properties;
+		assert.deepStrictEqual(properties["llamacpp.chat.dangerousCommands"]?.default, [...DEFAULT_DANGEROUS_COMMANDS]);
+		// A repository's .vscode/settings.json must not loosen the approval rules.
+		assert.strictEqual(properties["llamacpp.chat.dangerousCommands"]?.scope, "application");
+		assert.strictEqual(properties["llamacpp.chat.alwaysAllow"]?.scope, "application");
 	});
 
 	test("an invalid pattern is reported and skipped without dropping the others", () => {

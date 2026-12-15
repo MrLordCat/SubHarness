@@ -79,8 +79,9 @@ import { ConversationHistory, resolveHistoryImageLimit } from "./providers/conve
 import { scheduleCursorStoreRetention } from "./cursor/retention";
 import { AUTO_UPDATE_MODES, ExtensionUpdater, resolveAutoUpdateMode, type AutoUpdateMode } from "./update/extension-updater";
 import { PROVIDER_EXTENSIONS, ProviderUpdater } from "./update/provider-updates";
+import { buildDistribution } from "./update/distribution";
 import type { ProviderRuntimeMetrics } from "./provider-metrics";
-import { getSubagentCandidates, getSubagentModelProfiles, onSubagentModelProfilesChanged, setSubagentModelSettings } from "./subagent-guidance";
+import { getSubagentCandidates, getSubagentModelProfiles, onSubagentModelProfilesChanged, setSubagentListLogger, setSubagentModelSettings } from "./subagent-guidance";
 import { SubagentManagerPanel } from "./ui/subagent-manager";
 import { coalesce } from "./utils";
 import { TokenUsageHistory, type TokenUsageSample } from "./token-usage-history";
@@ -495,17 +496,6 @@ export function updateClaudeSessionQuality(
 	}
 }
 
-function getExplicitConfiguredServerUrl(config: vscode.WorkspaceConfiguration): string | undefined {
-	const inspected = config.inspect<string>("serverUrl");
-	const candidates = [inspected?.workspaceFolderValue, inspected?.workspaceValue, inspected?.globalValue];
-	for (const candidate of candidates) {
-		if (typeof candidate === "string" && candidate.trim().length > 0) {
-			return candidate.trim();
-		}
-	}
-	return undefined;
-}
-
 async function openLlamaSidebar(): Promise<boolean> {
 	try {
 		await vscode.commands.executeCommand("llamacpp-quick-actions.focus");
@@ -565,6 +555,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 	setCodexCliStorage(path.join(context.globalStorageUri.fsPath, "codex-cli"));
 	// The user's subagent list applies before any provider publishes its catalog.
 	setSubagentModelSettings(vscode.workspace.getConfiguration(CONFIG_SECTION).get("subagents"));
+	setSubagentListLogger((event, data) => logService.log(event, data));
+	context.subscriptions.push({ dispose: () => setSubagentListLogger(undefined) });
 	context.subscriptions.push(vscode.workspace.onDidChangeConfiguration(event => {
 		if (event.affectsConfiguration(`${CONFIG_SECTION}.subagents`)) {
 			setSubagentModelSettings(vscode.workspace.getConfiguration(CONFIG_SECTION).get("subagents"));
@@ -630,7 +622,15 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 		getConfigValue: (key, fallback) => vscode.workspace.getConfiguration(CONFIG_SECTION).get(key, fallback),
 		getApiProfiles: async () => apiProviderService.listSummaries(),
 		getApiProfileKey: id => apiProviderService.getApiKey(id),
-		getSubscriptionStatuses: () => subscriptionStatuses,
+		// Statuses are kept per account (codex:<id>, claude:<id>); the directory reads one per source, the active account's.
+		getSubscriptionStatuses: () => {
+			const view = new Map(subscriptionStatuses);
+			const codex = subscriptionStatuses.get(codexAccountStatusKey(activeCodexAccountId()));
+			const claude = subscriptionStatuses.get(claudeAccountStatusKey(activeClaudeAccountId()));
+			if (codex) { view.set("codex", codex); } else { view.delete("codex"); }
+			if (claude) { view.set("claude", claude); } else { view.delete("claude"); }
+			return view;
+		},
 		getProviderSources: () => compositeProvider.registry.sources,
 		getCatalogLoadedAt: key => apiProviderService.catalogLoadedAt(key),
 		log: (event, data) => logService.log(event, data),
@@ -763,7 +763,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 				ownsModel: explicit ?? ((id: string) => providerSourceId(id) === registration.id),
 			};
 		}),
-	], history: conversationHistory });
+	], history: conversationHistory, log: (event, data) => logService.log(event, data) });
 	context.subscriptions.push(compositeProvider);
 	const quotaChanges = new vscode.EventEmitter<void>();
 	context.subscriptions.push(
@@ -819,12 +819,15 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 	let lastHealthStatus: string | undefined;
 	let lastHealthEnriched: unknown | undefined;
 	const runtimeMetrics = new Map<RuntimeSource, ProviderRuntimeMetrics>();
+	const distribution = buildDistribution();
 	const updater = new ExtensionUpdater({ state: context.globalState, storageDir: context.globalStorageUri.fsPath,
-		currentVersion: String(context.extension.packageJSON.version), log: (event, data) => logService.log(event, data) });
+		currentVersion: String(context.extension.packageJSON.version), log: (event, data) => logService.log(event, data),
+		distribution, openExtensionPage: () => vscode.commands.executeCommand("extension.open", context.extension.id) });
 	context.subscriptions.push(updater,
 		vscode.commands.registerCommand("llamacpp.checkForUpdates", () => updater.check(true)),
 		vscode.commands.registerCommand("llamacpp.installUpdate", () => updater.install(true)),
 		vscode.commands.registerCommand("llamacpp.chooseAutoUpdateMode", async () => {
+			if (distribution === "marketplace") { await updater.check(true); return; }
 			const current = resolveAutoUpdateMode();
 			const labels: Record<AutoUpdateMode, string> = { notify: "Notify", install: "Install automatically", off: "Off" };
 			const details: Record<AutoUpdateMode, string> = { notify: "Check every 5 hours and offer new releases", install: "Download, verify and install new releases, then offer a reload", off: "Only manual checks from Quick Access" };
@@ -878,8 +881,6 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 		getLastPromptCache: () => lastPromptCache,
 		getSessionSummary: () => sessionQuality.count === 0 ? "No turns" : `${sessionQuality.count} turns / cache ${sessionQuality.summary.cacheHitPercent ?? "n/a"}%`,
 		getExpiredMemoryCount: () => memoryService.expiredCount,
-		getClaudeUsage: () => activeClaude().usageSummary,
-		getClaudeLastRequest: () => activeClaude().lastRequestUsage,
 		getClaudeUsageLimits: () => activeClaude().subscriptionUsageLimits,
 		getCodexSubscriptionUsage: () => activeCodex().subscriptionUsageSummary,
 		getSubagentProfiles: () => getSubagentModelProfiles(),
@@ -889,7 +890,6 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 		getDeepSeekBalance: () => llamaProvider.deepSeekBalanceSummary,
 		getCodexUsageLimitPercent: () => activeCodex().codexUsageLimitPercent,
 		getCodexUsageLimitReset: () => activeCodex().codexUsageLimitResetLabel,
-		getCodexUsageLimitWindow: () => activeCodex().codexUsageLimitWindowLabel,
 		getClaudeUsageLimitPercent: () => activeClaude().claudeUsageLimitPercent,
 		getClaudeUsageLimitReset: () => activeClaude().claudeUsageLimitResetLabel,
 		getMemoryContextTokens: () => estimateMemoryTokens(filterEntriesVisibleInWorkspace(memoryService.list(), getCurrentWorkspaceScopeId())),
@@ -1624,12 +1624,12 @@ const performanceStatusBar = vscode.window.createStatusBarItem(vscode.StatusBarA
 				() => ({
 					deepSeek: { balance: llamaProvider.deepSeekBalanceSummary },
 					codex: {
-						   summary: subscriptionStatuses.get("codex")?.summary ?? activeCodex().accountSummary,
+						summary: subscriptionStatuses.get(codexAccountStatusKey(activeCodexAccountId()))?.summary ?? activeCodex().accountSummary,
 						usagePercent: activeCodex().codexUsageLimitPercent,
 						usageReset: activeCodex().codexUsageLimitResetLabel,
 					},
 					claude: {
-						   summary: subscriptionStatuses.get(claudeAccountStatusKey(activeClaudeAccountId()))?.summary ?? activeClaude().accountSummary,
+						summary: subscriptionStatuses.get(claudeAccountStatusKey(activeClaudeAccountId()))?.summary ?? activeClaude().accountSummary,
 						limits: activeClaude().subscriptionUsageLimits.map(limit => ({
 							label: limit.label,
 							description: limit.description,
@@ -1638,36 +1638,6 @@ const performanceStatusBar = vscode.window.createStatusBarItem(vscode.StatusBarA
 
 				})
 			);
-		})
-	);
-
-	context.subscriptions.push(
-		vscode.commands.registerCommand("llamacpp.manage", async () => {
-			const config = vscode.workspace.getConfiguration(CONFIG_SECTION);
-			const configuredUrl = getExplicitConfiguredServerUrl(config);
-			const existingUrl = configuredUrl || (await context.secrets.get("llamacpp.serverUrl"));
-			const serverUrl = await vscode.window.showInputBox({
-				title: "Primary OpenAI-Compatible Server URL",
-				prompt: "Enter the URL of the primary model server",
-				value: existingUrl || DEFAULT_SERVER_URL,
-				ignoreFocusOut: true,
-			});
-
-			if (serverUrl === undefined) {
-				return; // User canceled
-			}
-
-			if (serverUrl.trim()) {
-				await config.update("serverUrl", serverUrl.trim(), vscode.ConfigurationTarget.Global);
-				await context.secrets.delete("llamacpp.serverUrl");
-			} else {
-				await config.update("serverUrl", undefined, vscode.ConfigurationTarget.Global);
-				await context.secrets.delete("llamacpp.serverUrl");
-			}
-
-			llamaProvider.refreshLanguageModelChatInformation();
-			quickActionsProvider.refresh();
-			vscode.window.showInformationMessage("Primary model server configuration saved.");
 		})
 	);
 
@@ -1693,6 +1663,32 @@ const performanceStatusBar = vscode.window.createStatusBarItem(vscode.StatusBarA
 			llamaProvider.refreshLanguageModelChatInformation();
 			quickActionsProvider.refresh();
 			vscode.window.showInformationMessage(`Local LLM source enabled: ${trimmed}`);
+		})
+	);
+
+	// The key a llama.cpp server started with --api-key expects; llama-provider sends it only to the primary server URL.
+	context.subscriptions.push(
+		vscode.commands.registerCommand("llamacpp.setApiKey", async () => {
+			const existingApiKey = await context.secrets.get("llamacpp.apiKey");
+			const apiKey = await vscode.window.showInputBox({
+				title: "Local Server API Key",
+				prompt: "API key of your local OpenAI-compatible server (leave empty to clear)",
+				password: true,
+				ignoreFocusOut: true,
+				value: existingApiKey ?? "",
+			});
+			if (apiKey === undefined) {
+				return;
+			}
+			if (apiKey.trim().length > 0) {
+				await context.secrets.store("llamacpp.apiKey", apiKey.trim());
+				vscode.window.showInformationMessage("Local server API key saved to Secret Storage.");
+			} else {
+				await context.secrets.delete("llamacpp.apiKey");
+				vscode.window.showInformationMessage("Local server API key cleared.");
+			}
+			llamaProvider.refreshLanguageModelChatInformation();
+			quickActionsProvider.refresh();
 		})
 	);
 
@@ -2489,34 +2485,6 @@ const performanceStatusBar = vscode.window.createStatusBarItem(vscode.StatusBarA
 	);
 
 	context.subscriptions.push(
-		vscode.commands.registerCommand("llamacpp.setApiKey", async () => {
-			const existingApiKey = await context.secrets.get("llamacpp.apiKey");
-			const apiKey = await vscode.window.showInputBox({
-				title: "Primary OpenAI-Compatible API Key",
-				prompt: "Enter API key (leave empty to clear)",
-				password: true,
-				ignoreFocusOut: true,
-				value: existingApiKey ?? "",
-			});
-
-			if (apiKey === undefined) {
-				return;
-			}
-
-			if (apiKey.trim().length > 0) {
-				await context.secrets.store("llamacpp.apiKey", apiKey.trim());
-				vscode.window.showInformationMessage("Primary server API key saved to Secret Storage.");
-			} else {
-				await context.secrets.delete("llamacpp.apiKey");
-				vscode.window.showInformationMessage("Primary server API key cleared.");
-			}
-
-			llamaProvider.refreshLanguageModelChatInformation();
-			quickActionsProvider.refresh();
-		})
-	);
-
-	context.subscriptions.push(
 		vscode.commands.registerCommand("llamacpp.configureDeepSeek", async () => {
 			const config = vscode.workspace.getConfiguration(CONFIG_SECTION);
 			const existingApiKey = await context.secrets.get("llamacpp.deepSeekApiKey");
@@ -2786,6 +2754,8 @@ const performanceStatusBar = vscode.window.createStatusBarItem(vscode.StatusBarA
 				}
 				if (event.affectsConfiguration("llamacpp.codexActiveAccount")) {
 					refreshAllCodexCatalogs();
+					// The directory shows the active account's status.
+					void providerDirectory.refresh();
 					quickActionsProvider.refresh();
 				}
 				if (event.affectsConfiguration("llamacpp.claudeAccounts")) {
@@ -2794,6 +2764,7 @@ const performanceStatusBar = vscode.window.createStatusBarItem(vscode.StatusBarA
 				}
 				if (event.affectsConfiguration("llamacpp.claudeActiveAccount")) {
 					refreshAllClaudeCatalogs();
+					void providerDirectory.refresh();
 					quickActionsProvider.refresh();
 				}
 				if (

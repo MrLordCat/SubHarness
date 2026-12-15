@@ -149,22 +149,45 @@ export function claudeAccountEnv(account: Pick<ClaudeAccountIdentity, "configDir
  * built-in account, inside CLAUDE_CONFIG_DIR for the others).
  */
 export function hasClaudeLogin(account: Pick<ClaudeAccountIdentity, "configDir">, homeDir = os.homedir()): boolean {
+	return readClaudeLoginEvidence(account, homeDir).signedIn;
+}
+
+/** Which file shows the login, or why neither does (for the log when an account seems signed out). */
+export type ClaudeLoginEvidence =
+	| { signedIn: true; source: "credentials" | "state" }
+	| { signedIn: false; reason: string };
+
+/**
+ * The login evidence of an account, with the reason when there is none, e.g.
+ * `credentials:missing,state:unparsable`. The Claude CLI rewrites both files while it runs,
+ * so a single negative read can be a file caught mid-write; callers that saw a login confirm a loss.
+ */
+export function readClaudeLoginEvidence(account: Pick<ClaudeAccountIdentity, "configDir"> = {}, homeDir = os.homedir()): ClaudeLoginEvidence {
 	const configDir = account.configDir ?? path.join(homeDir, ".claude");
+	let credentials = "missing";
 	try {
 		const stat = statSync(path.join(configDir, ".credentials.json"));
 		if (stat.isFile() && stat.size > 2) {
-			return true;
+			return { signedIn: true, source: "credentials" };
 		}
+		credentials = stat.isFile() ? "empty" : "not_a_file";
 	} catch {
 		// No credentials file.
 	}
+	const statePath = account.configDir ? path.join(account.configDir, ".claude.json") : path.join(homeDir, ".claude.json");
+	let text: string;
 	try {
-		const statePath = account.configDir ? path.join(account.configDir, ".claude.json") : path.join(homeDir, ".claude.json");
-		const parsed = JSON.parse(readFileSync(statePath, "utf8")) as { oauthAccount?: unknown };
-		const oauthAccount = parsed?.oauthAccount as Record<string, unknown> | undefined;
-		return typeof oauthAccount?.accountUuid === "string" && oauthAccount.accountUuid !== "";
+		text = readFileSync(statePath, "utf8");
 	} catch {
-		// No Claude Code state file, or it cannot be parsed.
-		return false;
+		return { signedIn: false, reason: `credentials:${credentials},state:missing` };
+	}
+	try {
+		const parsed = JSON.parse(text) as { oauthAccount?: unknown };
+		const oauthAccount = parsed?.oauthAccount as Record<string, unknown> | undefined;
+		return typeof oauthAccount?.accountUuid === "string" && oauthAccount.accountUuid !== ""
+			? { signedIn: true, source: "state" }
+			: { signedIn: false, reason: `credentials:${credentials},state:no_account` };
+	} catch {
+		return { signedIn: false, reason: `credentials:${credentials},state:unparsable` };
 	}
 }

@@ -130,7 +130,7 @@ function renderBuiltinProviders(state: ApiProviderManagerRenderState): string {
 			[
 				{ command: "llamacpp.toggleLocalServer", label: local.enabled ? "Disable source" : "Enable source" },
 				{ command: "llamacpp.setLocalServerUrl", label: "Set endpoint" },
-				{ command: "llamacpp.refreshModels", label: "Refresh models" },
+				{ command: "llamacpp.refreshModels", label: "Refresh Models" },
 			]));
 	}
 	if (deepSeek) {
@@ -303,7 +303,7 @@ export function renderApiProviderManagerHtml(state: ApiProviderManagerRenderStat
 			</div>
 			${followsSharedContext(profile) ? `<div class="context-control">
 				<label>Working context: <output>Shared · ${Math.min(resolveSharedContextLimit(), maximum).toLocaleString("en-US")}</output></label>
-				<small>${esc(profile.name)} follows the shared working context of Codex, Claude and Coco. Change it in Provider Context (Quick Access → Providers → Shared Context).</small>
+				<small>${esc(profile.name)} follows the shared working context of Codex, Claude and Coco. Change it in Provider Context (Quick Access → Models & Context → Context → Shared Context).</small>
 			</div>` : `<div class="context-control">
 				<label>Working context: <output id="context-value-${escAttr(profile.id)}">${profile.contextLength === undefined ? "Auto · " : ""}${working.toLocaleString("en-US")}</output>
 				<input class="working-context" data-id="${escAttr(profile.id)}" type="range" min="4096" max="${maximum}" step="1" value="${working}" style="width:100%" /></label>
@@ -397,7 +397,7 @@ export function renderApiProviderManagerHtml(state: ApiProviderManagerRenderStat
 	<div class="toolbar">
 		<div>${sourceCount > 0 ? `<strong>${onlineCount}</strong> of ${sourceCount} sources online` : `${state.profiles.length} custom provider${state.profiles.length === 1 ? "" : "s"} configured`}</div>
 		<div class="actions">
-			<button id="refresh-models-btn" type="button">Refresh models</button>
+			<button id="refresh-models-btn" type="button">Refresh Models</button>
 			<button id="recheck-btn" type="button">Recheck availability</button>
 			<button id="add-btn" class="primary" type="button">Add provider</button>
 		</div>

@@ -9,7 +9,7 @@ The extension does not use one number for every purpose:
 | `reasoningBudget` | Maximum hidden reasoning tokens for compatible local llama.cpp servers | 16384 |
 | `localDefaultMaxOutputTokens` | Normal local `max_tokens` when the session supplies no explicit value | 32768 |
 | `deepSeekDefaultMaxOutputTokens` | Normal DeepSeek `max_tokens` | 70000 |
-| `maxOutputTokensCap` | Absolute ceiling applied after session, model, and source limits | 131072 local / 393216 DeepSeek maximum |
+| `maxOutputTokensCap` | Global absolute ceiling applied after session, model and source limits; default 131072, maximum 393216 | 131072 (set 393216 for DeepSeek V4 maximum) |
 
 `max_tokens` covers the complete generated sequence. For a reasoning model that
 means hidden reasoning plus the visible answer. A local request with a 16384
@@ -101,11 +101,21 @@ that prefix in several ways:
   `reasoningLoopRetryMaxAttempts` times (one by default). Varied technical text
   and visible assistant output are not classified by this guard.
 - Claude keeps the Anthropic prompt-cache TTL warm while you are idle:
-  `claudeCacheKeepAliveEnabled` (toggle in Quick Access > Claude) runs a
-  minimal "reply ok" turn every `claudeCacheKeepAliveMs` (45 min default) on
-  the largest idle session whose last prefix was at least 100k tokens. The
-  keep-alive denies tool calls inline, never runs while a turn is active, and
-  pauses automatically at 90% usage limit (resuming when usage drops).
+  `llamacpp.claudeCacheKeepAliveEnabled` (default true; toggle under Quick
+  Access → **Providers** → **Claude**) runs a minimal "reply ok" turn every
+  `llamacpp.claudeCacheKeepAliveMs` (45 min default; values above 55 minutes
+  are clamped) on the largest idle session whose last prefix was at least
+  100k tokens. `llamacpp.claudeCacheKeepAliveMaxIdleMs` (2 h default) stops it
+  after a session has had no real turn for that long.
+  `llamacpp.claudeCacheKeepAliveIgnoreUsageLimit` (false default) continues
+  past the 90% usage-limit pause. The keep-alive denies tool calls inline and
+  never runs while a turn is active.
+- Codex can keep its prompt cache warm the same way with
+  `llamacpp.codexCacheKeepAliveEnabled` (default false, because Codex is billed
+  per token; toggle under Quick Access → **Providers** → **Codex**),
+  `llamacpp.codexCacheKeepAliveMs` (45 min default) and
+  `llamacpp.codexCacheKeepAliveIgnoreUsageLimit` (false default). It pauses at
+  the 90% usage limit and whenever a Codex turn is active.
 - Follow-up messages sent while a turn is in flight are handled safely: a
   Claude session whose SDK query was interrupted is marked unhealthy and is
   never warm-reused — the follow-up resumes the transcript from disk instead
@@ -115,7 +125,7 @@ that prefix in several ways:
   cache once: the new Agent SDK process builds its system prompt from the
   current runtime fingerprint (model, context target, effort, and the
   advertised tool catalog), which often differs from the pre-reload session.
-  The live report now classifies this as `session_restored` /
+  The live report classifies this as `session_restored` /
   `session_rollover` with the runtime-change reason instead of `unknown`.
 - Old assistant turns retain bounded code edges, decisions, paths, diagnostics,
   and next steps without an additional LLM request.
@@ -162,7 +172,8 @@ frequently, so it remains the most cache-stable option for long agentic chats.
 
 ## Measuring Cache Reuse
 
-The Diagnostics group shows the last server-reported Prompt Cache value. Logs
+The usage rows under Quick Access → **Usage** show the last server-reported
+prompt-cache value in their tooltip (`Last local cache snapshot`). Logs
 record the same data under `chat.response.usage.promptCache`:
 
 ```json
@@ -182,11 +193,11 @@ Codex reports cumulative and current-request usage through app-server token
 notifications. The extension records per-model-segment snapshots and computes
 billing deltas without double-counting a reused durable thread. When a
 persisted Codex rollout is available, exact segment/tool timing replaces the
-live-notification fallback in the final Session Quality record. These provider
+live-notification fallback in the final Live Report record. These provider
 session counters are separate from local HTTP KV-cache reuse.
 
 Claude reports fresh input, cache reads, and cache creation as separate Agent
-SDK counters. Session Quality uses `cache read / (fresh + read + creation)` for
+SDK counters. Live Report uses `cache read / (fresh + read + creation)` for
 the hit percentage and displays creation independently because those tokens are
 written for possible later reuse, not served from cache in the current model
 segment. Assistant usage also exposes per-segment thinking tokens; the terminal

@@ -105,6 +105,9 @@ chat sets `_aabSkipSharedMemory` and supplies its own block, so this path does
 not run for chat requests. `llamacpp.memoryMaxTokens` (default 4096) caps this
 automatic retrieval.
 
+Both injection paths can be turned off with `llamacpp.memoryEnabled` or
+`llamacpp.memoryAutoInject`; see [CHAT.md](CHAT.md#memory).
+
 ## Agent Tools
 
 - `llamacpp_store_memory`: create or update an entry with mandatory `global`

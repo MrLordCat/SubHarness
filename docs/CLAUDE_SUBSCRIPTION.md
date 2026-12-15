@@ -11,7 +11,7 @@ does not read Claude credential files.
 
 ## Runtime
 
-Since 2.1.2 the Claude runtime (`claude`, `claude.exe` on Windows, about
+The Claude runtime (`claude`, `claude.exe` on Windows, about
 100 MB to download and 330 MB on disk) is not part of the VSIX. It must match
 the Agent SDK version exactly, so the extension downloads the platform package
 `@anthropic-ai/claude-agent-sdk-<platform>` of that version from npm (sha512
@@ -22,8 +22,8 @@ checked, the binary must answer `--version`) into
   enabled, some Claude account is signed in and no runtime is found, so
   existing users get it right after an update without a prompt;
 - before sign-in, after a confirmation;
-- from `SubHarness: Install Claude Runtime` (Quick Access shows **Claude
-  Runtime: Not installed** while it is missing).
+- from `SubHarness: Install Claude Runtime` (Quick Access → **Providers** →
+  **Claude** shows **Claude Runtime: Not installed** while it is missing).
 
 The runtime is looked up in this order: `llamacpp.claudeCliPath`, the Anthropic
 Claude Code extension's `resources/native-binary`, the platform package in
@@ -44,9 +44,11 @@ organisation are dropped. A method other than `claude.ai` means API billing and
 gets a warning. A new sign-in may be another account, so open and durable
 sessions are dropped.
 
-`Sign Out of Claude` runs `claude auth logout`. Claude Code keeps one login
-per config folder; for the built-in account (`~/.claude`) this also signs out
-the Claude Code extension and the CLI.
+`SubHarness: Sign Out of Claude Subscription` runs `claude auth logout`.
+Claude Code keeps one login per config folder; for the built-in account
+(`~/.claude`) this also signs out the Claude Code extension and the CLI. Quick
+Access → **Providers** → **Claude** → **Claude Accounts** also has Sign Out for
+each account.
 
 ## Several Accounts
 
@@ -61,6 +63,27 @@ of one account cannot resume under another, so a chat that moves to the other
 subscription starts a new session from the chat history, as on a provider
 switch. `llamacpp.claudeActiveAccount` names the account subagents try first
 and Quick Access reports.
+
+## Settings
+
+| Setting | Default | Purpose |
+| --- | --- | --- |
+| `llamacpp.enableClaudeSubscription` | `true` | Advertise Claude subscription models. |
+| `llamacpp.claudeAccounts` | `[]` | Extra Claude subscriptions, each with its own `CLAUDE_CONFIG_DIR` (machine scope). |
+| `llamacpp.claudeActiveAccount` | empty | Active Claude account for Quick Access, status commands and subagents. |
+| `llamacpp.claudeMaxOutputTokens` | `32000` | Maximum output tokens advertised for Claude models; live model and subscription limits still apply. |
+| `llamacpp.claudeMaxInputChars` | `4000000` | Hard character cap when initializing a new Claude session; a lower safe cap may be derived from the working-context target. |
+| `llamacpp.claudeReasoningEffort` | `auto` | Default reasoning effort; the per-chat Thinking Effort selector takes precedence. |
+| `llamacpp.claudeCliPath` | empty | Explicit Claude Code CLI binary. Empty uses the Anthropic extension binary, the SDK platform package, the downloaded runtime of the SDK version, or the newest other downloaded runtime (see Runtime). |
+| `llamacpp.claudeCacheKeepAliveEnabled` | `true` | Keep the Anthropic prompt cache warm while idle with minimal turns. |
+| `llamacpp.claudeCacheKeepAliveMs` | `2700000` (45 min) | Interval between keep-alive turns; values above 55 minutes are clamped. |
+| `llamacpp.claudeCacheKeepAliveMaxIdleMs` | `7200000` (2 h) | Stop keep-alive after this long without a real Claude turn. |
+| `llamacpp.claudeCacheKeepAliveIgnoreUsageLimit` | `false` | Continue keep-alive past the 90% usage-limit auto-pause. |
+| `llamacpp.claudeResumeFallbackPolicy` | `safe` | Automatic full-input replay after a failed durable resume: `safe`, `never` or `always`. |
+| `llamacpp.claudeResumeFallbackMaxInputTokens` | `256000` | Largest estimated input `safe` mode may replay. |
+| `llamacpp.claudeResumeFallbackMaxUsagePercent` | `80` | Highest fresh five-hour usage percentage allowed for a safe cold replay. |
+| `llamacpp.claudeMaxAgentTurns` | `0` | Cap on Agent SDK model segments per outer turn; `0` disables the cap. |
+| `llamacpp.claudeMaxCumulativeInputTokens` | `10000000` | Cumulative input-token circuit breaker per outer turn. |
 
 ## Chat Tool Boundary
 
@@ -91,7 +114,7 @@ SubHarness chat + selected Claude model
 The extension therefore keeps Claude's reasoning/tool-selection loop native to
 the Agent SDK while keeping executable actions visible and controlled by the
 SubHarness chat. A tool step marked `completed` means that the matching VS Code tool result
-returned to the SDK; Session Quality does not inspect or retain its body.
+returned to the SDK; Live Report does not inspect or retain its body.
 
 ## Extended Context
 
@@ -103,11 +126,12 @@ metadata: it is also passed to Claude Code as
 `CLAUDE_CODE_AUTO_COMPACT_WINDOW`. The upper bound leaves provider headroom
 below the raw one-million-token model window.
 
-Open **Quick Access > Claude > Working Context** to use the shared Provider
-Context slider. A changed value applies to a new SDK session; durable transcripts
-remain eligible for restore. The cold-start serializer scales up to the chosen
-target while retaining a provider/tool reserve. Live context details show both
-the selected target and the raw limit returned by `getContextUsage()`.
+Open **Quick Access → Models & Context → Context → Shared Context** (or the
+chat's context popup) to change the shared working context. A changed value
+applies to a new SDK session; durable transcripts remain eligible for restore.
+The cold-start serializer scales up to the chosen target while retaining a
+provider/tool reserve. Live context details show both the selected target and
+the raw limit returned by `getContextUsage()`.
 
 ## Session Reuse
 
@@ -139,10 +163,10 @@ An unfinished JavaScript tool promise cannot survive Extension Host shutdown.
 Reload at that boundary uses the validated fallback rather than pretending the
 old tool call is still executable.
 
-## Live Session Quality Metrics
+## Live Report Metrics
 
-Version 1.9.1 emits a stable request id when a logical Claude turn starts and
-upserts that same Session Quality row until it reaches `completed`, `failed`,
+The provider emits a stable request id when a logical Claude turn starts and
+upserts that same Live Report row until it reaches `completed`, `failed`,
 `timed_out`, or `interrupted`. Native tool-result provider re-entry does not
 create a second logical turn.
 
@@ -210,8 +234,5 @@ different raw provider limit.
 - Subscription and context probes use Agent SDK control APIs whose exact fields
   can change with the installed official runtime; the provider validates and
   bounds the values it displays.
-- Session Quality observes transport completion. It cannot independently judge
+- Live Report observes transport completion. It cannot independently judge
   whether a tool result was semantically useful to Claude.
-- A real post-install smoke test is still required: select Claude, invoke at
-  least one chat tool, let the final response complete, and confirm a
-  single row with model/tool steps and a later context snapshot.

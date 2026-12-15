@@ -1,5 +1,60 @@
 # Changelog
 
+## 2.3.0 (stable release) - 2026-12-15
+
+- Added: packages for macOS (Apple silicon and Intel) and Linux arm64 next to
+  Windows x64 and Linux x64; tests also run on macOS in CI. The release
+  workflow also builds the VS Code Marketplace packages (marked Preview, with
+  a fallback package for other platforms without the Cursor provider); they
+  are published later. A Marketplace copy will update through VS Code and
+  never check GitHub; a VSIX from GitHub keeps updating itself.
+- Changed: Quick Access has eight groups: **Providers** (every built-in
+  provider, API profiles, Manage API Providers…, Refresh Models),
+  **Subagents**, **Usage** (Live Report, usage by provider, Experiments),
+  **Models & Context** (Context and Model Defaults, with readable mode
+  names), **Memory**, **Remote**, **Diagnostics** and **Updates**. A
+  provider that is off, offline, not signed in or missing its runtime stays
+  in the list with its state and the actions that fix it. Claude accounts
+  sit under **Claude Accounts** like **ChatGPT Accounts**, settings are no
+  longer repeated per provider, and the report window is called **Live
+  Report** everywhere.
+- Fixed: with a second Codex or Claude account active, the provider list and
+  the Providers Manager showed the first account's state, for example
+  "not signed in" while the second account worked.
+- Removed: the legacy **SubHarness: Manage Primary Server** command; set the
+  local server with **Set Local Server URL**. **Set Primary API Key** is now
+  **Set Local Server API Key**.
+- Docs: a first screen for new users with a quick start, a Privacy section
+  (SubHarness sends no telemetry), English versions of the Cursor and shared
+  context guides, a Remote section in the architecture guide, and corrected
+  defaults and paths throughout. Coco, provider probes and web tools
+  identify themselves as SubHarness. The dead Copilot patch test rig
+  (`Dockerfile`, `scripts/debian/verify.mjs`) is gone.
+- Security: the rules for terminal commands that need your approval
+  (`llamacpp.chat.dangerousCommands`) count only in your user settings. A
+  repository's `.vscode/settings.json` could replace or empty them, so the
+  chat would have run, say, `git push --force` there without a card.
+- Fixed: an agent's search could freeze the VS Code window. `rg` over a
+  minified bundle printed lines of megabytes into the agent's terminal, and
+  VS Code lays out terminal text on the window's UI thread. The chat's
+  terminals now give `rg` a config that cuts lines over 500 characters (your
+  own `RIPGREP_CONFIG_PATH` is kept, and your own column limit wins), and
+  `run_in_terminal` tells agents not to print generated files.
+- Fixed: a model its provider renamed dropped off the subagent list. OpenCode
+  renamed DeepSeek V4.1 Flash 1017 to 1214 with the same id, the list keeps
+  the choices by name, and the new name counted as a new model that waits to
+  be added. An entry now follows its model: by the id the Subagents page
+  stores with it, or, for older entries, to the one model whose name differs
+  only by a build number or date. The log names each model that joins or
+  leaves the list and the catalog that changed it.
+- Fixed: starred models and the second Claude account sometimes disappeared
+  from the model picker. A provider whose model list fails to load keeps its
+  last list for up to 30 minutes; a Claude login that seems gone is read
+  three more times before the account counts as signed out, since Claude
+  Code rewrites those files while it runs; and a starred model its provider
+  does not list now stays in the picker, dimmed, under **Starred, unavailable
+  now**. The log says which provider lost its models and why.
+
 ## 2.2.8 (stable release) - 2026-12-13
 
 - Added: the **Subagents** page (Quick Access → **Subagents**, or

@@ -1,10 +1,10 @@
 # Snowflake Coco
 
-Since 2.0.10, all adapters receive the SubHarness chat's own, already compacted
-history; the common conversation journal is the full transcript prompts link
-to. Codex, Coco and Cursor prepare handoffs using one token-budget planner. The old
-million-character Coco cutoff is gone. See [shared context](SHARED_CONTEXT.md)
-for settings, native continuation, archive/image preservation and long-run errors.
+All adapters receive the SubHarness chat's own, already compacted history; the
+common conversation journal is the full transcript prompts link to. Codex, Coco
+and Cursor prepare handoffs using one shared token-budget planner. See [shared
+context](SHARED_CONTEXT.md) for settings, native continuation, archive/image
+preservation and long-running turns.
 
 Requests with VS Code callback tools use native ACP even when SDK is selected:
 the bundled CLI expires SDK callbacks after 30 seconds, including time spent
@@ -28,22 +28,22 @@ is not treated as a completed checkpoint. Rewinding/editing history creates a
 fresh native branch; interrupted tool cycles are cancelled rather than reused.
 
 A continuing session gets only the new entries plus the current environment
-blocks. Since 1.21.35 the bridge also keeps a hash of the system instructions
+blocks. The bridge also keeps a hash of the system instructions
 (the system message without its environment blocks, for example the chat's
 base rules and AGENTS.md). When they change, they go once more at the start of
 the next entries, marked as replacing the earlier ones. Cursor sessions work
-the same way. Sessions saved by an older version get them once.
+the same way.
 
-Since 1.18.8, `llamacpp.cocoTransport=auto` uses the Snowflake `/code` SDK on
-Node 22.22+ and ACP on older hosts. Explicit `sdk` and `acp` choices are available.
+`llamacpp.cocoTransport=auto` uses the Snowflake `/code` SDK on Node 22.22+ and
+ACP on older hosts. Explicit `sdk` and `acp` choices are available.
 The CLI owns conversation history; the bridge preserves its native session ID.
 Bindings are stored atomically on disk and mirrored in workspace state.
 Failed load or preflight checks preserve the previous binding without silently
 starting a fresh session. A confirmed native continuation can proceed even if
 the optional handoff journal is unavailable.
 
-A cold handoff uses one native prompt without hidden ACK imports. Since 1.18.11,
-large handoffs are prepared locally: retain the complete latest request, prefer
+A cold handoff uses one native prompt without hidden ACK imports. Large handoffs
+are prepared locally: retain the complete latest request, prefer
 user requirements and recent context, and put older tool output/images and
 omitted text in an exact archive. Chat shows the reduction and archive path.
 The model can read that archive through VS Code tools when a detail is missing;
@@ -213,7 +213,7 @@ SDK/ACP prompt results also provide measured usage: uncached input, cache reads,
 cache writes and output. Total input is
 `inputTokens + cachedReadTokens + cachedWriteTokens`; cache hit is
 `cachedReadTokens` divided by that total. These populate Coco's own Token Usage
-category, Quick Access metrics and session diagnostics. Input totals include
+category, Quick Access metrics and Live Report diagnostics. Input totals include
 cache reads and writes exactly once. SDK cumulative counters are differenced per
 process; current context remains a separate snapshot. Cache availability depends
 on the backend; a warm or restored session does not promise a hit. Missing
@@ -221,33 +221,31 @@ counters show as unreported.
 
 `node scripts/coco-sdk-smoke.mjs --run --cli <cortex> --connection <name> --vision`
 verifies a callback, warm continuation, process restart, image and subsequent
-SDK continuation. It uses real model requests only with `--run`. On the verified
-Opus 5.5 run, the marker survived all stages and the tool ran once. Warm input
-was 82,664 tokens (82,596 cache reads); restored input was 82,924 (82,506 reads).
-These are measurements of that test, not a cache-hit guarantee.
+SDK continuation. It uses real model requests only with `--run`; the measured
+numbers from a run are not a cache-hit guarantee.
 
 The opt-in test `live large handoff` in `coco-sdk.test.ts` uses
 `AAB_COCO_LIVE_ARCHIVE` and optionally `AAB_COCO_LIVE_CLI`. It sends two real
-diagnostic prompts with no callable project tools. On 2026-10-19, the reported
-3,045,868-character archive was prepared and both control facts survived the
-first prompt and native restart (34 seconds total). Normal tests skip it.
+diagnostic prompts with no callable project tools. Normal tests skip it.
 
-Quick Access has a **Coco** section with live ACP connection status, the
-discovered model count, an on/off source toggle, Snowflake connection selection,
-catalog refresh, and links to the native thinking picker, Coco settings, and the
-Snowflake Coco panel. Status checks open an ACP session without running inference.
+Quick Access → **Providers** → **Coco** shows the live ACP connection status,
+the discovered model count, an on/off source toggle, Snowflake connection
+selection, catalog refresh, Coco settings and the Snowflake Coco panel. Thinking
+effort is chosen in the chat's model picker. Status checks open an ACP session
+without running inference.
 Each check starts its own Cortex CLI process, and with Snowflake 1.44.0 each
-process may open a browser sign-in (a CLI token-cache issue). Since 1.21.32
-the last result (models, thinking levels, status) is saved per CLI path and
-connection and survives window reloads. An automatic check runs only for a CLI
+process may open a browser sign-in (a CLI token-cache issue). The last result
+(models, thinking levels, status) is saved per CLI path and connection and
+survives window reloads. An automatic check runs only for a CLI
 or connection with no saved result; after that, only a Coco turn or a manual
 check talks to the CLI. A failed check is not retried by itself. A manual check
 waits up to 180 seconds and shows "Waiting for Snowflake sign-in" after 10
 seconds; a successful check lets the CLI exit on its own (5 seconds) before
 stopping it. A live chat session keeps its CLI for 30 minutes after a turn.
-An exited CLI is replaced on the next turn and its native session reloads. Since 1.18.10, manual
-**Connection Status** and **Refresh Models** force one shared check, preserving
-the catalog and thinking levels while it runs. Selecting the existing
+An exited CLI is replaced on the next turn and its native session reloads. Clicking the
+**Coco** row runs the connection status check; a manual check and **Refresh
+Models** force one shared check, preserving the catalog and thinking levels
+while it runs. Selecting the existing
 **Snowflake Connection** also retries it without rewriting settings; cancelling
 the picker does nothing. The notification shows
 the current stage and supports **Cancel**. Startup and model discovery together

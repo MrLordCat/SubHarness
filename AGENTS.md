@@ -1,4 +1,4 @@
-# llama-vscode-chat — агентные инструкции
+# SubHarness — агентные инструкции
 
 ## Рабочий процесс: оркестратор и исполнитель
 
@@ -114,7 +114,13 @@ code --install-extension llama-vscode-chat-{version}.vsix
   хосте: `npm run compile; node scripts/build-extension.mjs; node scripts/run-vscode-test.mjs`.
 - Рантайм Claude (`claude.exe`) в VSIX не входит: он скачивается при первом использовании
   (`src/claude/runtime-installer.ts`), как Codex CLI.
-- Упаковывает только файлы, перечисленные в `.vscodeignore`
+- Упаковывает всё, что не исключено правилами `.vscodeignore` (бандл `out/extension.js`,
+  webview, `node_modules` и т.д.)
+- Локальная сборка — канал GitHub (со встроенным апдейтером). Пакеты под платформы и
+  канал Marketplace собирает `scripts/package-vsix.mjs --target <t|universal> --distribution
+  <github|marketplace> --out <file>`: он кладёт нативный пакет Cursor SDK нужной платформы
+  (сверяя его с `package-lock.json`) и передаёт канал в бандл (`SUBHARNESS_DISTRIBUTION`,
+  `src/update/distribution.ts`). Сборка Marketplace не проверяет GitHub: её обновляет VS Code.
 
 ### Проверка после установки
 ```bash
@@ -135,33 +141,34 @@ console.log('version:', ext?.version, 'source:', ext?.metadata?.source);
 - **VS Code API**: `^1.131.0`
 - **TypeScript**: `^5.9.3`
 - **Пакетирование**: `@vscode/vsce 4.0.0`
-- **Python venv**: `.venv/` (активировать: `source .venv/Scripts/activate` на Windows bash)
 
 ## Скрипты npm
 | Команда | Действие |
 |---|---|
-| `npm run compile` | `tsc -p ./` |
+| `npm run compile` | TypeScript (`tsc -p ./`), чат-webview, remote-web и сборка webview |
 | `npm run watch` | `tsc -watch -p ./` |
+| `npm run check:metadata` | Проверка метаданных и релизных данных (`scripts/check-repository.mjs`) |
+| `npm run build:remote-web` | Сборка браузерного клиента Remote в `out/remote-web/` |
 | `npm run package` | `vsce package` |
 | `npm run clean` | удалить `out/` |
 | `npm run lint` | eslint |
-| `npm test` | compile + vscode-test (через `scripts/run-vscode-test.mjs`) |
+| `npm test` | compile + `test:chat-repair` + vscode-test (через `scripts/run-vscode-test.mjs`) |
 | `npm run format` | prettier --write . |
 
 ## Вспомогательные скрипты
 | Скрипт | Назначение |
 |---|---|
-| `bash scripts/stable-release.sh 1.20.2` | Метаданные и RELEASE_NOTES → тесты → сборка → git-тег → пуш → чистка локальных VSIX и тегов |
+| `bash scripts/stable-release.sh 2.3.1` | Метаданные и RELEASE_NOTES → тесты → сборка → git-тег → пуш → чистка локальных VSIX и тегов |
 | `npm run prune:local [-- --dry-run]` | Удалить старые локальные VSIX и теги по правилу хранения |
 
 ## Правило версионирования
 
-### Dev-патчи (третья цифра): `1.8.5`, `1.8.24`, `1.9.1`, `1.9.18` и т.д.
+### Dev-патчи (третья цифра): `2.2.5`, `2.2.9`, `2.3.1`, `2.3.18` и т.д.
 **Инкрементировать ТОЛЬКО третью цифру (patch).**
-Вторую цифру (minor: `1.9.0`) **НЕ поднимать** без явной команды пользователя.
+Вторую цифру (minor: `2.3.0`) **НЕ поднимать** без явной команды пользователя.
 Причина: может пройти много итераций исправлений до стабильного состояния.
 
-Версию поднимать только `npm version 1.20.19 --no-git-tag-version` (меняет
+Версию поднимать только `npm version 2.2.10 --no-git-tag-version` (меняет
 `package.json` и `package-lock.json` в UTF-8). Не переписывать `package.json`
 через `Get-Content`/`Set-Content` Windows PowerShell 5.1: он читает UTF-8 как
 ANSI, и каждая перезапись умножает испорченные символы. `npm run check:metadata`
@@ -171,32 +178,35 @@ Dev-патчи **не тэгаются** и не публикуются без �
 По команде «выпустить промежуточный релиз» патч выпускается так же, как
 стабильный (см. «Релиз патча»), и updater предлагает его пользователям.
 
-### Стабильные релизы (вторая цифра): `1.9.0`, `1.10.0`, `1.11.0`
+### Стабильные релизы (вторая цифра): `2.3.0`, `2.4.0`, `2.5.0`
 Когда код достигает стабильного состояния — пользователь даёт явную команду
 «выпустить стабильную версию». Тогда:
-1. Версия в `package.json` поднимается до следующей minor (например `1.9.0`)
-2. Создаётся аннотированный git-тег: `git tag -a v1.9.0 -m "Stable release 1.9.0"`
-3. Тег пушится: `git push origin v1.9.0`
+1. Версия в `package.json` поднимается до следующей minor (например `2.3.0`)
+2. Создаётся аннотированный git-тег: `git tag -a v2.3.0 -m "Stable release 2.3.0"`
+3. Тег пушится: `git push origin v2.3.0`
 4. Собирается `.vsix` и прикрепляется к GitHub Release
 
 Автоматизировано скриптом `scripts/stable-release.sh`.
 
 ### Релиз патча (по явной команде)
 ```bash
-bash scripts/stable-release.sh 1.20.2
+bash scripts/stable-release.sh 2.3.1
 ```
-Тег `v*` запускает workflow Release: lint + тесты + `npm run package`,
-затем GitHub Release с платформенными VSIX для Windows и Linux. Описание релиза
-берётся из `docs/RELEASE_NOTES.md` (первая строка `# SubHarness 1.20.2`),
+Тег `v*` запускает workflow Release: lint + тесты (Windows, macOS, Linux) + пакеты
+`scripts/package-vsix.mjs`, затем GitHub Release с VSIX для win32-x64, darwin-arm64,
+darwin-x64, linux-x64 и linux-arm64. Job `marketplace` публикует пакеты Marketplace (те же
+цели плюс universal) через Trusted Publishing (OIDC, без токена); он включён, только когда
+переменная репозитория `MARKETPLACE_PUBLISH` равна `true`. Описание релиза
+берётся из `docs/RELEASE_NOTES.md` (первая строка `# SubHarness 2.3.1`),
 поэтому его и `CHANGELOG.md` обновляют ДО тега. Патчи тэгуются только по явной
 команде пользователя.
 
 ### Хранение релизов
 После публикации workflow запускает `scripts/prune-releases.mjs --github` и
 удаляет старые GitHub Releases вместе с тегами. Остаются:
-- `x.y.0` трёх последних линий (например `1.20.0`, `1.19.0`, `1.18.0`);
-- два последних патча только последней линии (`1.20.2`, `1.20.5`; после
-  `1.20.6` удаляется `1.20.2`, после `1.21.0` — все патчи `1.20.x`).
+- `x.y.0` трёх последних линий (например `2.3.0`, `2.2.0`, `2.1.0`);
+- два последних патча только последней линии (`2.3.1`, `2.3.4`; после
+  `2.3.5` удаляется `2.3.1`, после `2.4.0` — все патчи `2.3.x`).
 
 Теги не вида `vX.Y.Z` не трогаются. Чистка запускается только после успешной
 публикации текущего релиза. То же правило для локальных VSIX и тегов —
@@ -205,8 +215,8 @@ bash scripts/stable-release.sh 1.20.2
 
 ### Откат к стабильной версии
 ```bash
-git checkout v1.9.0
+git checkout v2.3.0
 npm run package
-code --install-extension llama-vscode-chat-1.9.0.vsix
+code --install-extension llama-vscode-chat-2.3.0.vsix
 ```
 Это даёт гарантированно работающую версию — даже если dev-патчи что-то сломали.

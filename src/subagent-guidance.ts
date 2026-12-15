@@ -27,6 +27,8 @@ export interface SubagentModelSetting {
 	enabled?: boolean;
 	useWhen?: string;
 	reasoning?: string;
+	/** The model's id when the entry was written: a provider that renames the model (a new build date) keeps the entry on it. */
+	id?: string;
 }
 
 export type SubagentModelSettings = Readonly<Record<string, SubagentModelSetting>>;
@@ -72,6 +74,10 @@ export function parseSubagentModelSettings(value: unknown): Record<string, Subag
 			setting.reasoning = reasoning;
 		}
 		if (Object.keys(setting).length > 0) {
+			// The id only says which model the entry belongs to; alone it sets nothing.
+			if (typeof entry.id === "string" && entry.id.trim() && entry.id.length <= 512) {
+				setting.id = entry.id.trim();
+			}
 			settings[label] = setting;
 		}
 	}
@@ -81,6 +87,45 @@ export function parseSubagentModelSettings(value: unknown): Record<string, Subag
 /** One line without a closing period: the subagent tool lists it as `- "label": useWhen.` */
 export function normalizeUseWhen(text: string): string {
 	return text.replace(/\s+/g, " ").trim().slice(0, MAX_USE_WHEN_CHARS).replace(/[\s.]+$/, "");
+}
+
+/** A model name without its build number or date, e.g. "deepseek v4.1 flash (opencode)" for "DeepSeek V4.1 Flash 1017 (OpenCode)". */
+function versionlessLabel(label: string): string {
+	return label.toLowerCase().split(/\s+/).filter(token => token && !/^\d{3,8}$/.test(token)).join(" ");
+}
+
+/**
+ * The settings keyed by the labels the catalogs use now. Settings are keyed by label, the name a
+ * subagent is called by, but a provider can rename a model it updates (OpenCode's "DeepSeek V4.1
+ * Flash 1017" gets a new date): an entry whose label no catalog lists moves to the model with its
+ * stored id, or else to the one model whose name differs only by such a number. Entries that match
+ * nothing stay under their label, and the Subagents page lists them as missing.
+ */
+export function resolveSubagentModelSettings(
+	settings: SubagentModelSettings = modelSettings,
+	profiles: readonly SubagentModelProfile[] = collectProfiles().map(entry => entry.profile)
+): Record<string, SubagentModelSetting> {
+	const labels = new Set(profiles.map(profile => profile.label));
+	const resolved: Record<string, SubagentModelSetting> = {};
+	const orphans: [string, SubagentModelSetting][] = [];
+	for (const [label, setting] of Object.entries(settings)) {
+		if (labels.has(label)) {
+			resolved[label] = { ...setting };
+		} else {
+			orphans.push([label, setting]);
+		}
+	}
+	for (const [label, setting] of orphans) {
+		const byId = setting.id ? profiles.filter(profile => profile.id === setting.id) : [];
+		const matches = byId.length > 0 ? byId : profiles.filter(profile => versionlessLabel(profile.label) === versionlessLabel(label));
+		const target = matches.length === 1 && resolved[matches[0].label] === undefined ? matches[0] : undefined;
+		if (target) {
+			resolved[target.label] = { ...setting, id: target.id };
+		} else {
+			resolved[label] = { ...setting };
+		}
+	}
+	return resolved;
 }
 
 /** Once the user has added or removed a model the list is explicit: a model nobody added stays off. */
@@ -123,13 +168,12 @@ export function applySubagentModelChange(
 	candidates: readonly SubagentCandidate[],
 	change: SubagentModelChange
 ): Record<string, SubagentModelSetting> {
-	const next: Record<string, SubagentModelSetting> = {};
-	for (const [label, setting] of Object.entries(settings)) {
-		next[label] = { ...setting };
-	}
+	// Written under the labels the catalogs use now, so an entry of a renamed model moves to its new name.
+	const next = resolveSubagentModelSettings(settings, candidates.map(candidate => candidate.profile));
+	const idOf = (label: string): string | undefined => candidates.find(candidate => candidate.profile.label === label)?.profile.id;
 	if (change.enabled !== undefined && !subagentListConfigured(settings)) {
 		for (const candidate of candidates) {
-			next[candidate.profile.label] = { ...next[candidate.profile.label], enabled: candidate.enabled };
+			next[candidate.profile.label] = { ...next[candidate.profile.label], enabled: candidate.enabled, id: candidate.profile.id };
 		}
 	}
 	const label = change.label;
@@ -158,8 +202,10 @@ export function applySubagentModelChange(
 			delete entry.reasoning;
 		}
 	}
+	const id = idOf(label);
+	delete entry.id;
 	if (Object.keys(entry).length > 0) {
-		next[label] = entry;
+		next[label] = id ? { ...entry, id } : entry;
 	} else {
 		delete next[label];
 	}
@@ -265,7 +311,34 @@ export function setSubagentModelProfiles(
 	priority = 0
 ): void {
 	updateSubagentModelProfiles(provider, profiles, scope, priority);
+	logListChange(`${provider}${scope ? `:${scope}` : ""}`);
 	notifyListeners();
+}
+
+let listLog: ((event: string, data: Record<string, unknown>) => void) | undefined;
+let listedLabels: ReadonlySet<string> | undefined;
+
+/** Logs each change of the subagent list, so a model that drops off it can be traced to the catalog that dropped it. */
+export function setSubagentListLogger(log: ((event: string, data: Record<string, unknown>) => void) | undefined): void {
+	listLog = log;
+	listedLabels = undefined;
+}
+
+function logListChange(catalog: string): void {
+	if (!listLog) {
+		return;
+	}
+	const current = new Set(getSubagentModelProfiles().map(profile => profile.label));
+	const previous = listedLabels;
+	listedLabels = current;
+	if (!previous) {
+		return;
+	}
+	const added = [...current].filter(label => !previous.has(label));
+	const removed = [...previous].filter(label => !current.has(label));
+	if (added.length > 0 || removed.length > 0) {
+		listLog("subagents.list_changed", { catalog, added, removed, listed: current.size });
+	}
 }
 
 function notifyListeners(): void {
@@ -349,8 +422,10 @@ function collectProfiles(): { profile: SubagentModelProfile; defaultOn: boolean 
 /** Every model the Subagents page lists, on the list or not, with the user's settings applied. */
 export function getSubagentCandidates(settings: SubagentModelSettings = modelSettings): SubagentCandidate[] {
 	const configured = subagentListConfigured(settings);
-	return collectProfiles().map(({ profile, defaultOn }) => {
-		const setting = settings[profile.label];
+	const entries = collectProfiles();
+	const resolved = resolveSubagentModelSettings(settings, entries.map(entry => entry.profile));
+	return entries.map(({ profile, defaultOn }) => {
+		const setting = resolved[profile.label];
 		const decided = typeof setting?.enabled === "boolean";
 		const adjusted = setting?.useWhen || setting?.reasoning
 			? { ...profile, ...(setting.useWhen ? { useWhen: setting.useWhen } : {}), ...(setting.reasoning ? { reasoning: setting.reasoning } : {}) }
@@ -375,7 +450,7 @@ export function subagentReasoningSetting(modelId: string): string | undefined {
 	const own = [...catalogs.values()]
 		.flatMap(scopes => [...scopes.values()].flatMap(catalog => catalog.profiles))
 		.find(profile => profile.id === modelId);
-	return own ? modelSettings[own.label]?.reasoning : undefined;
+	return own ? resolveSubagentModelSettings()[own.label]?.reasoning : undefined;
 }
 
 /** Profiles a subagent may start with now; exhausted subscriptions are left out. */

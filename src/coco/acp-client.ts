@@ -100,7 +100,7 @@ export class CocoAcpClient {
 	async initialize(): Promise<CocoInitializeResult> {
 		return this.request("initialize", {
 			protocolVersion: 1,
-			clientInfo: { name: "ai-agent-bridge", version: "1" },
+			clientInfo: { name: "SubHarness", version: "1" },
 			clientCapabilities: {},
 		}, 20_000);
 	}

@@ -4,8 +4,8 @@ The extension's models and tools are available in its own **SubHarness chat**.
 It talks to Codex, Claude, DeepSeek, custom APIs, local servers and Coco, and
 runs its tools directly.
 
-The chat lives in the secondary side bar: click its **SubHarness** icon there. The first start after the
-update opens it once. If the secondary side bar is hidden, show it with the
+The chat lives in the secondary side bar: click its **SubHarness** icon there. The first start after
+install or update opens it once. If the secondary side bar is hidden, show it with the
 layout button in the title bar or **View: Toggle Secondary Side Bar
 Visibility**; VS Code then keeps it open across restarts. You can drag the
 chat to the primary side bar or the panel like any other view. **SubHarness:
@@ -70,8 +70,9 @@ column. Quick Access stays in the **SubHarness** activity bar container.
   **Model switch** is the most a model receives when it takes over
   a chat; a longer chat is compacted first (see Long chats). A value is saved
   when you release the slider and applies to new requests. The popup changes
-  the same settings as **Provider Context** (`llamacpp.sharedContextLength`,
-  `llamacpp.sharedContextFollowCodex`, `llamacpp.providerSwitchContextTokens`).
+  the same settings as **Quick Access → Models & Context → Context**
+  (`llamacpp.sharedContextLength`, `llamacpp.sharedContextFollowCodex`,
+  `llamacpp.providerSwitchContextTokens`).
   **Summary by** picks who writes the compaction summary
   (`llamacpp.chat.compactionModel`, see Long chats).
 - **cache N%** is the share of prompt tokens the provider served from its
@@ -81,6 +82,14 @@ column. Quick Access stays in the **SubHarness** activity bar container.
   cached tokens count. `cache n/a` means the provider does not report them.
   Coco reports its counters once, when its whole answer ends (tool rounds
   included), so during a Coco answer the label shows the earlier answers.
+
+While idle, Claude or Codex can refresh their prompt cache with small keep-alive
+turns. The settings are `llamacpp.claudeCacheKeepAliveEnabled`,
+`llamacpp.claudeCacheKeepAliveMs`, `llamacpp.claudeCacheKeepAliveMaxIdleMs`,
+`llamacpp.claudeCacheKeepAliveIgnoreUsageLimit`, and the matching
+`llamacpp.codexCacheKeepAliveEnabled`, `llamacpp.codexCacheKeepAliveMs` and
+`llamacpp.codexCacheKeepAliveIgnoreUsageLimit`; see
+[tokens, reasoning and cache](TOKENS_REASONING_CACHE.md#prompt-cache-behavior).
 
 ## Attachments
 
@@ -478,11 +487,14 @@ fallback was used, and your requests.
 ### Self-cleaning
 
 A chat cleans its context, so you do not need to start a new one. The budget is
-`llamacpp.chatContextBudget`: 200,000 tokens by default, at least 64,000, and 0
-turns cleaning off. When a new request would be over it, the chat first cleans
-the history down to about 60% of the budget, and no higher than 70% of
-`llamacpp.providerSwitchContextTokens`, the most a new provider session
-replays:
+`llamacpp.chatContextBudget`, a cap in provider tokens: 1,048,576 by default,
+values below 64,000 count as 64,000, and 0 turns cleaning off. The chat cleans
+when a request would fill 90% of the model's context window, or the budget when
+it is lower; the default leaves the ceiling to the model. A new request is
+checked before it is sent, and a running turn before each later tool round.
+The chat cleans the history down to about 60% of that ceiling, and no higher
+than 70% of `llamacpp.providerSwitchContextTokens`, the most a new provider
+session replays:
 
 1. Stale tool results from earlier requests become a one-line stub with their
    size and first line. A result is stale when:
@@ -499,21 +511,22 @@ replays:
    their line and character count. The file, the model and the other
    arguments stay, so the call still reads like a normal one.
 3. Older memory index lists go once a later message carries a newer one.
-4. When that is not enough, older turns are summarized as on a model switch.
+4. When that is not enough, older turns are summarized as on a model switch
+   (during a turn, also the answer's earlier tool rounds).
 
 Sizes are counted as the provider counts them: the chat's estimate times the
 ratio of the last reported prompt to its estimate. So a session that Claude or
 Codex compacted on its own does not start a cleaning. A cleaning that would
 save less than 10% of the budget is skipped.
 
-Cleaning happens only at the start of a new request, never inside a running
-one, so the prompt cache is rebuilt once per cleaning. The first request after
-a cleaning starts the provider's session again from the cleaned history:
-Claude, Codex, Cursor and Coco open a new native session from it, as after a
-model switch, and HTTP models drop their compacted snapshot. Until a model
-answers after the cleaning, a retry starts again from the cleaned history too.
-The provider's own compaction near the edge of its window stays a safety net
-for one very long request.
+Cleaning runs before a new request and, during a running turn, before a later
+tool round once the request reaches the ceiling. The prompt cache is rebuilt
+once per cleaning: the first request after a cleaning starts the provider's
+session again from the cleaned history: Claude, Codex, Cursor and Coco open a
+new native session from it, as after a model switch, and HTTP models drop
+their compacted snapshot. Until a model answers after the cleaning, a retry
+starts again from the cleaned history too. The provider's own compaction near
+the edge of its window stays a safety net for one very long request.
 
 An open subagent (`keepOpen`) is cleaned the same way before its next task,
 when its history is over the chat budget or half its model's context: its
@@ -525,7 +538,7 @@ provider's own compaction.
 The card **Context cleaned** shows how many results were stubbed, how many
 arguments were shortened, how many messages were summarized, the size before
 and after, and the budget. The full messages stay in the chat and its log.
-Session Quality counts the cleanings and the tokens they saved, and its
+Live Report counts the cleanings and the tokens they saved, and its
 **Request breakdown** shows what the first request of each turn spends its
 tokens on: system prompt, tool schemas, summary, memory, user requests, model
 answers, tool arguments, tool results and images, for the latest turn and on
@@ -582,7 +595,7 @@ the changes panel says so.
 | SubHarness: New Chat | Chat view title |
 | SubHarness: Show Chats | Chat view title |
 | SubHarness: Open Chat in Editor | Chat view title |
-| SubHarness: Allow External Tools Without Asking | Chat view **…** menu |
+| SubHarness: Manage Always Allowed Actions | Chat view **…** menu |
 | SubHarness: Add Selection to Chat | Editor context menu |
 | SubHarness: Add File to Chat | Explorer context menu |
 
@@ -592,6 +605,9 @@ Chats are saved per workspace in the extension's workspace storage:
 `chat-sessions` holds one JSONL log per chat and an index, `chat-changes`
 holds the Keep/Undo state and the private snapshots, and `chat-attachments`
 holds pasted files. Images sent with a message are kept in its chat log.
+`llamacpp.journalImageRetention` (default 100) limits the images kept in the
+shared chat transcript used for model switches and reloads; older images are
+replaced with a short marker and their files are deleted, and 0 keeps none.
 Drafts are kept in the workspace state.
 
 Cleanup runs in the background after startup and never touches a chat that

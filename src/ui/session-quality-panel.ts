@@ -1639,7 +1639,7 @@ function renderPerfTab(d) {
 	h += perfMetric("Turn med / p95", DURATION(median(durs)) + ' / ' + DURATION(pct(durs, 95)), 'Provider duration — the model call itself', 'tone-purple');
 	h += perfMetric("TTFT med", DURATION(median(ttfts)), 'Time to first token inside the provider call', ttfts.length && median(ttfts) > 10000 ? 'tone-warn' : 'tone-info');
 	h += perfMetric("Host tokenizer", ctks.length ? median(ctks).toFixed(0) + ' calls' : 'n/a', 'Memoised countTokens RPCs per turn', ctks.length && median(ctks) > 10 ? 'tone-warn' : 'tone-good');
-	h += perfMetric("Turns tracked", FMT(records.length), 'From ' + FMT(records.length) + ' records · gap−turn ≈ Copilot-side time', 'tone-good');
+	h += perfMetric("Turns tracked", FMT(records.length), 'From ' + FMT(records.length) + ' records · gap−turn ≈ Host-side time', 'tone-good');
 	h += '</section>';
 
 	// Gap histogram (tool gaps only)

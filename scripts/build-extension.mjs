@@ -7,6 +7,8 @@ import { build } from "esbuild";
 
 const entry = "out/extension.js";
 const bundled = "out/extension.bundle.js";
+// The channel the package is built for (src/update/distribution.ts): the Marketplace build leaves updates to VS Code.
+const distribution = process.env.SUBHARNESS_DISTRIBUTION === "marketplace" ? "marketplace" : "github";
 
 try {
 	const result = await build({
@@ -18,6 +20,7 @@ try {
 		target: "node20",
 		packages: "external",
 		external: ["vscode"],
+		define: { SUBHARNESS_DISTRIBUTION: JSON.stringify(distribution) },
 		// Readable stack traces in the logs: no minification, names kept.
 		keepNames: true,
 		legalComments: "none",
@@ -28,7 +31,7 @@ try {
 	await rm(entry, { force: true });
 	await rename(bundled, entry);
 	const { size } = await stat(entry);
-	console.log(`extension: bundled ${modules} modules into ${entry} (${Math.round(size / 1024)} KiB)`);
+	console.log(`extension: bundled ${modules} modules into ${entry} (${Math.round(size / 1024)} KiB, ${distribution} build)`);
 } catch (error) {
 	await rm(bundled, { force: true });
 	console.error(error instanceof Error ? error.message : error);

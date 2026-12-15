@@ -107,7 +107,7 @@ export function defaultProbeHttp(
 	const controller = new AbortController();
 	const timer = setTimeout(() => controller.abort(), timeoutMs);
 	const headers: Record<string, string> = {
-		"User-Agent": "ai-agent-bridge/provider-probe",
+		"User-Agent": "SubHarness/provider-probe",
 		Accept: "application/json",
 	};
 	if (apiKey) {

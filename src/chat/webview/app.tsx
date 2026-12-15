@@ -148,6 +148,7 @@ export function App({ store }: { store: ChatStore }) {
 				onStop={onStop}
 				onSelectModel={onSelectModel}
 				favoriteModels={store.favoriteModels}
+				unavailableFavorites={store.unavailableFavorites}
 				onSetFavoriteModel={onSetFavoriteModel}
 				onSelectThinking={onSelectThinking}
 				onRefreshQuota={onRefreshQuota}

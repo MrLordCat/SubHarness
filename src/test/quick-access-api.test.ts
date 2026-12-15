@@ -20,22 +20,23 @@ function profile(overrides: Partial<QuickAccessApiProvider> = {}): QuickAccessAp
 }
 
 suite("Quick Access API provider roots", () => {
-        test("enabled profile renders a root with balance, context and management", () => {
+        test("enabled profile card opens the manager and keeps metrics, balance and context", () => {
                 const item = buildApiProfileItem(profile({
                         balance: { summary: "n/a", tooltip: "Cloudflare has no public balance API." },
                 }), "online");
                 assert.strictEqual(item.label, "Cloud");
+                assert.strictEqual(item.command?.command, "llamacpp.openApiProviders");
                 const labels = (item.children ?? []).map(child => child.label);
                 assert.ok(labels.includes("Balance"), `children: ${labels.join(", ")}`);
                 assert.ok(labels.includes("Maximum Context"));
-                assert.ok(labels.includes("Working Context"));
-                assert.ok(labels.includes("Providers Manager"));
+                assert.ok(!labels.includes("Source"), "the fake Source toggle is gone");
+                assert.ok(!labels.includes("Working Context"), "working context lives in Models & Context");
+                assert.ok(!labels.includes("Providers Manager"), "the profile row itself opens the manager");
                 const balance = (item.children ?? []).find(child => child.label === "Balance");
                 assert.strictEqual(balance?.description, "n/a");
                 const context = (item.children ?? []).find(child => child.label === "Maximum Context");
                 assert.match(String(context?.description), /^1(?:\.0+)?M$/);
-                const working = (item.children ?? []).find(child => child.label === "Working Context");
-                assert.match(String(working?.description), /^500(?:\.0+)?K$/);
+                assert.ok(String(item.tooltip).includes("Working context: 500"), "the effective context stays in the tooltip");
         });
 
         test("offline profile is labeled offline; no-key profile shows the hint", () => {

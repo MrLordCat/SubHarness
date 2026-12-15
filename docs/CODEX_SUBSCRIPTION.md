@@ -3,8 +3,9 @@
 The SubHarness chat can expose models from an existing ChatGPT/Codex
 subscription alongside local OpenAI-compatible and DeepSeek models.
 
-This is a model-provider integration, not a separate `@codex` participant.
-Selecting a discovered Codex model in the SubHarness chat's model picker,
+This is a provider integration inside the SubHarness chat, not a separate
+participant in another chat UI. Selecting a discovered Codex model in the
+SubHarness chat's model picker,
 including a model with the native `xhigh` effort option, is the intended entry
 point. When multiple accounts are configured, SubHarness lists each in a
 numbered Codex group with its own limits; the active account runs the status
@@ -36,13 +37,13 @@ Official references:
 ## Runtime Architecture
 
 ```text
-SubHarness chat
-  -> llamacpp composite LanguageModelChatProvider
+SubHarness chat (agent loop)
+  -> CompositeChatModelProvider
      -> codex:: model routing
      -> local codex app-server over JSONL/stdin
         -> ChatGPT-managed Codex service
         -> dynamic tool selection
-           -> LanguageModelToolCallPart
+           -> tool-call part returned to the SubHarness chat
               -> SubHarness chat tool card and approval
               -> tool result resumes the same app-server turn
 ```
@@ -53,7 +54,7 @@ only its id plus validation fingerprints in VS Code workspace state. Native
 tool-result rounds reuse the live thread, while a completed matching thread can
 be reattached after a VS Code reload and receive only the new user turn. If the
 stored thread is missing or its conversation anchor no longer matches, the
-provider safely starts a new thread with the current full VS Code history.
+provider safely starts a new thread with the current full SubHarness chat history.
 Before any paid `turn/start`, the provider verifies that app-server honored the
 requested durable/ephemeral mode. Cross-process restoration uses the official
 `thread/resume` operation; metadata-only `thread/read` is never treated as a
@@ -77,9 +78,10 @@ with `wait`, where every poll is a full-context model call. Run
 `node scripts/codex-code-mode-smoke.mjs --durable --variant=default,yield` to
 measure this against the installed CLI. It sends two small model turns.
 Continuations are matched by unique native tool call ids, time out after 24
-hours if abandoned, and are never persisted as chat history. If VS Code adds
-or removes advertised tools while a call is running, the active turn keeps its
-original catalog until completion instead of restarting with the full history.
+hours if abandoned, and are never persisted as chat history. If the SubHarness
+chat adds or removes advertised tools while a call is running, the active turn
+keeps its original catalog until completion instead of restarting with the full
+history.
 
 The SubHarness chat can advertise a large catalog whose size depends on the installed
 extensions, attached MCP servers, workspace policy, and the tools enabled in
@@ -94,12 +96,14 @@ experimental app-server field. Outer tools named `apply_patch` and `view_image`
 use the eager `vscode_native` namespace to avoid colliding with the Codex
 built-ins while preserving SubHarness chat execution and tool cards.
 
-Quick Access exposes a Codex working-context slider. It never claims to enlarge
+Codex follows the single shared working context (`llamacpp.sharedContextLength`);
+change it in Quick Access → **Models & Context** → **Context** → **Shared Context**
+(or the chat's context popup). It never claims to enlarge
 the physical model window: the selected target is capped to the latest
 `modelContextWindow` returned by app-server. For a cold full-history start, the
 provider subtracts explicit output, dynamic-tool-schema, developer-instruction,
-and safety reserves, then compacts semantic VS Code history only above the
-remaining budget.
+and safety reserves, then compacts semantic SubHarness chat history only above
+the remaining budget.
 
 Completed durable conversation threads stay available for up to seven days
 (maximum 16), matching Claude session retention. Reuse first checks the complete SHA-256 history and answer
@@ -131,17 +135,18 @@ matching outer tool instead.
 If Codex nevertheless starts an internal action, the bridge rejects it and
 waits for the app-server interrupt to settle. The provider then starts one
 bounded recovery turn on the same thread with an explicit native-tool reminder.
-The prohibited action never executes, completed VS Code tool results are not
+The prohibited action never executes, completed SubHarness chat tool results are not
 repeated, and the visible transcript is not replayed into a cold replacement
 thread.
 
-Agent commentary and reasoning summaries are emitted through the native VS Code
-thinking stream when that API is available. Final answer text and server token
-usage are emitted through the normal language-model response stream.
+Agent commentary and reasoning summaries stream into the SubHarness chat's
+thinking block. Final answer text and server token usage stream to the chat's
+response stream.
 
 ## Live Diagnostics
 
-`SubHarness: Open Session Quality Report` updates while a Codex turn is running.
+`SubHarness: Open Live Report` (also Quick Access → **Usage** → **Live Report**)
+updates while a Codex turn is running.
 One logical user turn is upserted instead of duplicated across native tool
 result rounds. The report includes:
 
@@ -161,7 +166,8 @@ result rounds. The report includes:
    live-notification fallback for ephemeral or not-yet-persisted turns.
 
 Records contain metrics and request identifiers, not message or tool-result
-bodies. Markdown and JSON snapshots are written to extension global storage.
+bodies. The live report is saved as JSON at
+`<globalStorage>/reports/session-quality-live.json`.
 
 ### New user turn while a native tool is still running
 
@@ -173,8 +179,8 @@ still match, the provider starts the new user turn on that same app-server
 thread and sends only the latest user tail. It does not serialize the whole VS
 Code transcript into a new cold thread.
 
-The extension cannot forcibly terminate the implementation behind a native VS
-Code tool card after ownership has passed to VS Code. It can stop waiting for
+The extension cannot forcibly terminate the implementation behind a SubHarness chat
+tool card after ownership has passed to the chat. It can stop waiting for
 that result, reject a late continuation, and unblock the Codex thread. A native
 tool that remains unresolved for 24 hours is recorded as `timed_out` rather
 than staying `running` forever.
@@ -191,7 +197,7 @@ The provider resolves the executable in this order:
 
 When none is found, `SubHarness: Sign In to Codex Subscription` offers to
 download the CLI first. `SubHarness: Install or Update Codex CLI` (also in
-Quick Access → Codex and the Providers Manager) downloads the latest
+Quick Access → **Providers** → **Codex** and the Providers Manager) downloads the latest
 `@openai/codex` platform package from `registry.npmjs.org`, about 185 MB, and
 unpacks only `vendor/<target>` without the voice runtime, about 530 MB, into
 `<globalStorage>/codex-cli/<version>`. The tarball must come from the registry
@@ -214,7 +220,9 @@ shown or written to extension logs.
 | Setting | Default | Purpose |
 | --- | --- | --- |
 | `llamacpp.enableCodexSubscription` | `true` | Advertise subscription-backed Codex models. |
-| `llamacpp.codexCliPath` | empty | Optional explicit Codex executable. |
+| `llamacpp.codexCliPath` | empty | Optional explicit Codex executable; empty uses the OpenAI extension copy, the downloaded CLI or `codex` on PATH. |
+| `llamacpp.codexAccounts` | `[]` | Extra ChatGPT subscriptions, each with its own `CODEX_HOME` (machine scope). |
+| `llamacpp.codexActiveAccount` | empty | Active Codex account for Quick Access, status commands and subagents. |
 | `llamacpp.codexReasoningEffort` | `auto` | Use model default or a supported effort. |
 | `llamacpp.codexReasoningSummary` | `auto` | Thinking summary detail. |
 | `llamacpp.codexFastServiceTier` | `false` | Request priority service when offered; uses quota faster. |
@@ -222,26 +230,29 @@ shown or written to extension logs.
 | `llamacpp.codexEphemeralThreads` | `false` | Force Codex threads to stay in-memory and disable cross-reload resume. |
 | `llamacpp.codexContextLength` | `258400` | Fallback window for a model missing from Codex's `models_cache.json`; the catalog and server-reported model context take precedence. |
 | `llamacpp.sharedContextLength` | `0` | Shared working context for Codex, Claude, Coco and Cursor, capped to the model window. Below 90% of that window it is also sent as `model_auto_compact_token_limit`. `0` inherits `codexWorkingContextTarget`. |
-| `llamacpp.sharedContextFollowCodex` | `false` | Use the window of the newest Codex Sol model with a known window as the shared context (see [shared context](SHARED_CONTEXT.md#окно-codex)). |
+| `llamacpp.sharedContextFollowCodex` | `false` | Use the window of the newest Codex Sol model with a known window as the shared context (see [shared context](SHARED_CONTEXT.md#codex-window)). |
 | `llamacpp.codexWorkingContextTarget` | `258400` | Legacy value, used only while `sharedContextLength` is `0`. |
 | `llamacpp.codexMaxInputChars` | `900000` | Serialized conversation hard cap after token-aware compaction. |
 | `llamacpp.codexMaxToolResultChars` | `12000` | Per-result history cap that preserves more conversational turns. |
 | `llamacpp.codexDeferNonCoreTools` | `true` | Keep core coding tools eager and load uncommon schemas through Codex tool search. |
-| `llamacpp.codexMaxOutputTokens` | `32768` | Reply reserve advertised to VS Code. |
+| `llamacpp.codexMaxOutputTokens` | `32768` | Reply reserve advertised to the SubHarness chat. |
+| `llamacpp.codexCacheKeepAliveEnabled` | `false` | Keep the Codex prompt cache warm while idle with minimal turns; off by default because Codex is billed per token. |
+| `llamacpp.codexCacheKeepAliveMs` | `2700000` (45 min) | Interval between keep-alive turns. |
+| `llamacpp.codexCacheKeepAliveIgnoreUsageLimit` | `false` | Continue keep-alive past the 90% usage-limit auto-pause. |
 
 The model catalog supplies the supported Thinking Effort values dynamically.
 The native per-chat selector takes precedence over the global default. If an
 effort is unavailable for a selected model, the provider falls back to that
 model's catalog default.
 
-Codex actions use the SubHarness chat's VS Code tool loop. The provider
+Codex actions use the SubHarness chat's tool loop. The provider
 forces the internal runtime to `read-only` plus `on-request`, disables built-in
 action capabilities, declines internal permission requests, and interrupts a
 turn if an internal action still appears. There is intentionally no opt-out.
 The thread sets `include_permissions_instructions = false`: Codex's own
 permissions message ("The sandbox only permits reading files", ask for
 escalation) made models and subagents refuse edits they can make with the
-dynamic VS Code tools. The sandbox itself still fences the internal tools.
+dynamic SubHarness chat tools. The sandbox itself still fences the internal tools.
 
 ## Troubleshooting
 

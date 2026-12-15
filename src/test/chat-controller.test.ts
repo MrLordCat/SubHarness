@@ -3432,6 +3432,29 @@ suite("chat controller", () => {
 		assert.strictEqual(current.state.get("llamacpp.chat.favoriteModels"), undefined, "stars are shared by every workspace");
 	});
 
+	test("sends starred models no provider lists now, with the name they had", async () => {
+		const globalState = new FakeMemento();
+		const [first] = MODELS;
+		await globalState.update("llamacpp.chat.favoriteModels", [first.id, "gone::model", "never::seen"]);
+		await globalState.update("llamacpp.chat.favoriteModelInfo", { "gone::model": { name: "Gone", provider: "Elsewhere" }, "old::unstarred": { name: "Old", provider: "X" } });
+		const current = createHarness(root, new FakeBackend(), undefined, undefined, { globalState });
+		harness = current;
+		current.webview.receive({ type: "ready" });
+		await waitFor(() => current.webview.ofType("init").length === 1, "init");
+		assert.deepStrictEqual(current.webview.ofType("init")[0].unavailableFavorites, [
+			{ id: "gone::model", name: "Gone", provider: "Elsewhere" },
+			{ id: "never::seen", name: "never::seen", provider: "" },
+		]);
+		const info = (): Record<string, { name: string; provider: string }> => globalState.get("llamacpp.chat.favoriteModelInfo") ?? {};
+		await waitFor(() => info()[first.id] !== undefined, "the listed star's name is remembered");
+		assert.deepStrictEqual(Object.keys(info()).sort(), [first.id, "gone::model"].sort(), "unstarred models are forgotten");
+
+		current.webview.receive({ type: "setFavoriteModel", modelId: "gone::model", favorite: false });
+		await waitFor(() => current.webview.ofType("models").at(-1)?.unavailableFavorites?.length === 1, "unstar");
+		assert.deepStrictEqual(current.webview.ofType("models").at(-1)?.unavailableFavorites, [{ id: "never::seen", name: "never::seen", provider: "" }]);
+		await waitFor(() => info()["gone::model"] === undefined, "the unstarred name is dropped");
+	});
+
 	test("compacts a long chat before another model takes over", async () => {
 		const longReply = "x".repeat(2_000);
 		const backend = new FakeBackend([

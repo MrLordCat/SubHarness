@@ -6,6 +6,7 @@ import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import type { ReadableStream as WebReadableStream } from "node:stream/web";
 import * as vscode from "vscode";
+import type { Distribution } from "./distribution";
 
 export const UPDATE_REPOSITORY = "MrLordCat/SubHarness";
 /** The repository's former name. Releases published before the rename name it in their URLs. */
@@ -37,6 +38,8 @@ export interface UpdateRelease {
 
 export interface UpdateStatus {
 	currentVersion: string;
+	/** "marketplace": VS Code installs the updates and this updater never checks GitHub. Missing means "github". */
+	distribution?: Distribution;
 	mode: AutoUpdateMode;
 	lastCheckAt?: number;
 	latest?: UpdateRelease;
@@ -89,6 +92,10 @@ export interface ExtensionUpdaterOptions {
 	log?: (event: string, data?: Record<string, unknown>) => void;
 	now?: () => number;
 	mode?: () => AutoUpdateMode;
+	/** The build's channel (see distribution.ts); default "github". */
+	distribution?: Distribution;
+	/** Shows the extension in the Extensions view; a Marketplace copy's manual check opens it. */
+	openExtensionPage?: () => Thenable<unknown>;
 }
 
 /** Stable x.y.z only; pre-release tags are never offered. */
@@ -156,13 +163,15 @@ export class ExtensionUpdater implements vscode.Disposable {
 	private get stored(): StoredState { return this.options.state.get<StoredState>(STATE_KEY) ?? {}; }
 	private async store(next: StoredState): Promise<void> { await this.options.state.update(STATE_KEY, next); this.changes.fire(); }
 	private get mode(): AutoUpdateMode { return (this.options.mode ?? resolveAutoUpdateMode)(); }
+	/** A Marketplace copy: VS Code updates it, so nothing here asks GitHub or installs a VSIX. */
+	private get fromMarketplace(): boolean { return this.options.distribution === "marketplace"; }
 
 	get status(): UpdateStatus {
 		const stored = this.stored, current = this.options.currentVersion;
 		const latest = stored.latest && parseStableVersion(stored.latest.version) ? stored.latest : undefined;
 		const installedVersion = stored.installedVersion && compareVersions(stored.installedVersion, current) > 0 ? stored.installedVersion : undefined;
 		const available = !!latest && compareVersions(latest.version, current) > 0 && latest.version !== installedVersion;
-		return { currentVersion: current, mode: this.mode, lastCheckAt: stored.lastCheckAt, latest, available, installedVersion,
+		return { currentVersion: current, distribution: this.options.distribution ?? "github", mode: this.mode, lastCheckAt: stored.lastCheckAt, latest, available, installedVersion,
 			checking: !!this.checking, installing: !!this.installing, error: stored.error, offline: stored.offline,
 			manualCheckAt: stored.lastCheckAt === undefined ? undefined : stored.lastCheckAt + MANUAL_CHECK_COOLDOWN_MS };
 	}
@@ -170,11 +179,12 @@ export class ExtensionUpdater implements vscode.Disposable {
 	/** At most every 5 hours; 30 minutes after a check that never reached GitHub. The state is shared by all windows. */
 	automaticCheckDue(): boolean {
 		const stored = this.stored;
-		return this.mode !== "off" && this.now() - (stored.lastCheckAt ?? 0) >= (stored.offline ? UPDATE_OFFLINE_RETRY_MS : UPDATE_CHECK_INTERVAL_MS);
+		return !this.fromMarketplace && this.mode !== "off" && this.now() - (stored.lastCheckAt ?? 0) >= (stored.offline ? UPDATE_OFFLINE_RETRY_MS : UPDATE_CHECK_INTERVAL_MS);
 	}
 
 	/** Automatic checks: shortly after startup, then whenever automaticCheckDue() allows. */
 	start(): void {
+		if (this.fromMarketplace) { return; }
 		const tick = () => { if (this.automaticCheckDue()) { void this.check(false); } };
 		this.startTimer = setTimeout(tick, UPDATE_START_DELAY_MS);
 		this.timer = setInterval(tick, UPDATE_POLL_MS);
@@ -187,6 +197,13 @@ export class ExtensionUpdater implements vscode.Disposable {
 	}
 
 	check(manual: boolean): Promise<UpdateStatus> {
+		if (this.fromMarketplace) {
+			if (manual) {
+				void this.ui.showInformationMessage(`SubHarness ${this.options.currentVersion} is installed from the VS Code Marketplace; VS Code installs its updates.`);
+				void this.options.openExtensionPage?.();
+			}
+			return Promise.resolve(this.status);
+		}
 		if (manual && !this.checking && this.manualCheckWaitMs() > 0) { return Promise.resolve(this.reportRecentCheck()); }
 		return this.track(manual, true);
 	}
@@ -272,6 +289,10 @@ export class ExtensionUpdater implements vscode.Disposable {
 	}
 
 	install(manual: boolean): Promise<boolean> {
+		if (this.fromMarketplace) {
+			if (manual) { void this.check(true); }
+			return Promise.resolve(false);
+		}
 		this.installing ??= this.runInstall(manual).finally(() => { this.installing = undefined; this.changes.fire(); });
 		this.changes.fire();
 		return this.installing;

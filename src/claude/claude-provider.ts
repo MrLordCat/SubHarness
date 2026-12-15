@@ -22,7 +22,6 @@ import {
 import {
 	ClaudeAgentSession,
 	CLAUDE_TOOL_RESULT_MAX_CHARS,
-	hasClaudeAccountEvidence,
 	resolveClaudeCodeBinary,
 	validatePersistedClaudeSession,
 	type ClaudeAgentTurnContext,
@@ -39,9 +38,10 @@ import {
 	claudeProviderLabel,
 	decodeClaudeAccountModelId,
 	encodeClaudeAccountModelId,
-	hasClaudeLogin,
+	readClaudeLoginEvidence,
 	resolveActiveClaudeAccountSetting,
 	type ClaudeAccountIdentity,
+	type ClaudeLoginEvidence,
 } from "./accounts";
 import {
 	CLAUDE_SUBSCRIPTION_MODELS,
@@ -723,7 +723,14 @@ export function buildClaudeUsageLimits(
 export interface ClaudeProviderDependencies {
 	resolveExecutable?: () => string | undefined;
 	createSessionClient?: (options: ConstructorParameters<typeof ClaudeAgentSession>[0]) => ClaudeAgentSession;
+	/** Reads the account's login evidence; tests replace the files on disk with this. */
+	loginEvidence?: () => ClaudeLoginEvidence;
+	loginRecheckDelayMs?: number;
 }
+
+/** A lost login is read this many more times, this far apart, before the account counts as signed out. */
+const LOGIN_RECHECKS = 3;
+const LOGIN_RECHECK_DELAY_MS = 200;
 
 export class ClaudeChatModelProvider implements vscode.LanguageModelChatProvider, vscode.Disposable {
 	private readonly modelChanges = new vscode.EventEmitter<void>();
@@ -746,6 +753,9 @@ export class ClaudeChatModelProvider implements vscode.LanguageModelChatProvider
 	private status: ClaudeProviderState = "signedOut";
 	/** The initial signedOut is a placeholder until the first status check. */
 	private statusKnown = false;
+	/** This window saw the account's login on disk since the last sign-out. */
+	private loginSeen = false;
+	private loginCheck: Promise<boolean> | undefined;
 	private requestCount = 0;
 	private warmReuseCount = 0;
 	private sessionInputTokens = 0;
@@ -1129,7 +1139,7 @@ export class ClaudeChatModelProvider implements vscode.LanguageModelChatProvider
 		if (!this.resolveExecutable()) {
 			return this.toStatus("signedOut");
 		}
-		if (!this.hasLogin()) {
+		if (!(await this.confirmLogin())) {
 			return this.toStatus("signedOut");
 		}
 		const status = this.toStatus("connected");
@@ -1168,6 +1178,7 @@ export class ClaudeChatModelProvider implements vscode.LanguageModelChatProvider
 
 	/** Signs Claude Code out on this computer, then drops the sessions of that account. */
 	async signOut(): Promise<void> {
+		this.loginSeen = false;
 		const executable = this.resolveExecutable();
 		if (executable) {
 			await signOutClaudeCli(executable, undefined, this.authEnv());
@@ -1295,7 +1306,7 @@ export class ClaudeChatModelProvider implements vscode.LanguageModelChatProvider
 			this.toStatus("signedOut");
 			return [];
 		}
-		if (!this.hasLogin()) {
+		if (!(await this.confirmLogin())) {
 			this.toStatus("signedOut");
 			this.refreshSubagentProfiles();
 			return [];
@@ -2099,9 +2110,48 @@ export class ClaudeChatModelProvider implements vscode.LanguageModelChatProvider
 		return claudeAccountStateKey(baseKey, this.account.id);
 	}
 
-	/** The built-in account keeps the historical check of ~/.claude and ~/.claude.json. */
-	private hasLogin(): boolean {
-		return this.account.configDir ? hasClaudeLogin(this.account) : hasClaudeAccountEvidence();
+	/** ~/.claude and ~/.claude.json for the built-in account, CLAUDE_CONFIG_DIR for the others. */
+	private readLogin(): ClaudeLoginEvidence {
+		return this.dependencies.loginEvidence?.() ?? readClaudeLoginEvidence(this.account);
+	}
+
+	/**
+	 * Whether the account is signed in. The Claude CLI rewrites its credential and state files while
+	 * it runs, so after a seen login one negative read is checked again before the account and its
+	 * models disappear from the picker; concurrent callers share that check.
+	 */
+	private confirmLogin(): Promise<boolean> {
+		const first = this.readLogin();
+		if (first.signedIn) {
+			this.loginSeen = true;
+			return Promise.resolve(true);
+		}
+		if (!this.loginSeen) {
+			return Promise.resolve(false);
+		}
+		return this.loginCheck ??= this.recheckLogin(first.reason).finally(() => {
+			this.loginCheck = undefined;
+		});
+	}
+
+	private async recheckLogin(reason: string): Promise<boolean> {
+		const account = this.account.id || "default";
+		const delay = this.dependencies.loginRecheckDelayMs ?? LOGIN_RECHECK_DELAY_MS;
+		let last = reason;
+		for (let attempt = 1; attempt <= LOGIN_RECHECKS; attempt++) {
+			await new Promise(resolve => setTimeout(resolve, delay));
+			const evidence = this.readLogin();
+			if (evidence.signedIn) {
+				this.logSink?.log("claude.login.flicker", { account, reason, attempt });
+				return true;
+			}
+			last = evidence.reason;
+		}
+		if (this.loginSeen) {
+			this.loginSeen = false;
+			this.logSink?.log("claude.login.lost", { account, reason: last });
+		}
+		return false;
 	}
 
 	private get label(): string {

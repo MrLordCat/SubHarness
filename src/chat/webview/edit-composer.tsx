@@ -58,6 +58,7 @@ export function EditComposer({ store, message, changedFilesSinceTurn, context }:
 			onStop={actions.onStop}
 			onSelectModel={actions.onSelectModel}
 			favoriteModels={store.favoriteModels}
+			unavailableFavorites={store.unavailableFavorites}
 			onSetFavoriteModel={actions.onSetFavoriteModel}
 			onSelectThinking={actions.onSelectThinking}
 			onRefreshQuota={actions.onRefreshQuota}

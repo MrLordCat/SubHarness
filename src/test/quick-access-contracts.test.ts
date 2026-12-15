@@ -1,6 +1,6 @@
 import * as assert from "node:assert";
 import * as vscode from "vscode";
-import { LlamaQuickActionsProvider, providerRuntimeItems, type QuickAccessItem } from "../ui/quick-access";
+import { LlamaQuickActionsProvider, buildApiProfileItem, providerRuntimeItems, type QuickAccessItem } from "../ui/quick-access";
 import { QuickAccessItem as TreeItem, runtimeMetricItems } from "../ui/quick-access-items";
 import { emptyTokenUsageHistorySummary } from "../token-usage-history";
 import { DEEPSEEK_SERVER_URL } from "../constants";
@@ -29,7 +29,9 @@ suite("Quick Access rendering contracts", () => {
 		});
 		const roots = await nodes(provider); assert.strictEqual(reads, 1);
 		const ids = flatten(roots).map(item => item.id); assert.strictEqual(new Set(ids).size, ids.length);
-		const card = roots.find(item => item.label === "One")!;
+		const card = flatten(roots).find(item => item.label === "One")!;
+		assert.ok(card);
+		assert.strictEqual(card.command?.command, "llamacpp.openApiProviders");
 		assert.ok(card.children?.some(item => String(item.description).includes("1.2K")));
 		await Promise.resolve(provider.getChildren(card)); assert.strictEqual(reads, 1);
 	});
@@ -43,8 +45,40 @@ suite("Quick Access rendering contracts", () => {
 	});
 	test("keeps other sections usable when reading API profiles fails", async () => {
 		const roots = await nodes(new LlamaQuickActionsProvider({ getApiProviders: async () => { throw new Error("profile unavailable"); } }));
-		assert.ok(roots.some(item => item.label === "Token Usage"));
+		assert.ok(roots.some(item => item.label === "Usage"));
 		assert.strictEqual(roots.find(item => item.label === "Providers")?.description, "Profiles unavailable");
+	});
+	test("keeps API profile cards informational except for the profile row", () => {
+		const card = buildApiProfileItem({
+			id: "cloud",
+			name: "Cloud",
+			baseUrl: "https://example.test/v1",
+			protocol: "openai",
+			enabled: true,
+			hasApiKey: true,
+			llamaCppCompat: false,
+			contextLength: 500_000,
+			maximumContextLength: 1_000_000,
+			contextMaximumReported: true,
+			balance: {
+				label: "Balance",
+				summary: "$5.00 left",
+				tooltip: "Balance tooltip",
+				rows: [{ id: "credits", label: "Credits", summary: "$5.00", tooltip: "Credit tooltip" }],
+			},
+		}, "online", undefined, "Ready", 258_400);
+		assert.strictEqual(card.command?.command, "llamacpp.openApiProviders");
+		const descendants = flatten(card.children ?? []);
+		assert.ok(descendants.length > 0);
+		assert.ok(descendants.every(item => item.command === undefined), "only the card row opens the Providers Manager");
+		const labels = descendants.map(item => typeof item.label === "string" ? item.label : item.label?.label ?? "");
+		assert.ok(!labels.includes("Source"));
+		assert.ok(!labels.includes("Working Context"));
+		assert.ok(!labels.includes("Providers Manager"));
+		assert.ok(labels.includes("Balance") && labels.includes("Credits") && labels.includes("Maximum Context"));
+		const balance = descendants.find(item => item.label === "Balance");
+		assert.strictEqual(balance?.description, "$5.00 left");
+		assert.match(String(balance?.tooltip), /Balance tooltip/);
 	});
 	test("uses the actual DeepSeek endpoint when the primary source is local", async () => {
 		const roots = await nodes(new LlamaQuickActionsProvider({}));
