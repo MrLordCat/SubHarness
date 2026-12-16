@@ -36,10 +36,17 @@ function selectOption(value: string, current: string, label: string): string {
 	return `<option value="${escAttr(value)}"${value === current ? " selected" : ""}>${esc(label)}</option>`;
 }
 
+export interface ProviderManagerAccount {
+	label: string;
+	email?: string;
+	summary: string;
+	usage?: string;
+}
+
 export interface ProviderManagerLiveData {
 	deepSeek?: { balance?: string };
-	codex?: { summary?: string; usagePercent?: number; usageReset?: string };
-	claude?: { summary?: string; limits?: Array<{ label: string; description: string }> };
+	codex?: { summary?: string; usagePercent?: number; usageReset?: string; accounts?: ProviderManagerAccount[] };
+	claude?: { summary?: string; limits?: Array<{ label: string; description: string }>; accounts?: ProviderManagerAccount[] };
 }
 
 export interface ProviderManagerExtras {
@@ -55,11 +62,13 @@ export interface ProviderManagerExtras {
 		summary?: string;
 		usagePercent?: number;
 		usageReset?: string;
+		accounts?: ProviderManagerAccount[];
 	};
 	claude?: {
 		enabled: boolean;
 		summary?: string;
 		limits: Array<{ label: string; description: string }>;
+		accounts?: ProviderManagerAccount[];
 	};
 }
 
@@ -122,6 +131,16 @@ function renderBuiltinProviders(state: ApiProviderManagerRenderState): string {
 	const deepSeek = extras.deepSeek;
 	const codex = extras.codex;
 	const claude = extras.claude;
+	const multiAccountBadges = (accounts: readonly ProviderManagerAccount[] | undefined): Array<{ label: string }> | undefined => {
+		if (!accounts || accounts.length < 2) {
+			return undefined;
+		}
+		return accounts.map(account => ({
+			label: [account.label, account.email, account.summary, account.usage]
+				.filter((part): part is string => Boolean(part))
+				.join(" · "),
+		}));
+	};
 
 	const cards: string[] = [];
 	if (local) {
@@ -149,12 +168,12 @@ function renderBuiltinProviders(state: ApiProviderManagerRenderState): string {
 			]));
 	}
 	if (codex) {
-		const badges = [
+		const badges = multiAccountBadges(codex.accounts) ?? [
 			{ label: codex.summary ?? "Checking..." },
+			...(codex.usagePercent !== undefined
+				? [{ label: `${codex.usagePercent}% used${codex.usageReset ? ` · resets ${codex.usageReset}` : ""}` }]
+				: []),
 		];
-		if (codex.usagePercent !== undefined) {
-			badges.push({ label: `${codex.usagePercent}% used${codex.usageReset ? ` · resets ${codex.usageReset}` : ""}` });
-		}
 		cards.push(card("codex", "Codex", codex.summary ?? "ChatGPT subscription account", codex.enabled,
 			badges,
 			[
@@ -166,7 +185,7 @@ function renderBuiltinProviders(state: ApiProviderManagerRenderState): string {
 	}
 
 	if (claude) {
-		const badges = [
+		const badges = multiAccountBadges(claude.accounts) ?? [
 			{ label: claude.summary ?? "Checking..." },
 			...claude.limits.map(limit => ({ label: limit.description.split(" / ")[0] ?? limit.label })),
 		];
@@ -740,11 +759,13 @@ export class ApiProviderManagerPanel {
 				summary: live.codex?.summary,
 				usagePercent: live.codex?.usagePercent,
 				usageReset: live.codex?.usageReset,
+				accounts: live.codex?.accounts,
 			},
 			claude: {
 				enabled: claudeEnabled,
 				summary: live.claude?.summary,
 				limits: live.claude?.limits ?? [],
+				accounts: live.claude?.accounts,
 			},
 		};
 	}

@@ -37,9 +37,9 @@ import {
 	CODEX_DEFAULT_ACCOUNT_ID,
 	decodeCodexAccountModelId,
 	findCodexAccount,
-	resolveActiveCodexAccountId,
 	codexProviderLabel,
 	resolveCodexAccounts,
+	type CodexAccountIdentity,
 } from "./codex/accounts";
 import { ClaudeChatModelProvider, clearPersistedClaudeSessionState, type ClaudeLiveTurnUpdate } from "./claude/claude-provider";
 import {
@@ -64,9 +64,9 @@ import {
 	decodeClaudeAccountModelId,
 	findClaudeAccount,
 	hasClaudeLogin,
-	resolveActiveClaudeAccountId,
 	claudeProviderLabel,
 	resolveClaudeAccounts,
+	type ClaudeAccountIdentity,
 } from "./claude/accounts";
 import { CocoChatModelProvider } from "./coco/coco-provider";
 import { BUILTIN_PROVIDER_SOURCES, ownsHttpModel, providerSourceId, type ChatProviderRegistration } from "./providers/provider-registry";
@@ -120,6 +120,13 @@ function formatPercent(value: number): string {
 		return "0.0";
 	}
 	return value.toFixed(1);
+}
+
+function formatAccountUsage(usagePercent: number | undefined, resetLabel: string | undefined): string | undefined {
+	if (usagePercent === undefined) {
+		return undefined;
+	}
+	return `${usagePercent}% used${resetLabel ? ` · resets ${resetLabel}` : ""}`;
 }
 
 function formatContextUsage(metrics: LlamaChatContextUsageMetrics): ContextUsageDisplay {
@@ -622,11 +629,11 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 		getConfigValue: (key, fallback) => vscode.workspace.getConfiguration(CONFIG_SECTION).get(key, fallback),
 		getApiProfiles: async () => apiProviderService.listSummaries(),
 		getApiProfileKey: id => apiProviderService.getApiKey(id),
-		// Statuses are kept per account (codex:<id>, claude:<id>); the directory reads one per source, the active account's.
+		// Statuses are kept per account (codex:<id>, claude:<id>); the directory reads one per source, the primary account's.
 		getSubscriptionStatuses: () => {
 			const view = new Map(subscriptionStatuses);
-			const codex = subscriptionStatuses.get(codexAccountStatusKey(activeCodexAccountId()));
-			const claude = subscriptionStatuses.get(claudeAccountStatusKey(activeClaudeAccountId()));
+			const codex = subscriptionStatuses.get(codexAccountStatusKey(primaryCodex().accountId));
+			const claude = subscriptionStatuses.get(claudeAccountStatusKey(primaryClaude().account.id));
 			if (codex) { view.set("codex", codex); } else { view.delete("codex"); }
 			if (claude) { view.set("claude", claude); } else { view.delete("claude"); }
 			return view;
@@ -656,13 +663,11 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 	for (const account of codexAccounts) {
 		codexProviders.set(account.id, new CodexChatModelProvider(extVersion, logService, context.workspaceState, context.globalState, account));
 	}
-	const activeCodexAccountId = (): string => resolveActiveCodexAccountId(
-		codexAccounts,
-		vscode.workspace.getConfiguration(CONFIG_SECTION).get("codexActiveAccount", "")
-	);
-	const activeCodex = (): CodexChatModelProvider =>
-		codexProviders.get(activeCodexAccountId()) ?? codexProviders.get(CODEX_DEFAULT_ACCOUNT_ID)!;
 	const codexAccountStatusKey = (accountId: string): string => accountId ? `codex:${accountId}` : "codex";
+	// One account speaks for the provider (Quick Access root rows, metrics, health): the first connected account, else the built-in one.
+	const primaryCodex = (): CodexChatModelProvider =>
+		codexAccounts.map(account => codexProviders.get(account.id)!).find(provider => provider.providerStatus.state === "connected")
+		?? codexProviders.get(CODEX_DEFAULT_ACCOUNT_ID)!;
 	const allCodexProviders = (): Array<[string, CodexChatModelProvider]> => [...codexProviders.entries()];
 	/** Set by "Add Account": the sign-in flow starts on its own after the reload. */
 	const CODEX_PENDING_SIGN_IN_KEY = "llamacpp.codexPendingSignIn.v1";
@@ -678,13 +683,11 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 	for (const account of claudeAccounts) {
 		claudeProviders.set(account.id, new ClaudeChatModelProvider(extVersion, logService, context.workspaceState, {}, account));
 	}
-	const activeClaudeAccountId = (): string => resolveActiveClaudeAccountId(
-		claudeAccounts,
-		vscode.workspace.getConfiguration(CONFIG_SECTION).get("claudeActiveAccount", "")
-	);
-	const activeClaude = (): ClaudeChatModelProvider =>
-		claudeProviders.get(activeClaudeAccountId()) ?? claudeProviders.get(CLAUDE_DEFAULT_ACCOUNT_ID)!;
 	const claudeAccountStatusKey = (accountId: string): string => accountId ? `claude:${accountId}` : "claude";
+	// One account speaks for the provider (Quick Access root rows, metrics, health): the first connected account, else the built-in one.
+	const primaryClaude = (): ClaudeChatModelProvider =>
+		claudeAccounts.map(account => claudeProviders.get(account.id)!).find(provider => provider.accountSummary.startsWith("Connected"))
+		?? claudeProviders.get(CLAUDE_DEFAULT_ACCOUNT_ID)!;
 	const allClaudeProviders = (): Array<[string, ClaudeChatModelProvider]> => [...claudeProviders.entries()];
 	/** Set by "Add Claude Account": the sign-in flow starts on its own after the reload. */
 	const CLAUDE_PENDING_SIGN_IN_KEY = "llamacpp.claudePendingSignIn.v1";
@@ -881,36 +884,52 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 		getLastPromptCache: () => lastPromptCache,
 		getSessionSummary: () => sessionQuality.count === 0 ? "No turns" : `${sessionQuality.count} turns / cache ${sessionQuality.summary.cacheHitPercent ?? "n/a"}%`,
 		getExpiredMemoryCount: () => memoryService.expiredCount,
-		getClaudeUsageLimits: () => activeClaude().subscriptionUsageLimits,
-		getCodexSubscriptionUsage: () => activeCodex().subscriptionUsageSummary,
+		getClaudeUsageLimits: () => primaryClaude().subscriptionUsageLimits,
+		getCodexSubscriptionUsage: () => primaryCodex().subscriptionUsageSummary,
 		getSubagentProfiles: () => getSubagentModelProfiles(),
 		getSubagentNewCount: () => getSubagentCandidates().filter(candidate => candidate.isNew).length,
 		getTokenUsageHistory: () => tokenUsageHistory.summary,
 		getUsageExperiments: () => usageExperiments.summary,
 		getDeepSeekBalance: () => llamaProvider.deepSeekBalanceSummary,
-		getCodexUsageLimitPercent: () => activeCodex().codexUsageLimitPercent,
-		getCodexUsageLimitReset: () => activeCodex().codexUsageLimitResetLabel,
-		getClaudeUsageLimitPercent: () => activeClaude().claudeUsageLimitPercent,
-		getClaudeUsageLimitReset: () => activeClaude().claudeUsageLimitResetLabel,
+		getCodexUsageLimitPercent: () => primaryCodex().codexUsageLimitPercent,
+		getCodexUsageLimitReset: () => primaryCodex().codexUsageLimitResetLabel,
+		getClaudeUsageLimitPercent: () => primaryClaude().claudeUsageLimitPercent,
+		getClaudeUsageLimitReset: () => primaryClaude().claudeUsageLimitResetLabel,
 		getMemoryContextTokens: () => estimateMemoryTokens(filterEntriesVisibleInWorkspace(memoryService.list(), getCurrentWorkspaceScopeId())),
 		getApiProviderSummary: () => ({ total: apiProviderService.count, enabled: apiProviderService.enabledCount }),
 		getTotalMemoryCount: () => memoryService.count,
 		getApiProviders: () => apiProviderService.quickAccessApiProviders(false),
-		getCodexUsageLimits: () => activeCodex().codexUsageLimitSummaries,
-		getCodexAccounts: () => { const active = activeCodexAccountId(); return codexAccounts.map(account => {
+		getCodexUsageLimits: () => primaryCodex().codexUsageLimitSummaries,
+		getCodexAccounts: () => codexAccounts.map(account => {
 			const provider = codexProviders.get(account.id)!;
-			return { id: account.id, label: account.label, active: account.id === active,
-				state: provider.providerStatus.state, summary: provider.accountSummary };
-		}); },
-		getClaudeAccounts: () => { const active = activeClaudeAccountId(); return claudeAccounts.map(account => {
+			return {
+				id: account.id,
+				label: account.label,
+				state: provider.providerStatus.state,
+				summary: provider.accountSummary,
+				email: provider.accountEmail,
+				usagePercent: provider.codexUsageLimitPercent,
+				usageReset: provider.codexUsageLimitResetLabel,
+				limits: provider.codexUsageLimitSummaries,
+			};
+		}),
+		getClaudeAccounts: () => claudeAccounts.map(account => {
 			const provider = claudeProviders.get(account.id)!;
-			return { id: account.id, label: account.label, active: account.id === active,
-				state: provider.accountSummary.startsWith("Connected") ? "connected" : "signedOut", summary: provider.accountSummary };
-		}); },
+			return {
+				id: account.id,
+				label: account.label,
+				state: provider.accountSummary.startsWith("Connected") ? "connected" : "signedOut",
+				summary: provider.accountSummary,
+				email: provider.accountEmail,
+				usagePercent: provider.claudeUsageLimitPercent,
+				usageReset: provider.claudeUsageLimitResetLabel,
+				limits: provider.subscriptionUsageLimits,
+			};
+		}),
 		getCocoStatus: () => ({ ...cocoProvider.providerStatus, thinkingLevels: cocoProvider.thinkingLevels }),
 		getProviderSnapshots: () => providerSnapshots(providerDirectory.list(),
-			new Map([...runtimeMetrics, ["codex", activeCodex().runtimeMetrics ?? {}], ["claude", activeClaude().runtimeMetrics ?? {}], ["coco", cocoProvider.runtimeMetrics ?? {}]]),
-			new Map([["codex", activeCodex().accountSummary], ["claude", activeClaude().accountSummary]])),
+			new Map([...runtimeMetrics, ["codex", primaryCodex().runtimeMetrics ?? {}], ["claude", primaryClaude().runtimeMetrics ?? {}], ["coco", cocoProvider.runtimeMetrics ?? {}]]),
+			new Map([["codex", primaryCodex().accountSummary], ["claude", primaryClaude().accountSummary]])),
 		getUpdateStatus: () => updater.status,
 		getProviderUpdateStatus: () => providerUpdater.status,
 		getRemoteStatus: () => chatWindow.remote.status(),
@@ -1082,9 +1101,9 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 		quickActionsProvider.refresh();
 	}));
 	context.subscriptions.push(registerContextControlCommand(
-		() => activeCodex().runtimeMetrics,
+		() => primaryCodex().runtimeMetrics,
 		() => quickActionsProvider.refresh(),
-		() => ({ models: activeCodex().contextWindows, followTarget: activeCodex().followTarget })
+		() => ({ models: primaryCodex().contextWindows, followTarget: primaryCodex().followTarget })
 	));
 	context.subscriptions.push(onDidChangeFollowedCodexContext(() => {
 		if (vscode.workspace.getConfiguration("llamacpp").get<boolean>("sharedContextFollowCodex", false) !== true) {
@@ -1508,15 +1527,15 @@ const performanceStatusBar = vscode.window.createStatusBarItem(vscode.StatusBarA
 						errorCount,
 					},
 					claude: {
-						status: activeClaude().statusSummary.startsWith("Connected") ? "connected" : activeClaude().statusSummary.startsWith("Paused") ? "paused_usage_limit" : "warning",
-						summary: activeClaude().statusSummary,
-						usagePercent: activeClaude().claudeUsageLimitPercent,
-						resetLabel: activeClaude().claudeUsageLimitResetLabel,
-						keepAlive: activeClaude().cacheKeepAliveStatus,
+						status: primaryClaude().statusSummary.startsWith("Connected") ? "connected" : primaryClaude().statusSummary.startsWith("Paused") ? "paused_usage_limit" : "warning",
+						summary: primaryClaude().statusSummary,
+						usagePercent: primaryClaude().claudeUsageLimitPercent,
+						resetLabel: primaryClaude().claudeUsageLimitResetLabel,
+						keepAlive: primaryClaude().cacheKeepAliveStatus,
 					},
 					codex: {
-						status: activeCodex().accountSummary === "Connected" ? "connected" : "warning",
-						summary: activeCodex().accountSummary,
+						status: primaryCodex().accountSummary.startsWith("Connected") ? "connected" : "warning",
+						summary: primaryCodex().accountSummary,
 					},
 				};
 				lastHealthStatus = report.overallStatus.toUpperCase();
@@ -1529,7 +1548,7 @@ const performanceStatusBar = vscode.window.createStatusBarItem(vscode.StatusBarA
 					sessionQuality,
 					extVersion,
 					vscodeVersion,
-					() => activeClaude().cacheKeepAliveStatus,
+					() => primaryClaude().cacheKeepAliveStatus,
 					() => lastHealthEnriched,
 					() => subscriptionUsage.summary()
 				);
@@ -1545,7 +1564,7 @@ const performanceStatusBar = vscode.window.createStatusBarItem(vscode.StatusBarA
 					sessionQuality,
 					extVersion,
 					vscodeVersion,
-					() => activeClaude().cacheKeepAliveStatus,
+					() => primaryClaude().cacheKeepAliveStatus,
 					() => lastHealthEnriched,
 					() => subscriptionUsage.summary()
 				);
@@ -1621,22 +1640,43 @@ const performanceStatusBar = vscode.window.createStatusBarItem(vscode.StatusBarA
 				apiProviderService,
 				providerDirectory,
 				() => llamaProvider.refreshLanguageModelChatInformation(),
-				() => ({
-					deepSeek: { balance: llamaProvider.deepSeekBalanceSummary },
-					codex: {
-						summary: subscriptionStatuses.get(codexAccountStatusKey(activeCodexAccountId()))?.summary ?? activeCodex().accountSummary,
-						usagePercent: activeCodex().codexUsageLimitPercent,
-						usageReset: activeCodex().codexUsageLimitResetLabel,
-					},
-					claude: {
-						summary: subscriptionStatuses.get(claudeAccountStatusKey(activeClaudeAccountId()))?.summary ?? activeClaude().accountSummary,
-						limits: activeClaude().subscriptionUsageLimits.map(limit => ({
-							label: limit.label,
-							description: limit.description,
-						})),
-					},
-
-				})
+				() => {
+					const codex = primaryCodex();
+					const claude = primaryClaude();
+					return {
+						deepSeek: { balance: llamaProvider.deepSeekBalanceSummary },
+						codex: {
+							summary: subscriptionStatuses.get(codexAccountStatusKey(codex.accountId))?.summary ?? codex.accountSummary,
+							usagePercent: codex.codexUsageLimitPercent,
+							usageReset: codex.codexUsageLimitResetLabel,
+							accounts: codexAccounts.map(account => {
+								const provider = codexProviders.get(account.id)!;
+								return {
+									label: account.label,
+									email: provider.accountEmail,
+									summary: provider.accountSummary,
+									usage: formatAccountUsage(provider.codexUsageLimitPercent, provider.codexUsageLimitResetLabel),
+								};
+							}),
+						},
+						claude: {
+							summary: subscriptionStatuses.get(claudeAccountStatusKey(claude.account.id))?.summary ?? claude.accountSummary,
+							limits: claude.subscriptionUsageLimits.map(limit => ({
+								label: limit.label,
+								description: limit.description,
+							})),
+							accounts: claudeAccounts.map(account => {
+								const provider = claudeProviders.get(account.id)!;
+								return {
+									label: account.label,
+									email: provider.accountEmail,
+									summary: provider.accountSummary,
+									usage: formatAccountUsage(provider.claudeUsageLimitPercent, provider.claudeUsageLimitResetLabel),
+								};
+							}),
+						},
+					};
+				}
 			);
 		})
 	);
@@ -1718,47 +1758,34 @@ const performanceStatusBar = vscode.window.createStatusBarItem(vscode.StatusBarA
 
 	const codexProviderFor = (accountId: unknown): CodexChatModelProvider => {
 		const account = findCodexAccount(codexAccounts, accountId);
-		return (account && codexProviders.get(account.id)) || activeCodex();
+		return (account && codexProviders.get(account.id)) || codexProviders.get(CODEX_DEFAULT_ACCOUNT_ID)!;
+	};
+	const pickCodexAccount = async (
+		arg: { accountId?: string } | string | undefined,
+		title: string
+	): Promise<CodexAccountIdentity | undefined> => {
+		if (arg !== undefined) {
+			return findCodexAccount(codexAccounts, arg);
+		}
+		if (codexAccounts.length === 1) {
+			return codexAccounts[0];
+		}
+		const picked = await vscode.window.showQuickPick(codexAccounts.map(account => {
+			const provider = codexProviders.get(account.id)!;
+			return {
+				label: account.label,
+				description: provider.accountEmail ?? (account.id ? account.codexHome ?? account.id : "~/.codex"),
+				detail: provider.accountSummary,
+				account,
+			};
+		}), { title });
+		return picked?.account;
 	};
 	const refreshAllCodexCatalogs = (): void => {
 		for (const provider of codexProviders.values()) {
 			provider.refreshLanguageModelChatInformation();
 		}
 	};
-	const setActiveCodexAccount = async (accountId: unknown): Promise<void> => {
-		const account = findCodexAccount(codexAccounts, accountId);
-		if (!account) {
-			return;
-		}
-		const config = vscode.workspace.getConfiguration(CONFIG_SECTION);
-		await config.update("codexActiveAccount", account.id, vscode.ConfigurationTarget.Global);
-		// Re-announce catalogs so subagents try the active account first.
-		refreshAllCodexCatalogs();
-		quickActionsProvider.refresh();
-		const provider = codexProviders.get(account.id);
-		await provider?.refreshStatus().catch(error => logService.logError("codex.switch_status.failed", error));
-		vscode.window.showInformationMessage(`Codex account: ${account.label}. Subagents try it first, and Quick Access shows its usage.`);
-	};
-
-	context.subscriptions.push(
-		vscode.commands.registerCommand("llamacpp.selectCodexAccount", async (arg?: { accountId?: string } | string) => {
-			const requested = typeof arg === "string" ? arg : arg?.accountId;
-			if (requested !== undefined) {
-				await setActiveCodexAccount(requested);
-				return;
-			}
-			const active = activeCodexAccountId();
-			const picked = await vscode.window.showQuickPick(codexAccounts.map(account => ({
-				label: `${account.id === active ? "$(check) " : ""}${account.label}`,
-				description: account.id || "~/.codex",
-				detail: codexProviders.get(account.id)?.accountSummary,
-				accountId: account.id,
-			})), { title: "SubHarness: Codex Account", placeHolder: "Choose the ChatGPT subscription used by the model picker" });
-			if (picked) {
-				await setActiveCodexAccount(picked.accountId);
-			}
-		})
-	);
 
 	/** Raw entries stay in the stored order; the resolved list only feeds the runtime. */
 	const rawCodexAccounts = (): Array<Record<string, unknown>> => {
@@ -1813,14 +1840,11 @@ const performanceStatusBar = vscode.window.createStatusBarItem(vscode.StatusBarA
 			entries.push({ id: accountId, label: label.trim() || accountId });
 			await vscode.workspace.getConfiguration(CONFIG_SECTION)
 				.update("codexAccounts", entries, vscode.ConfigurationTarget.Global);
-			// The new subscription becomes the active one: subagents try it first, status commands use it.
-			await vscode.workspace.getConfiguration(CONFIG_SECTION)
-				.update("codexActiveAccount", accountId, vscode.ConfigurationTarget.Global);
 			// Providers are created at activation, so the sign-in runs after the reload.
 			await context.globalState.update(CODEX_PENDING_SIGN_IN_KEY, accountId);
 			logService.log("codex.account.added", { account: accountId });
 			await offerReload(
-				`Codex account "${label.trim() || accountId}" added and selected. Reload the window to finish; the ChatGPT sign-in page opens by itself.`
+				`Codex account "${label.trim() || accountId}" added. Reload the window to finish; the ChatGPT sign-in page opens by itself.`
 			);
 		})
 	);
@@ -1844,11 +1868,6 @@ const performanceStatusBar = vscode.window.createStatusBarItem(vscode.StatusBarA
 			const entries = rawCodexAccounts().filter(entry => String(entry.id ?? "").trim().toLowerCase() !== account.id);
 			await vscode.workspace.getConfiguration(CONFIG_SECTION)
 				.update("codexAccounts", entries, vscode.ConfigurationTarget.Global);
-			if (activeCodexAccountId() === account.id) {
-				// Never leave the active account pointing at an account that no longer exists.
-				await vscode.workspace.getConfiguration(CONFIG_SECTION)
-					.update("codexActiveAccount", CODEX_DEFAULT_ACCOUNT_ID, vscode.ConfigurationTarget.Global);
-			}
 			logService.log("codex.account.removed", { account: account.id });
 			await offerReload(`Codex account "${account.label}" removed. Reload the window to finish.`);
 		})
@@ -1856,47 +1875,34 @@ const performanceStatusBar = vscode.window.createStatusBarItem(vscode.StatusBarA
 
 	const claudeProviderFor = (accountId: unknown): ClaudeChatModelProvider => {
 		const account = findClaudeAccount(claudeAccounts, accountId);
-		return (account && claudeProviders.get(account.id)) || activeClaude();
+		return (account && claudeProviders.get(account.id)) || claudeProviders.get(CLAUDE_DEFAULT_ACCOUNT_ID)!;
+	};
+	const pickClaudeAccount = async (
+		arg: { accountId?: string } | string | undefined,
+		title: string
+	): Promise<ClaudeAccountIdentity | undefined> => {
+		if (arg !== undefined) {
+			return findClaudeAccount(claudeAccounts, arg);
+		}
+		if (claudeAccounts.length === 1) {
+			return claudeAccounts[0];
+		}
+		const picked = await vscode.window.showQuickPick(claudeAccounts.map(account => {
+			const provider = claudeProviders.get(account.id)!;
+			return {
+				label: account.label,
+				description: provider.accountEmail ?? (account.configDir ?? "~/.claude"),
+				detail: provider.accountSummary,
+				account,
+			};
+		}), { title });
+		return picked?.account;
 	};
 	const refreshAllClaudeCatalogs = (): void => {
 		for (const provider of claudeProviders.values()) {
 			provider.refreshLanguageModelChatInformation();
 		}
 	};
-	const setActiveClaudeAccount = async (accountId: unknown): Promise<void> => {
-		const account = findClaudeAccount(claudeAccounts, accountId);
-		if (!account) {
-			return;
-		}
-		const config = vscode.workspace.getConfiguration(CONFIG_SECTION);
-		await config.update("claudeActiveAccount", account.id, vscode.ConfigurationTarget.Global);
-		// Re-announce catalogs so subagents try the active account first.
-		refreshAllClaudeCatalogs();
-		quickActionsProvider.refresh();
-		const provider = claudeProviders.get(account.id);
-		await provider?.refreshStatus().catch(error => logService.logError("claude.switch_status.failed", error));
-		vscode.window.showInformationMessage(`Claude account: ${account.label}. Subagents try it first, and Quick Access shows its usage.`);
-	};
-
-	context.subscriptions.push(
-		vscode.commands.registerCommand("llamacpp.selectClaudeAccount", async (arg?: { accountId?: string } | string) => {
-			const requested = typeof arg === "string" ? arg : arg?.accountId;
-			if (requested !== undefined) {
-				await setActiveClaudeAccount(requested);
-				return;
-			}
-			const active = activeClaudeAccountId();
-			const picked = await vscode.window.showQuickPick(claudeAccounts.map(account => ({
-				label: `${account.id === active ? "$(check) " : ""}${account.label}`,
-				description: account.configDir ?? "~/.claude",
-				detail: claudeProviders.get(account.id)?.accountSummary,
-				accountId: account.id,
-			})), { title: "SubHarness: Claude Account", placeHolder: "Choose the Claude subscription used by the model picker" });
-			if (picked) {
-				await setActiveClaudeAccount(picked.accountId);
-			}
-		})
-	);
 
 	/** Raw entries stay in the stored order; the resolved list only feeds the runtime. */
 	const rawClaudeAccounts = (): Array<Record<string, unknown>> => {
@@ -1945,14 +1951,11 @@ const performanceStatusBar = vscode.window.createStatusBarItem(vscode.StatusBarA
 			entries.push({ id: accountId, label: label.trim() || accountId });
 			await vscode.workspace.getConfiguration(CONFIG_SECTION)
 				.update("claudeAccounts", entries, vscode.ConfigurationTarget.Global);
-			// The new subscription becomes the active one: subagents try it first, status commands use it.
-			await vscode.workspace.getConfiguration(CONFIG_SECTION)
-				.update("claudeActiveAccount", accountId, vscode.ConfigurationTarget.Global);
 			// Providers are created at activation, so the sign-in runs after the reload.
 			await context.globalState.update(CLAUDE_PENDING_SIGN_IN_KEY, accountId);
 			logService.log("claude.account.added", { account: accountId });
 			await offerReload(
-				`Claude account "${label.trim() || accountId}" added and selected. Reload the window to finish; the Claude sign-in page opens by itself.`
+				`Claude account "${label.trim() || accountId}" added. Reload the window to finish; the Claude sign-in page opens by itself.`
 			);
 		})
 	);
@@ -1976,11 +1979,6 @@ const performanceStatusBar = vscode.window.createStatusBarItem(vscode.StatusBarA
 			const entries = rawClaudeAccounts().filter(entry => String(entry.id ?? "").trim().toLowerCase() !== account.id);
 			await vscode.workspace.getConfiguration(CONFIG_SECTION)
 				.update("claudeAccounts", entries, vscode.ConfigurationTarget.Global);
-			if (activeClaudeAccountId() === account.id) {
-				// Never leave the active account pointing at an account that no longer exists.
-				await vscode.workspace.getConfiguration(CONFIG_SECTION)
-					.update("claudeActiveAccount", CLAUDE_DEFAULT_ACCOUNT_ID, vscode.ConfigurationTarget.Global);
-			}
 			// The config directory (and with it the login) is never deleted; only the stored chat sessions go.
 			await clearPersistedClaudeSessionState(context.workspaceState, logService, account.id);
 			logService.log("claude.account.removed", { account: account.id });
@@ -1991,11 +1989,7 @@ const performanceStatusBar = vscode.window.createStatusBarItem(vscode.StatusBarA
 	context.subscriptions.push(
 		vscode.commands.registerCommand("llamacpp.claudeAccountSignIn", async (arg?: { accountId?: string } | string) => {
 			const requested = typeof arg === "string" ? arg : arg?.accountId;
-			const account = findClaudeAccount(claudeAccounts, requested);
-			if (!account) {
-				await vscode.commands.executeCommand("llamacpp.claudeSignIn");
-				return;
-			}
+			const account = findClaudeAccount(claudeAccounts, requested) ?? findClaudeAccount(claudeAccounts, CLAUDE_DEFAULT_ACCOUNT_ID)!;
 			try {
 				if (!await ensureClaudeRuntime()) {
 					return;
@@ -2012,11 +2006,7 @@ const performanceStatusBar = vscode.window.createStatusBarItem(vscode.StatusBarA
 	context.subscriptions.push(
 		vscode.commands.registerCommand("llamacpp.claudeAccountSignOut", async (arg?: { accountId?: string } | string) => {
 			const requested = typeof arg === "string" ? arg : arg?.accountId;
-			const account = findClaudeAccount(claudeAccounts, requested);
-			if (!account) {
-				await vscode.commands.executeCommand("llamacpp.claudeSignOut");
-				return;
-			}
+			const account = findClaudeAccount(claudeAccounts, requested) ?? findClaudeAccount(claudeAccounts, CLAUDE_DEFAULT_ACCOUNT_ID)!;
 			const confirmed = await vscode.window.showWarningMessage(
 				account.id
 					? `Sign out of the Claude account "${account.label}"? The other accounts stay signed in.`
@@ -2172,27 +2162,18 @@ const performanceStatusBar = vscode.window.createStatusBarItem(vscode.StatusBarA
 
 	context.subscriptions.push(
 		vscode.commands.registerCommand("llamacpp.codexSignIn", async () => {
-			try {
-				if (!await ensureCodexCli(activeCodex())) {
-					return;
-				}
-				await activeCodex().signIn();
-				quickActionsProvider.refresh();
-			} catch (error) {
-				const message = error instanceof Error ? error.message : String(error);
-				vscode.window.showErrorMessage(`Unable to sign in to Codex: ${message}`);
+			const account = await pickCodexAccount(undefined, "SubHarness: Sign In to Codex");
+			if (!account) {
+				return;
 			}
+			await vscode.commands.executeCommand("llamacpp.codexAccountSignIn", { accountId: account.id });
 		})
 	);
 
 	context.subscriptions.push(
 		vscode.commands.registerCommand("llamacpp.codexAccountSignIn", async (arg?: { accountId?: string } | string) => {
 			const requested = typeof arg === "string" ? arg : arg?.accountId;
-			const account = findCodexAccount(codexAccounts, requested);
-			if (!account) {
-				await vscode.commands.executeCommand("llamacpp.codexSignIn");
-				return;
-			}
+			const account = findCodexAccount(codexAccounts, requested) ?? findCodexAccount(codexAccounts, CODEX_DEFAULT_ACCOUNT_ID)!;
 			try {
 				if (!await ensureCodexCli(codexProviderFor(account.id))) {
 					return;
@@ -2208,33 +2189,18 @@ const performanceStatusBar = vscode.window.createStatusBarItem(vscode.StatusBarA
 
 	context.subscriptions.push(
 		vscode.commands.registerCommand("llamacpp.codexSignOut", async () => {
-			const confirmed = await vscode.window.showWarningMessage(
-				"Sign out of Codex? This also signs out the shared local Codex CLI session.",
-				{ modal: true },
-				"Sign Out"
-			);
-			if (confirmed !== "Sign Out") {
+			const account = await pickCodexAccount(undefined, "SubHarness: Sign Out of Codex");
+			if (!account) {
 				return;
 			}
-			try {
-				await activeCodex().signOut();
-				quickActionsProvider.refresh();
-				vscode.window.showInformationMessage("Codex signed out.");
-			} catch (error) {
-				const message = error instanceof Error ? error.message : String(error);
-				vscode.window.showErrorMessage(`Unable to sign out of Codex: ${message}`);
-			}
+			await vscode.commands.executeCommand("llamacpp.codexAccountSignOut", { accountId: account.id });
 		})
 	);
 
 	context.subscriptions.push(
 		vscode.commands.registerCommand("llamacpp.codexAccountSignOut", async (arg?: { accountId?: string } | string) => {
 			const requested = typeof arg === "string" ? arg : arg?.accountId;
-			const account = findCodexAccount(codexAccounts, requested);
-			if (!account) {
-				await vscode.commands.executeCommand("llamacpp.codexSignOut");
-				return;
-			}
+			const account = findCodexAccount(codexAccounts, requested) ?? findCodexAccount(codexAccounts, CODEX_DEFAULT_ACCOUNT_ID)!;
 			const confirmed = await vscode.window.showWarningMessage(
 				account.id
 					? `Sign out of the Codex account "${account.label}"? The other accounts stay signed in.`
@@ -2257,9 +2223,13 @@ const performanceStatusBar = vscode.window.createStatusBarItem(vscode.StatusBarA
 	);
 
 	context.subscriptions.push(
-		vscode.commands.registerCommand("llamacpp.codexShowStatus", async () => {
+		vscode.commands.registerCommand("llamacpp.codexShowStatus", async (arg?: { accountId?: string } | string) => {
+			const account = await pickCodexAccount(arg, "SubHarness: Codex Account Status");
+			if (!account) {
+				return;
+			}
 			try {
-				await activeCodex().showStatus();
+				await codexProviderFor(account.id).showStatus();
 				quickActionsProvider.refresh();
 			} catch (error) {
 				const message = error instanceof Error ? error.message : String(error);
@@ -2435,47 +2405,32 @@ const performanceStatusBar = vscode.window.createStatusBarItem(vscode.StatusBarA
 
 	context.subscriptions.push(
 		vscode.commands.registerCommand("llamacpp.claudeSignIn", async () => {
-			try {
-				if (!await ensureClaudeRuntime()) {
-					return;
-				}
-				await activeClaude().signIn();
-				quickActionsProvider.refresh();
-			} catch (error) {
-				const message = error instanceof Error ? error.message : String(error);
-				vscode.window.showErrorMessage(`Unable to sign in to Claude: ${message}`);
+			const account = await pickClaudeAccount(undefined, "SubHarness: Sign In to Claude");
+			if (!account) {
+				return;
 			}
+			await vscode.commands.executeCommand("llamacpp.claudeAccountSignIn", { accountId: account.id });
 		})
 	);
 
 	context.subscriptions.push(
 		vscode.commands.registerCommand("llamacpp.claudeSignOut", async () => {
-			const account = activeClaude().account;
-			const confirmed = await vscode.window.showWarningMessage(
-				account.id
-					? `Sign out of the Claude account "${account.label}"? The other accounts stay signed in.`
-					: "Sign out of Claude? This signs Claude Code out on this computer, the Claude Code extension included.",
-				{ modal: true },
-				"Sign Out"
-			);
-			if (confirmed !== "Sign Out") {
+			const account = await pickClaudeAccount(undefined, "SubHarness: Sign Out of Claude");
+			if (!account) {
 				return;
 			}
-			try {
-				await activeClaude().signOut();
-				quickActionsProvider.refresh();
-				vscode.window.showInformationMessage("Claude signed out.");
-			} catch (error) {
-				const message = error instanceof Error ? error.message : String(error);
-				vscode.window.showErrorMessage(`Unable to sign out of Claude: ${message}`);
-			}
+			await vscode.commands.executeCommand("llamacpp.claudeAccountSignOut", { accountId: account.id });
 		})
 	);
 
 	context.subscriptions.push(
-		vscode.commands.registerCommand("llamacpp.claudeShowStatus", async () => {
+		vscode.commands.registerCommand("llamacpp.claudeShowStatus", async (arg?: { accountId?: string } | string) => {
+			const account = await pickClaudeAccount(arg, "SubHarness: Claude Account Status");
+			if (!account) {
+				return;
+			}
 			try {
-				await activeClaude().showStatus();
+				await claudeProviderFor(account.id).showStatus();
 				quickActionsProvider.refresh();
 			} catch (error) {
 				const message = error instanceof Error ? error.message : String(error);
@@ -2752,20 +2707,9 @@ const performanceStatusBar = vscode.window.createStatusBarItem(vscode.StatusBarA
 					// Provider instances and their registry entries are created at activation.
 					void vscode.window.showInformationMessage("Reload the window to apply the updated Codex account list.");
 				}
-				if (event.affectsConfiguration("llamacpp.codexActiveAccount")) {
-					refreshAllCodexCatalogs();
-					// The directory shows the active account's status.
-					void providerDirectory.refresh();
-					quickActionsProvider.refresh();
-				}
 				if (event.affectsConfiguration("llamacpp.claudeAccounts")) {
 					// Provider instances and their registry entries are created at activation.
 					void vscode.window.showInformationMessage("Reload the window to apply the updated Claude account list.");
-				}
-				if (event.affectsConfiguration("llamacpp.claudeActiveAccount")) {
-					refreshAllClaudeCatalogs();
-					void providerDirectory.refresh();
-					quickActionsProvider.refresh();
 				}
 				if (
 					event.affectsConfiguration("llamacpp.enableClaudeSubscription") ||

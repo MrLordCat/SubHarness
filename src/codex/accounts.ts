@@ -95,17 +95,6 @@ export function resolveCodexAccounts(raw: unknown, homeDir = os.homedir()): Code
 	return accounts.map((account, index) => ({ ...account, order: index, providerLabel: accounts.length === 1 ? "Codex" : `Codex ${index + 1}` }));
 }
 
-export function resolveActiveCodexAccountId(
-	accounts: readonly CodexAccountIdentity[],
-	stored: unknown
-): string {
-	const candidate = normalizeCodexAccountId(stored);
-	if (candidate !== undefined && accounts.some(account => account.id === candidate)) {
-		return candidate;
-	}
-	return CODEX_DEFAULT_ACCOUNT_ID;
-}
-
 export function findCodexAccount(
 	accounts: readonly CodexAccountIdentity[],
 	accountId: unknown
@@ -118,13 +107,6 @@ export function findCodexAccount(
 	}
 	const normalized = normalizeCodexAccountId(requested);
 	return normalized === undefined ? undefined : accounts.find(account => account.id === normalized);
-}
-
-/** Reads `llamacpp.codexActiveAccount`; an unknown value falls back to the built-in account. */
-export function resolveActiveCodexAccountSetting(
-	config: { get(key: string, defaultValue?: unknown): unknown }
-): string {
-	return normalizeCodexAccountId(config.get("codexActiveAccount", "")) ?? CODEX_DEFAULT_ACCOUNT_ID;
 }
 
 /** `codex::<slug>` for the built-in account, `codex::<id>::<slug>` otherwise. */

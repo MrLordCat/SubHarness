@@ -180,13 +180,17 @@ Codex process, so both logins coexist.
 
 Open Quick Access → **Providers** → **Codex** → **ChatGPT Accounts** and pick **Add Account…**:
 enter a short id (`work`) and a name, and the window offers to reload. After the
-reload the ChatGPT sign-in page opens by itself, and the new account is already
-the active one. The same group holds everything afterwards:
+reload the ChatGPT sign-in page opens by itself. The same group holds everything
+afterwards:
 
-- each account has **Sign In** (or **Sign In Again**) and **Sign Out** of its
-  own; signing out of one keeps the other signed in;
-- selecting an account makes it active for Quick Access and Codex status
-  commands, and a Codex subagent tries it first;
+- each account row shows its email, plan and usage; **Sign In** (or **Sign In
+  Again**) and **Sign Out** act on that account only, so signing out of one
+  keeps the other signed in;
+- clicking an account row shows the status of that account, and the
+  **SubHarness: Sign In to Codex Subscription** and **SubHarness: Show Codex
+  Subscription Status** commands ask which account when there are several;
+- with two or more accounts each account row holds its own 5-hour and weekly
+  limit windows; with one account they stay on the Codex row;
 - **Remove Account** takes an account out of the list; its `~/.codex-<id>`
   folder and login stay on disk, so adding the same id again restores them;
 - threads, the last used model and the usage windows are tracked per account,
@@ -206,15 +210,15 @@ Reload the window after editing the list by hand.
 With two or more accounts, the chat model picker shows a group for each:
 Codex 1 is the built-in `~/.codex` account, followed by Codex 2, Codex 3 and
 so on in account-list order. Each group shows its own 5-hour and weekly limits,
-and the quota chip follows the selected model's account. The built-in account
-keeps the historical `codex::` model ids.
+and the quota chip follows the selected model's account. Every account's models
+are in the picker. The built-in account keeps the historical `codex::` model
+ids.
 
 Subagents list each Codex model once, for example `GPT-6-Luna (Codex)`, and
-pick the subscription when they start: the active account first, then the
-others in account-list order, skipping an account whose 5-hour or weekly limit
-is used up. An open subagent whose account runs out moves to the same model
-of another account with its conversation. The subagent card names the account
-it ran on (`GPT-6-Luna (Codex 2)`).
+start on the account with the most limit left, then on the others in
+account-list order; a used-up account steps aside. An open subagent whose
+account runs out moves to the same model of another account with its
+conversation. The subagent card names the account it ran on (`GPT-6-Luna (Codex 2)`).
 
 ### Two Claude subscriptions in one window
 
@@ -224,8 +228,12 @@ added account gets its own `CLAUDE_CONFIG_DIR` (`~/.claude-<id>`), and every
 Claude process of that account runs with it. Quick Access → **Providers** →
 **Claude** → **Claude Accounts** → **Add Account…** asks for an id and a name,
 reloads the window and opens the sign-in by itself; **Claude Accounts** then
-holds Sign In, Sign Out and Remove for each account and selects the active
-one. By hand:
+shows an account row for each account with its email, plan and usage, plus
+Sign In, Sign Out and Remove for each account. Clicking an account row shows
+that account's status, and the **SubHarness: Sign In to Claude Subscription**
+and **SubHarness: Show Claude Subscription Status** commands ask which account
+when there are several. With two or more accounts each account row holds its
+own usage windows. By hand:
 
 ```json
 "llamacpp.claudeAccounts": [
@@ -234,10 +242,11 @@ one. By hand:
 ```
 
 The picker shows a group per account (Claude 1 is the built-in `~/.claude`
-account, then Claude 2 …) with its own limits. Subagents list each Claude model
-once, `Opus 5.5 (Claude)`, and start on the active account, then on the others,
-skipping one whose limit is used up. Signing out of an added account leaves the
-built-in login, and the Claude Code extension, alone.
+account, then Claude 2 …) with its own limits. Every account's models are in
+the picker. Subagents list each Claude model once, `Opus 5.5 (Claude)`, and
+start on the account with the most limit left, then on the others in list
+order; a used-up account steps aside. Signing out of an added account leaves
+the built-in login, and the Claude Code extension, alone.
 
 When a limit stops an answer and another subscription of the same provider has
 room, the limit card offers **Continue on Claude 2** (or **Codex 2**): the chat
@@ -282,8 +291,9 @@ session state, usage history, the downloaded Codex CLI and the Claude runtime
 are stored in the extension's global storage. Subscription sign-in is handled
 by Codex CLI and Claude Code's own login. To show whether a Claude account is
 signed in, the extension only checks that Claude Code's credentials file exists
-and reads the account id from `.claude.json`; it never reads, stores or sends
-Codex or Claude tokens.
+and reads the account id and email from `.claude.json`; the email is shown
+only in Quick Access and Providers Manager, never logged. It never reads,
+stores or sends Codex or Claude tokens.
 
 ## Documentation
 
@@ -305,16 +315,16 @@ See [development and release workflow](docs/DEVELOPMENT_WORKFLOW.md) and
 [provider contracts](docs/ARCHITECTURE.md#provider-contracts) for the current
 maintenance contracts.
 
-**Latest release: 2.3.0. Current build: 2.3.0.**
+**Latest release: 2.3.0. Current build: 2.3.1.**
 
 ```sh
 npm ci
 npm run compile
 npm run check:metadata
 npm run lint
-npm test              # 1921 extension-host tests passed on VS Code 1.143.1 in the 2.3.0 build
+npm test              # 1929 extension-host tests passed on VS Code 1.143.1 in the 2.3.1 build
 npm run package       # builds the local VSIX
-code --install-extension ./llama-vscode-chat-2.3.0.vsix --force
+code --install-extension ./llama-vscode-chat-2.3.1.vsix --force
 ```
 
 The extension ID is `mrlordcat.llama-vscode-chat`; settings and commands retain

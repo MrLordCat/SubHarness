@@ -9,8 +9,8 @@ extension provides their status.
 Coco), one row per enabled API profile, generic provider snapshots, **Manage API
 Providers…** and **Refresh Models**. A built-in provider is never hidden because
 it is offline: the row stays visible with its state ("Off", "Offline", "Not
-signed in", "Runtime missing") and keeps its recovery actions (Endpoint, Sign In,
-Install Runtime, Codex CLI) inside. The Providers root description counts sources
+signed in", "Runtime missing") and keeps its recovery actions (Endpoint, account
+Sign In, Install Runtime, Codex CLI) inside. The Providers root description counts sources
 as online only when connected, reports offline, not-signed-in, paused and
 checking sources separately, and counts enabled API profiles, for example
 "3 online · 1 offline · 2 API profiles" or "2 online · 2 checking".
@@ -21,6 +21,19 @@ that exact saved source, its balance when available and the maximum context. Onl
 the profile row opens the Providers Manager; the balance, its detail rows and
 Maximum Context are informational. The effective working context is in the
 provider tooltip; all context controls live under Models & Context.
+
+**Codex** and **Claude** each keep a **ChatGPT Accounts** / **Claude Accounts**
+section. Its description counts accounts and signed-in ones ("2 accounts · 1
+signed in"). Each account row shows the account's email, plan and usage (for
+example "me@example.com · Connected (Plus) · 0%"), has Sign In and Sign Out of
+its own, and opens that account's subscription status when clicked; the palette
+Sign In and Show Status commands ask which account when there are several.
+With one account the provider row shows the usage windows and keeps the live
+usage line. With two or more accounts the provider row lists each account's
+usage ("Connected · Default 0% · Work 98%"), and each account row holds its own
+limit windows instead. Every account's models are in the chat model picker;
+subagents list each model once and start on the account with the most limit
+left first.
 
 **Subagents** shows the models on the subagent list by provider, with their
 availability and reasoning (Auto or the level you picked) and their description

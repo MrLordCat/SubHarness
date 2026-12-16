@@ -70,17 +70,25 @@ export interface QuickAccessCocoStatus extends CocoProviderStatus {
 export interface QuickAccessCodexAccount {
 	id: string;
 	label: string;
-	active: boolean;
 	state: string;
 	summary: string;
+	/** Shown only here, so the user can tell the accounts apart; never logged. */
+	email?: string;
+	usagePercent?: number;
+	usageReset?: string;
+	limits?: readonly { label: string; description: string }[];
 }
 
 export interface QuickAccessClaudeAccount {
 	id: string;
 	label: string;
-	active: boolean;
 	state: string;
 	summary: string;
+	/** Shown only here, so the user can tell the accounts apart; never logged. */
+	email?: string;
+	usagePercent?: number;
+	usageReset?: string;
+	limits?: readonly QuickAccessUsageLimit[];
 }
 
 export interface QuickAccessDependencies {
@@ -114,9 +122,9 @@ export interface QuickAccessDependencies {
 	getTotalMemoryCount?: () => number | undefined;
 	getApiProviders?: () => Promise<readonly QuickAccessApiProvider[]>;
 	getCodexUsageLimits?: () => readonly { label: string; description: string }[];
-	/** Every configured Codex account; the active one owns the model picker. */
+	/** Every configured Codex account; the models of each account are in the model picker. */
 	getCodexAccounts?: () => readonly QuickAccessCodexAccount[];
-	/** Every configured Claude account; the active one owns the model picker. */
+	/** Every configured Claude account; the models of each account are in the model picker. */
 	getClaudeAccounts?: () => readonly QuickAccessClaudeAccount[];
 	getCocoStatus?: () => QuickAccessCocoStatus | undefined;
 	/** Test seam for the Claude Code binary; production uses resolveClaudeCodeBinary. */
@@ -347,6 +355,59 @@ function subscriptionProviderDescription(
 	if (state === "unconfigured") { return "Not signed in"; }
 	if (state === "online") { return "Connected"; }
 	return runtimeMissing ? "Runtime missing" : "Checking...";
+}
+
+/** A subscription account as the account rows need it (Codex and Claude share the layout). */
+interface SubscriptionAccountRow {
+	id: string;
+	label: string;
+	state: string;
+	summary: string;
+	email?: string;
+	usagePercent?: number;
+}
+
+function subscriptionAccountDescription(account: SubscriptionAccountRow): string {
+	return [
+		account.email,
+		account.summary,
+		account.usagePercent !== undefined ? `${account.usagePercent}%` : undefined,
+	].filter(Boolean).join(" · ");
+}
+
+function subscriptionAccountTooltip(account: SubscriptionAccountRow): string {
+	const heading = account.email ? `${account.label} (${account.email})` : account.label;
+	return `${heading}: ${account.summary}.\nSubagents try the account with the most limit left first.`;
+}
+
+function subscriptionAccountsSectionDescription(accounts: readonly SubscriptionAccountRow[]): string {
+	const signedIn = accounts.filter(account => account.state === "connected").length;
+	return `${accounts.length} ${accounts.length === 1 ? "account" : "accounts"} · ${signedIn} signed in`;
+}
+
+/** With several accounts the provider row lists each account's usage instead of one shared percent. */
+function subscriptionProviderAccountsDescription(
+	enabled: boolean,
+	runtimeMissing: boolean,
+	state: ProviderState | undefined,
+	status: string | undefined,
+	percent: number | undefined,
+	reset: string | undefined,
+	accounts: readonly { label: string; usagePercent?: number }[]
+): string {
+	if (accounts.length < 2) {
+		return subscriptionProviderDescription(enabled, runtimeMissing, state, status, percent, reset);
+	}
+	const base = subscriptionProviderDescription(enabled, runtimeMissing, state, status, undefined, undefined);
+	if (base === "Off" || base === "Offline" || base === "Not signed in" || base === "Checking..." || base === "Runtime missing") {
+		return base;
+	}
+	const usage = accounts.flatMap(account =>
+		account.usagePercent === undefined ? [] : [`${account.label} ${account.usagePercent}%`]);
+	if (usage.length === 0) {
+		return subscriptionProviderDescription(enabled, runtimeMissing, state, status, percent, reset);
+	}
+	return [base, ...usage].join(" · ");
 }
 
 /** Explains the "70% R:..." usage line in provider tooltips instead of leaving "R:" cryptic. */
@@ -971,19 +1032,21 @@ export class LlamaQuickActionsProvider implements vscode.TreeDataProvider<QuickA
 		// window data — otherwise it repeats the explicit Session/Weekly rows.
 		const codexUsageLimits = this.getCodexUsageLimits();
 		const codexAccounts = this.getCodexAccounts();
-		const activeCodexAccount = codexAccounts.find(account => account.active) ?? codexAccounts[0];
+		const codexHasMultipleAccounts = codexAccounts.length > 1;
 		const codexAccountItems = codexAccounts.map(account => {
 			const accountId = account.id;
 			const signedIn = account.state === "connected";
 			const treeId = `codex.${accountTreeKey(account.id)}`;
 			return new QuickAccessItem(treeId, account.label, {
-				description: account.active ? `Active · ${account.summary}` : account.summary,
-				tooltip: account.active
-					? `${account.label} is the active account: Codex subagents try it first, and the Codex rows here show its usage.`
-					: `Make ${account.label} the active account: Codex subagents try it first. The models of every account stay in the picker.`,
-				icon: account.active ? new vscode.ThemeIcon("pass-filled") : new vscode.ThemeIcon("circle-large-outline"),
-				command: command("llamacpp.selectCodexAccount", `Switch to Codex Account ${account.label}`, { accountId }),
+				description: subscriptionAccountDescription(account),
+				tooltip: subscriptionAccountTooltip(account),
+				icon: new vscode.ThemeIcon(signedIn ? "account" : "warning"),
+				command: command("llamacpp.codexShowStatus", `Show Status of ${account.label}`, { accountId }),
 				children: [
+					...(codexHasMultipleAccounts
+						? (account.limits ?? []).map((limit, index) =>
+							codexUsageLimitItem(`${treeId}.usageLimit.${index}`, limit.label, limit.description))
+						: []),
 					new QuickAccessItem(`${treeId}.signIn`, signedIn ? "Sign In Again" : "Sign In", {
 						icon: new vscode.ThemeIcon("sign-in"),
 						tooltip: signedIn
@@ -1010,7 +1073,7 @@ export class LlamaQuickActionsProvider implements vscode.TreeDataProvider<QuickA
 		const codexCli = codexCliDescription();
 		const codexRuntimeMissing = codexCli === "Install or update";
 		const codex = new QuickAccessItem("codex", "Codex", {
-			description: subscriptionProviderDescription(codexEnabled, codexRuntimeMissing, codexState, codexStatus, codexUsageLimitPercent, codexUsageLimitReset),
+			description: subscriptionProviderAccountsDescription(codexEnabled, codexRuntimeMissing, codexState, codexStatus, codexUsageLimitPercent, codexUsageLimitReset, codexAccounts),
 			icon: providerIcon("codex"),
 			tooltip: [
 				usageLineTooltip(codexStatus, codexUsageLimitPercent, codexUsageLimitReset, "Expand for accounts, CLI, usage windows and settings; ChatGPT Accounts opens the subscription status."),
@@ -1021,8 +1084,8 @@ export class LlamaQuickActionsProvider implements vscode.TreeDataProvider<QuickA
 				// Always present: adding a second subscription starts here, and each
 				// account keeps its own sign-in without editing settings by hand.
 				new QuickAccessItem("codex.accounts", "ChatGPT Accounts", {
-					description: `Active: ${activeCodexAccount?.label ?? "Default"} · ${codexAccounts.length} total`,
-					tooltip: `${codexStatus ?? "Checking..."}\nClick for the subscription status. Expand to switch, sign in to or add ChatGPT subscriptions; each account keeps its own Codex home, login, threads and usage windows, and the picker shows the models of every account in its own group.`,
+					description: subscriptionAccountsSectionDescription(codexAccounts),
+					tooltip: `${codexStatus ?? "Checking..."}\nClick for the subscription status. Expand to sign in to or add ChatGPT subscriptions; each account keeps its own Codex home, login, threads and usage windows, the picker shows every account's models in its own group, and subagents try the account with the most limit left first.`,
 					icon: new vscode.ThemeIcon("account"),
 					command: command("llamacpp.codexShowStatus", "Show Codex Subscription Status"),
 					children: [
@@ -1041,19 +1104,21 @@ export class LlamaQuickActionsProvider implements vscode.TreeDataProvider<QuickA
 					icon: new vscode.ThemeIcon("cloud-download"),
 					command: command("llamacpp.codexInstallCli", "Install or Update Codex CLI"),
 				}),
-				...(codexUsageLimits.length > 0
-					? codexUsageLimits.map((limit, index) =>
-						codexUsageLimitItem(`codex.usageLimit.${index}`, limit.label, limit.description)
-					)
-					: [
-						// Fallback only: keeps the subscription window visible when the
-						// endpoint returns no primary/secondary rate-limit data.
-						codexUsageLimitItem(
-							"codex.usageLimit",
-							"Usage Limit",
-							this.getCodexSubscriptionUsage() ?? "Usage unavailable"
-						),
-					]),
+				...(codexHasMultipleAccounts
+					? []
+					: codexUsageLimits.length > 0
+						? codexUsageLimits.map((limit, index) =>
+							codexUsageLimitItem(`codex.usageLimit.${index}`, limit.label, limit.description)
+						)
+						: [
+							// Fallback only: keeps the subscription window visible when the
+							// endpoint returns no primary/secondary rate-limit data.
+							codexUsageLimitItem(
+								"codex.usageLimit",
+								"Usage Limit",
+								this.getCodexSubscriptionUsage() ?? "Usage unavailable"
+							),
+						]),
 				new QuickAccessItem("codex.settings", "Settings", {
 					description: `deferred ${codexDeferredToolsEnabled ? "on" : "off"} · keep-alive ${codexCacheKeepAliveEnabled ? "on" : "off"}`,
 					tooltip: [
@@ -1099,20 +1164,22 @@ export class LlamaQuickActionsProvider implements vscode.TreeDataProvider<QuickA
 		});
 
 		const claudeAccounts = this.getClaudeAccounts();
-		const activeClaudeAccount = claudeAccounts.find(account => account.active) ?? claudeAccounts[0];
+		const claudeHasMultipleAccounts = claudeAccounts.length > 1;
 		const claudeRuntime = (this.dependencies.resolveClaudeRuntime ?? resolveClaudeCodeBinary)();
 		const claudeAccountItems = claudeAccounts.map(account => {
 			const accountId = account.id;
 			const signedIn = account.state === "connected";
 			const treeId = `claude.${accountTreeKey(account.id)}`;
 			return new QuickAccessItem(treeId, account.label, {
-				description: account.active ? `Active · ${account.summary}` : account.summary,
-				tooltip: account.active
-					? `${account.label} is the active account: Claude subagents try it first, and the Claude rows here show its usage.`
-					: `Make ${account.label} the active account: Claude subagents try it first. The models of every account stay in the picker.`,
-				icon: account.active ? new vscode.ThemeIcon("pass-filled") : new vscode.ThemeIcon("circle-large-outline"),
-				command: command("llamacpp.selectClaudeAccount", `Switch to Claude Account ${account.label}`, { accountId }),
+				description: subscriptionAccountDescription(account),
+				tooltip: subscriptionAccountTooltip(account),
+				icon: new vscode.ThemeIcon(signedIn ? "account" : "warning"),
+				command: command("llamacpp.claudeShowStatus", `Show Status of ${account.label}`, { accountId }),
 				children: [
+					...(claudeHasMultipleAccounts
+						? (account.limits ?? []).map(limit =>
+							claudeUsageLimitItem(`${treeId}.limit.${limit.id}`, limit.label, limit.description))
+						: []),
 					new QuickAccessItem(`${treeId}.signIn`, signedIn ? "Sign In Again" : "Sign In", {
 						icon: new vscode.ThemeIcon("sign-in"),
 						tooltip: signedIn
@@ -1142,8 +1209,8 @@ export class LlamaQuickActionsProvider implements vscode.TreeDataProvider<QuickA
 			command: command("llamacpp.addClaudeAccount", "Add Claude Account"),
 		});
 		const claudeAccountsSection = new QuickAccessItem("claude.accounts", "Claude Accounts", {
-			description: `Active: ${activeClaudeAccount?.label ?? "Default"} · ${claudeAccounts.length} total`,
-			tooltip: `${claudeStatus ?? "Checking..."}\nExpand to switch, sign in to or add Claude subscriptions; each account keeps its own CLAUDE_CONFIG_DIR, login, sessions and usage windows, and the picker shows the models of every account in its own group.`,
+			description: subscriptionAccountsSectionDescription(claudeAccounts),
+			tooltip: `${claudeStatus ?? "Checking..."}\nExpand to sign in to or add Claude subscriptions; each account keeps its own CLAUDE_CONFIG_DIR, login, sessions and usage windows, the picker shows every account's models in its own group, and subagents try the account with the most limit left first.`,
 			icon: new vscode.ThemeIcon("account"),
 			command: command("llamacpp.claudeShowStatus", "Show Claude Subscription Status"),
 			children: [
@@ -1154,15 +1221,11 @@ export class LlamaQuickActionsProvider implements vscode.TreeDataProvider<QuickA
 					icon: toggleIcon(claudeEnabled),
 					command: command("llamacpp.toggleClaudeSubscription", "Toggle Claude Subscription Source"),
 				}),
-				new QuickAccessItem("claude.signIn", "Sign In", {
-					icon: new vscode.ThemeIcon("sign-in"),
-					command: command("llamacpp.claudeSignIn", "Sign In to Claude Subscription"),
-				}),
 			],
 		});
 		const claudeState = view.state("claude");
 		const claude = new QuickAccessItem("claude", "Claude", {
-			description: subscriptionProviderDescription(claudeEnabled, !claudeRuntime, claudeState, claudeStatus, claudeUsageLimitPercent, claudeUsageLimitReset),
+			description: subscriptionProviderAccountsDescription(claudeEnabled, !claudeRuntime, claudeState, claudeStatus, claudeUsageLimitPercent, claudeUsageLimitReset, claudeAccounts),
 			icon: providerIcon("claude"),
 			tooltip: [
 				usageLineTooltip(claudeStatus, claudeUsageLimitPercent, claudeUsageLimitReset, "Expand for accounts, usage limits, cache keep-alive and runtime; Claude Accounts opens the subscription status."),
@@ -1178,14 +1241,16 @@ export class LlamaQuickActionsProvider implements vscode.TreeDataProvider<QuickA
 					icon: new vscode.ThemeIcon("cloud-download"),
 					command: command("llamacpp.claudeInstallRuntime", "Install Claude Runtime"),
 				})]),
-				...(claudeUsageLimits.length > 0
-					? claudeUsageLimits.map(limit => claudeUsageLimitItem(`claude.limit.${limit.id}`, limit.label, limit.description))
-					: [new QuickAccessItem("claude.limit.none", "Usage Limit", {
-						description: "No data yet",
-						tooltip: "Subscription limits appear after the first Claude request in this session",
-						icon: new vscode.ThemeIcon("dashboard"),
-						command: command("llamacpp.claudeShowStatus", "Show Claude Subscription Status"),
-					})]),
+				...(claudeHasMultipleAccounts
+					? []
+					: claudeUsageLimits.length > 0
+						? claudeUsageLimits.map(limit => claudeUsageLimitItem(`claude.limit.${limit.id}`, limit.label, limit.description))
+						: [new QuickAccessItem("claude.limit.none", "Usage Limit", {
+							description: "No data yet",
+							tooltip: "Subscription limits appear after the first Claude request in this session",
+							icon: new vscode.ThemeIcon("dashboard"),
+							command: command("llamacpp.claudeShowStatus", "Show Claude Subscription Status"),
+						})]),
 				new QuickAccessItem("claude.cacheKeepAlive", "Cache Keep-Alive", {
 					description: claudeCacheKeepAliveEnabled
 						? `On (every ${Math.round(claudeKeepAlive.intervalMs / 60_000)} min, up to ${Number((claudeKeepAlive.maxIdleMs / 3_600_000).toFixed(1))} h idle)`

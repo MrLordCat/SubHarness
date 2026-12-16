@@ -38,8 +38,8 @@ import {
 	claudeProviderLabel,
 	decodeClaudeAccountModelId,
 	encodeClaudeAccountModelId,
+	readClaudeAccountEmail,
 	readClaudeLoginEvidence,
-	resolveActiveClaudeAccountSetting,
 	type ClaudeAccountIdentity,
 	type ClaudeLoginEvidence,
 } from "./accounts";
@@ -72,6 +72,8 @@ const CLAUDE_RECOVERY_ESTIMATE_MULTIPLIER = 2;
  */
 const CLAUDE_USAGE_REFRESH_TTL_MS = 5 * 60_000;
 const CLAUDE_USAGE_REFRESH_TIMEOUT_MS = 20_000;
+/** How long the login's email read for Quick Access is kept before reading `.claude.json` again. */
+const CLAUDE_ACCOUNT_EMAIL_CACHE_MS = 30_000;
 /**
  * The usage probe spawns a full Claude Code CLI agent (potentially a 1M-context
  * model) just to read subscription/context usage. Probing every cycle while the
@@ -771,6 +773,8 @@ export class ClaudeChatModelProvider implements vscode.LanguageModelChatProvider
 	private lastRateLimitAt = 0;
 	private lastSubscriptionUsage: ClaudeSubscriptionUsageSnapshot | undefined;
 	private lastSubscriptionUsageAt = 0;
+	/** Last read of this login's email; shown locally in Quick Access, never logged. */
+	private accountEmailCache: { value: string | undefined; at: number } | undefined;
 	private usageRefresh: Promise<void> | undefined;
 	private readonly usageRefreshTimer: NodeJS.Timeout;
 	private keepAliveInflight = false;
@@ -849,6 +853,18 @@ export class ClaudeChatModelProvider implements vscode.LanguageModelChatProvider
 		return plan
 			? `Connected (${plan.charAt(0).toUpperCase()}${plan.slice(1)})`
 			: "Connected";
+	}
+
+	/** The Claude login's email for Quick Access; shown on this computer only and never logged. */
+	get accountEmail(): string | undefined {
+		if (this.status === "signedOut" || this.status === "disabled") {
+			return undefined;
+		}
+		const now = Date.now();
+		if (!this.accountEmailCache || now - this.accountEmailCache.at >= CLAUDE_ACCOUNT_EMAIL_CACHE_MS) {
+			this.accountEmailCache = { value: readClaudeAccountEmail(this.account), at: now };
+		}
+		return this.accountEmailCache.value;
 	}
 
 	get subscriptionUsageLimits(): ClaudeUsageLimit[] {
@@ -1167,6 +1183,7 @@ export class ClaudeChatModelProvider implements vscode.LanguageModelChatProvider
 		await this.clearDurableSessions();
 		this.lastSubscriptionUsage = undefined;
 		this.lastSubscriptionUsageAt = 0;
+		this.accountEmailCache = undefined;
 		await this.refreshStatus();
 		this.modelChanges.fire();
 		if (status.authMethod !== "claude.ai") {
@@ -1186,6 +1203,7 @@ export class ClaudeChatModelProvider implements vscode.LanguageModelChatProvider
 		this.closeAllSessions();
 		this.lastSubscriptionUsage = undefined;
 		this.lastSubscriptionUsageAt = 0;
+		this.accountEmailCache = undefined;
 		this.lastContextUsage = undefined;
 		this.contextUsageByModel.clear();
 		// Durable sessions reference the previous OAuth account/org. After a
@@ -2423,7 +2441,7 @@ export class ClaudeChatModelProvider implements vscode.LanguageModelChatProvider
 		this.refreshSubagentProfiles();
 		this.statusChanges.fire({ state: this.status, summary: this.statusSummary });
 		if (info.status !== "allowed") {
-			this.logSink?.log("claude.rate_limit", info, "warn");
+			this.logSink?.log("claude.rate_limit", { account: this.account.id || "default", ...info }, "warn");
 		}
 	}
 
@@ -2438,19 +2456,23 @@ export class ClaudeChatModelProvider implements vscode.LanguageModelChatProvider
 		if (!hasRateLimits && hasClaudeRateLimits(this.lastSubscriptionUsage)) {
 			this.lastSubscriptionUsageAt = Date.now();
 			this.logSink?.log("claude.usage_snapshot", {
+				account: this.account.id || "default",
 				subscriptionType: snapshot.subscription_type,
 				rateLimitsAvailable: snapshot.rate_limits_available,
 				rateLimitKeys: undefined,
 				fiveHourUtilization: (this.lastSubscriptionUsage?.rate_limits?.five_hour as Record<string, unknown> | undefined)?.utilization,
+				sevenDayUtilization: (this.lastSubscriptionUsage?.rate_limits?.seven_day as Record<string, unknown> | undefined)?.utilization,
 				retainedPrevious: true,
 			});
 			return;
 		}
 		this.logSink?.log("claude.usage_snapshot", {
+			account: this.account.id || "default",
 			subscriptionType: snapshot.subscription_type,
 			rateLimitsAvailable: snapshot.rate_limits_available,
 			rateLimitKeys: rateLimits ? Object.keys(rateLimits) : undefined,
 			fiveHourUtilization: (rateLimits?.five_hour as Record<string, unknown> | undefined)?.utilization,
+			sevenDayUtilization: (rateLimits?.seven_day as Record<string, unknown> | undefined)?.utilization,
 			retainedPrevious: false,
 		});
 		this.lastSubscriptionUsage = snapshot;
@@ -2694,10 +2716,18 @@ export class ClaudeChatModelProvider implements vscode.LanguageModelChatProvider
 		await this.persistDurableSessions();
 	}
 
+	/** The most used of the 5-hour and weekly windows, 0..100; no report yet counts as 0 so a fresh account is tried first. */
+	private subagentUsagePercent(): number {
+		const limits = this.lastSubscriptionUsage?.rate_limits;
+		const values = [limits?.five_hour?.utilization, limits?.seven_day?.utilization]
+			.filter((value): value is number => typeof value === "number" && Number.isFinite(value));
+		return values.length > 0 ? Math.max(0, Math.min(100, Math.round(Math.max(...values)))) : 0;
+	}
+
 	/**
 	 * Every signed-in account offers its models under one label, "Opus 5.5 (Claude)", like the Codex
-	 * accounts: the active account is tried first, the others follow in account order, and an
-	 * account whose limit is used up drops out until it resets.
+	 * accounts: the account with the most subscription limit left is tried first, then list order,
+	 * and an account whose limit is used up drops out until it resets.
 	 */
 	private refreshSubagentProfiles(): void {
 		const scope = this.account.id;
@@ -2706,7 +2736,7 @@ export class ClaudeChatModelProvider implements vscode.LanguageModelChatProvider
 			setSubagentModelProfiles("claude", [], scope);
 			return;
 		}
-		const active = this.account.id === resolveActiveClaudeAccountSetting(vscode.workspace.getConfiguration("llamacpp"));
+		const priority = this.subagentUsagePercent() * 100 + (this.account.order ?? 0);
 		setSubagentModelProfiles("claude", CLAUDE_SUBSCRIPTION_MODELS.map(model => {
 			const availability = this.getModelAvailability(model.id);
 			return {
@@ -2721,7 +2751,7 @@ export class ClaudeChatModelProvider implements vscode.LanguageModelChatProvider
 				availabilityCheckedAt: availability.checkedAt,
 				unavailableUntil: availability.unavailableUntil,
 			};
-		}), scope, active ? 0 : 1 + (this.account.order ?? 0));
+		}), scope, priority);
 	}
 
 	/** "Opus 5.5 (Claude)" becomes "Opus 5.5 (Claude 2)" for the second account, so the picker groups it apart. */

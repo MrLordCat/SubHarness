@@ -1981,23 +1981,16 @@ suite("Codex subscription provider", () => {
 		restored.dispose();
 	});
 
-	test("Codex accounts offer one subagent per model: the active account first, a used-up one steps aside", () => {
+	test("Codex accounts offer one subagent per model: the account with the most limit left first, a used-up one steps aside", () => {
 		interface Internals {
 			models: Map<string, CodexModel>;
 			mapKnownModels(): vscode.LanguageModelChatInformation[];
-			getConfig(): vscode.WorkspaceConfiguration;
 			lastRateLimitSnapshot: unknown;
 			limitGate: { note(provider: "codex", match: { provider: "codex"; reason: string }): void };
 			setStatus(status: { state: "signedOut"; summary: string }): void;
 		}
-		let active = "";
 		const setUp = (provider: CodexChatModelProvider): Internals => {
 			const internals = provider as unknown as Internals;
-			const originalConfig = internals.getConfig.bind(provider);
-			internals.getConfig = () => {
-				const config = originalConfig();
-				return { ...config, get: (key: string, fallback: unknown) => key === "codexActiveAccount" ? active : config.get(key, fallback) } as vscode.WorkspaceConfiguration;
-			};
 			internals.models.set("gpt-6-luna", { ...model, id: "gpt-6-luna", model: "gpt-6-luna", displayName: "GPT-6 Luna" });
 			return internals;
 		};
@@ -2006,23 +1999,46 @@ suite("Codex subscription provider", () => {
 		const first = setUp(firstProvider);
 		const second = setUp(secondProvider);
 		const offered = () => availableSubagentModelProfiles().filter(profile => profile.provider === "codex").map(profile => `${profile.id} | ${profile.label}`);
+		const usage = (usedPercent: number) => ({ primary: { usedPercent, windowDurationMins: 300, resetsAt: null }, secondary: null });
 		try {
 			setSubagentModelProfiles("codex", []);
 			assert.strictEqual(second.mapKnownModels()[0].name, "GPT-6 Luna (Codex 2)", "the picker still names the account");
 			first.mapKnownModels();
 			assert.deepStrictEqual(offered(), ["codex::gpt-6-luna | GPT-6 Luna (Codex)"], "one entry for both accounts");
 
-			active = "work";
+			// Equal usage (both unknown here) follows list order.
+			second.mapKnownModels();
+			assert.deepStrictEqual(offered(), ["codex::gpt-6-luna | GPT-6 Luna (Codex)"], "equal usage keeps list order");
+
+			// The account with the most limit left is tried first, whatever the list order.
+			first.lastRateLimitSnapshot = usage(40);
+			second.lastRateLimitSnapshot = usage(10);
 			first.mapKnownModels();
 			second.mapKnownModels();
-			assert.deepStrictEqual(offered(), ["codex::work::gpt-6-luna | GPT-6 Luna (Codex)"], "the active account is tried first");
+			assert.deepStrictEqual(offered(), ["codex::work::gpt-6-luna | GPT-6 Luna (Codex)"], "the account with more limit left is tried first");
 
-			second.lastRateLimitSnapshot = { primary: { usedPercent: 100, windowDurationMins: 300, resetsAt: null }, secondary: null };
+			// Both windows count: the weekly window decides when it is more used than the 5-hour one.
+			first.lastRateLimitSnapshot = usage(30);
+			second.lastRateLimitSnapshot = {
+				primary: { usedPercent: 5, windowDurationMins: 300, resetsAt: null },
+				secondary: { usedPercent: 60, windowDurationMins: 10_080, resetsAt: null },
+			};
+			first.mapKnownModels();
+			second.mapKnownModels();
+			assert.deepStrictEqual(offered(), ["codex::gpt-6-luna | GPT-6 Luna (Codex)"], "the most used window decides");
+
+			// Equal usage again follows list order, so a reset on the built-in account takes it back.
+			second.lastRateLimitSnapshot = usage(30);
+			first.mapKnownModels();
+			second.mapKnownModels();
+			assert.deepStrictEqual(offered(), ["codex::gpt-6-luna | GPT-6 Luna (Codex)"], "equal usage keeps list order");
+
+			second.lastRateLimitSnapshot = usage(100);
 			second.mapKnownModels();
 			assert.deepStrictEqual(offered(), ["codex::gpt-6-luna | GPT-6 Luna (Codex)"], "a used-up account steps aside");
 
-			// A signed-out active account must not take the shared label from the one that can run.
-			second.lastRateLimitSnapshot = { primary: { usedPercent: 10, windowDurationMins: 300, resetsAt: null }, secondary: null };
+			// A signed-out account must not take the shared label from the one that can run.
+			second.lastRateLimitSnapshot = usage(10);
 			second.setStatus({ state: "signedOut", summary: "Sign in required" });
 			second.mapKnownModels();
 			assert.deepStrictEqual(offered(), ["codex::gpt-6-luna | GPT-6 Luna (Codex)"], "a signed-out account steps aside");
@@ -2036,6 +2052,90 @@ suite("Codex subscription provider", () => {
 			setSubagentModelProfiles("codex", []);
 			firstProvider.dispose();
 			secondProvider.dispose();
+		}
+	});
+
+	test("keeps the account email through failed polls but drops it on sign-out, and logs usage changes", async () => {
+		const logs: Array<{ event: string; data: Record<string, unknown> }> = [];
+		const provider = new CodexChatModelProvider("test", {
+			log: (event, data) => { logs.push({ event, data: data as Record<string, unknown> }); },
+			logError: () => undefined,
+			shouldLogStreamChunks: () => false,
+		}, undefined, undefined, { id: "work", label: "Work", order: 1 });
+		let account: unknown = { type: "chatgpt", email: "work@example.test", planType: "plus" };
+		let limits = {
+			limitId: null,
+			limitName: null,
+			planType: "plus",
+			rateLimitReachedType: null,
+			primary: { usedPercent: 25, windowDurationMins: 300, resetsAt: 1_767_225_600 },
+			secondary: { usedPercent: 10, windowDurationMins: 10_080, resetsAt: 1_767_830_400 },
+		};
+		let failRead = false;
+		const fakeClient = {
+			generation: 1,
+			request: async (method: string) => {
+				if (method === "account/read") {
+					if (failRead) {
+						throw new Error("app-server unavailable");
+					}
+					return { account, requiresOpenaiAuth: false };
+				}
+				if (method === "account/rateLimits/read") {
+					return { rateLimits: limits, rateLimitsByLimitId: null };
+				}
+				return {};
+			},
+			dispose: () => undefined,
+		};
+		Object.defineProperty(provider, "client", { value: fakeClient });
+		const snapshots = () => logs.filter(entry => entry.event === "codex.usage_snapshot").map(entry => entry.data);
+		try {
+			await provider.refreshStatus();
+			assert.strictEqual(provider.accountEmail, "work@example.test");
+			assert.deepStrictEqual(snapshots(), [{
+				account: "work",
+				plan: "plus",
+				primaryUsedPercent: 25,
+				primaryResetsAt: new Date(1_767_225_600 * 1_000).toISOString(),
+				secondaryUsedPercent: 10,
+				secondaryResetsAt: new Date(1_767_830_400 * 1_000).toISOString(),
+			}], "limits are logged with the account id");
+
+			// The periodic status poll reports the same values and stays quiet.
+			await provider.refreshStatus();
+			assert.strictEqual(snapshots().length, 1);
+
+			// A changed window is logged once more.
+			limits = { ...limits, primary: { ...limits.primary, usedPercent: 40 } };
+			await provider.refreshStatus();
+			assert.strictEqual(snapshots().length, 2);
+			assert.strictEqual(snapshots()[1].primaryUsedPercent, 40);
+
+			// A failed request keeps the email; only an answer saying signed out or wrong auth drops it.
+			failRead = true;
+			await provider.refreshStatus();
+			assert.strictEqual(provider.accountEmail, "work@example.test");
+
+			failRead = false;
+			account = { type: "apiKey" };
+			await provider.refreshStatus();
+			assert.strictEqual(provider.accountEmail, undefined);
+
+			account = { type: "chatgpt", email: "work@example.test", planType: "plus" };
+			await provider.refreshStatus();
+			assert.strictEqual(provider.accountEmail, "work@example.test");
+			account = null;
+			await provider.refreshStatus();
+			assert.strictEqual(provider.accountEmail, undefined);
+
+			account = { type: "chatgpt", email: "work@example.test", planType: "plus" };
+			await provider.refreshStatus();
+			assert.strictEqual(provider.accountEmail, "work@example.test");
+			await provider.signOut();
+			assert.strictEqual(provider.accountEmail, undefined);
+		} finally {
+			provider.dispose();
 		}
 	});
 

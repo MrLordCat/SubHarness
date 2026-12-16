@@ -1,5 +1,30 @@
 # Changelog
 
+## 2.3.1 (stable release) - 2026-12-16
+
+- Changed: Codex and Claude no longer have an "active account". Every
+  account's models were already in the model picker; the choice only decided
+  which account subagents tried first and whose usage Quick Access showed.
+  Subagents now start on the account with the most limit left (the most used
+  of its 5-hour and weekly windows), then follow the account list, and a
+  used-up account still steps aside. **Switch Codex Account**, **Switch
+  Claude Account** and the settings `llamacpp.codexActiveAccount` and
+  `llamacpp.claudeActiveAccount` are gone. A stale setting could make a
+  window silently use another account: one computer pointed at an account
+  that did not exist there and ran on the built-in one.
+- Added: account rows in Quick Access show the account's email, plan and
+  usage, and with several accounts each row holds its own usage windows while
+  the Codex or Claude row lists every account's percent. Providers Manager
+  shows one line per account. The email is read locally (Codex app-server,
+  Claude's `.claude.json`) and is never logged.
+- Changed: **Sign In**, **Sign Out** and **Show Status** for Codex and Claude
+  ask which account when there are several; a click on an account row opens
+  its status. The generic **Sign In** row under **Claude Accounts** is gone,
+  each account has its own.
+- Added: `claude.rate_limit`, `claude.usage_snapshot` and a new
+  `codex.usage_snapshot` log event name the account they belong to.
+- Fixed: the Live Report showed a connected Codex account as a warning.
+
 ## 2.3.0 (stable release) - 2026-12-15
 
 - Added: packages for macOS (Apple silicon and Intel) and Linux arm64 next to

@@ -82,16 +82,6 @@ export function resolveClaudeAccounts(raw: unknown, homeDir = os.homedir()): Cla
 	}));
 }
 
-export function resolveActiveClaudeAccountId(accounts: readonly ClaudeAccountIdentity[], stored: unknown): string {
-	const candidate = normalizeClaudeAccountId(stored);
-	return candidate !== undefined && accounts.some(account => account.id === candidate) ? candidate : CLAUDE_DEFAULT_ACCOUNT_ID;
-}
-
-/** Reads `llamacpp.claudeActiveAccount`; an unknown value falls back to the built-in account. */
-export function resolveActiveClaudeAccountSetting(config: { get(key: string, defaultValue?: unknown): unknown }): string {
-	return normalizeClaudeAccountId(config.get("claudeActiveAccount", "")) ?? CLAUDE_DEFAULT_ACCOUNT_ID;
-}
-
 /** Takes an id or a `{ accountId }` command argument; empty means the built-in account. */
 export function findClaudeAccount(accounts: readonly ClaudeAccountIdentity[], accountId: unknown): ClaudeAccountIdentity | undefined {
 	const requested = accountId && typeof accountId === "object" ? (accountId as { accountId?: unknown }).accountId : accountId;
@@ -189,5 +179,21 @@ export function readClaudeLoginEvidence(account: Pick<ClaudeAccountIdentity, "co
 			: { signedIn: false, reason: `credentials:${credentials},state:no_account` };
 	} catch {
 		return { signedIn: false, reason: `credentials:${credentials},state:unparsable` };
+	}
+}
+
+/**
+ * The email address of the account's Claude login, for showing on this computer only (Quick
+ * Access); never logged. Read from the same `.claude.json` as the login evidence; undefined when
+ * there is no readable file or no email in it.
+ */
+export function readClaudeAccountEmail(account: Pick<ClaudeAccountIdentity, "configDir"> = {}, homeDir = os.homedir()): string | undefined {
+	const statePath = account.configDir ? path.join(account.configDir, ".claude.json") : path.join(homeDir, ".claude.json");
+	try {
+		const parsed = JSON.parse(readFileSync(statePath, "utf8")) as { oauthAccount?: unknown };
+		const email = (parsed?.oauthAccount as Record<string, unknown> | undefined)?.emailAddress;
+		return typeof email === "string" && email.trim() ? email.trim() : undefined;
+	} catch {
+		return undefined;
 	}
 }

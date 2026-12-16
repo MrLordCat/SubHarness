@@ -24,7 +24,7 @@
 		"type": "git",
 		"url": "https://github.com/MrLordCat/SubHarness.git"
 	},
-	"version": "2.3.0",
+	"version": "2.3.1",
 	"engines": {
 		"vscode": "^1.131.0",
 		"node": ">=20"
@@ -345,11 +345,6 @@
 					},
 					"description": "Extra ChatGPT subscriptions for Codex. Each account runs its own Codex app-server with its own CODEX_HOME, so the logins, threads and usage windows stay separate. The built-in account (~/.codex) is always available and keeps the historical model ids. Sign in per account from Quick Access -> Codex -> ChatGPT Accounts."
 				},
-				"llamacpp.codexActiveAccount": {
-					"type": "string",
-					"default": "",
-					"description": "Id of the Codex account that Quick Access and the Codex status commands use and that a Codex subagent tries first. When its 5-hour or weekly limit is used up, the subagent runs the same model on the next account with room, in the order Codex 1, Codex 2… Empty means the built-in account (~/.codex). The chat model picker lists every account's models, grouped as Codex 1, Codex 2… Switch it from Quick Access -> Codex -> ChatGPT Accounts."
-				},
 				"llamacpp.sharedContextLength": {
 					"type": "integer",
 					"default": 0,
@@ -500,11 +495,6 @@
 						}
 					},
 					"description": "Extra Claude subscriptions. Each extra account runs Claude Code with its own CLAUDE_CONFIG_DIR (default ~/.claude-<id>), so the logins, sessions and usage windows stay separate. The built-in account (~/.claude) is always available and keeps the historical model ids. Sign in per account from Quick Access -> Claude -> Claude Accounts."
-				},
-				"llamacpp.claudeActiveAccount": {
-					"type": "string",
-					"default": "",
-					"description": "Id of the Claude account that Quick Access and the Claude status commands use and that a Claude subagent tries first. Empty means the built-in account (~/.claude). The chat model picker lists every account's models, grouped as Claude 1, Claude 2… Switch it from Quick Access -> Claude -> Claude Accounts."
 				},
 				"llamacpp.claudeMaxOutputTokens": {
 					"type": "number",
@@ -1177,10 +1167,6 @@
 				"title": "SubHarness: Install Claude Runtime"
 			},
 			{
-				"command": "llamacpp.selectCodexAccount",
-				"title": "SubHarness: Switch Codex Account"
-			},
-			{
 				"command": "llamacpp.addCodexAccount",
 				"title": "SubHarness: Add Codex Account"
 			},
@@ -1195,10 +1181,6 @@
 			{
 				"command": "llamacpp.codexAccountSignOut",
 				"title": "SubHarness: Sign Out of a Codex Account"
-			},
-			{
-				"command": "llamacpp.selectClaudeAccount",
-				"title": "SubHarness: Switch Claude Account"
 			},
 			{
 				"command": "llamacpp.addClaudeAccount",

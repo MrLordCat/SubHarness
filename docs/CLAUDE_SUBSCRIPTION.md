@@ -37,18 +37,22 @@ once and names the install command.
 
 The Claude Code extension is not needed. `SubHarness: Sign In to Claude
 Subscription` runs the runtime (see above) as `claude auth login --claudeai` in a terminal:
-it opens the browser and may ask for a code. When the command ends or the
-terminal closes, `claude auth status` gives the result. Only `loggedIn`,
-`authMethod`, `subscriptionType` and `apiProvider` are kept; the email and
-organisation are dropped. A method other than `claude.ai` means API billing and
-gets a warning. A new sign-in may be another account, so open and durable
-sessions are dropped.
+it opens the browser and may ask for a code. When several Claude accounts are
+configured, the command asks which account to sign in. When the command ends or
+the terminal closes, `claude auth status` gives the result. Only `loggedIn`,
+`authMethod`, `subscriptionType` and `apiProvider` are kept; the organisation is
+dropped. The account email shown in Quick Access is read locally from
+`.claude.json` and never logged. A method other than `claude.ai` means API
+billing and gets a warning. A new sign-in may be another account, so open and
+durable sessions are dropped.
 
 `SubHarness: Sign Out of Claude Subscription` runs `claude auth logout`.
 Claude Code keeps one login per config folder; for the built-in account
 (`~/.claude`) this also signs out the Claude Code extension and the CLI. Quick
-Access → **Providers** → **Claude** → **Claude Accounts** also has Sign Out for
-each account.
+Access → **Providers** → **Claude** → **Claude Accounts** also has Sign In,
+Sign Out and Remove for each account. `SubHarness: Show Claude Subscription
+Status` shows the state and usage windows of one account and asks which account
+when there are several.
 
 ## Several Accounts
 
@@ -61,8 +65,11 @@ built-in account keeps the `claude::<model>` ids and stored sessions, the others
 use `claude::<id>::<model>` and state keys ending in `.account.<id>`. A session
 of one account cannot resume under another, so a chat that moves to the other
 subscription starts a new session from the chat history, as on a provider
-switch. `llamacpp.claudeActiveAccount` names the account subagents try first
-and Quick Access reports.
+switch. Every account's models are in the model picker. The Quick Access
+account rows show each account's email, plan and usage, and with several
+accounts each account row holds its own usage windows. Subagents list each
+Claude model once and start on the account with the most limit left, then on
+the others in list order; a used-up account steps aside.
 
 ## Settings
 
@@ -70,7 +77,6 @@ and Quick Access reports.
 | --- | --- | --- |
 | `llamacpp.enableClaudeSubscription` | `true` | Advertise Claude subscription models. |
 | `llamacpp.claudeAccounts` | `[]` | Extra Claude subscriptions, each with its own `CLAUDE_CONFIG_DIR` (machine scope). |
-| `llamacpp.claudeActiveAccount` | empty | Active Claude account for Quick Access, status commands and subagents. |
 | `llamacpp.claudeMaxOutputTokens` | `32000` | Maximum output tokens advertised for Claude models; live model and subscription limits still apply. |
 | `llamacpp.claudeMaxInputChars` | `4000000` | Hard character cap when initializing a new Claude session; a lower safe cap may be derived from the working-context target. |
 | `llamacpp.claudeReasoningEffort` | `auto` | Default reasoning effort; the per-chat Thinking Effort selector takes precedence. |

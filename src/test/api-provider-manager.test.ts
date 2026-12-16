@@ -87,6 +87,95 @@ suite("API provider manager", () => {
 		assert.match(html, /Paused/);
 	});
 
+	test("renders one badge per account when a provider has two accounts", () => {
+		const html = renderApiProviderManagerHtml({
+			profiles: [],
+			providers: [],
+			extras: {
+				codex: {
+					enabled: true,
+					summary: "Connected (Plus)",
+					usagePercent: 42,
+					usageReset: "in 2h",
+					accounts: [
+						{ label: "Default", email: "one@example.com", summary: "Connected (Plus)", usage: "42% used · resets in 2h" },
+						{ label: "Work", summary: "Not signed in" },
+					],
+				},
+				claude: {
+					enabled: true,
+					summary: "Connected (Max)",
+					limits: [{ label: "Session Limit (5h)", description: "2h 10m / 5h" }],
+					accounts: [
+						{ label: "Default", email: "claude@example.com", summary: "Connected (Max)", usage: "12% used · resets 17.12 23:00" },
+						{ label: "Work", summary: "Not signed in" },
+					],
+				},
+			},
+		});
+
+		assert.ok(html.includes(">Default · one@example.com · Connected (Plus) · 42% used · resets in 2h</span>"));
+		assert.ok(html.includes(">Default · claude@example.com · Connected (Max) · 12% used · resets 17.12 23:00</span>"));
+		assert.strictEqual((html.match(/>Work · Not signed in<\/span>/g) ?? []).length, 2);
+		assert.ok(!html.includes(">Connected (Plus)</span>"));
+		assert.ok(!html.includes(">Connected (Max)</span>"));
+		assert.ok(!html.includes(">42% used · resets in 2h</span>"));
+		assert.ok(!html.includes("2h 10m"));
+	});
+
+	test("keeps the single summary and usage badges with one account", () => {
+		const html = renderApiProviderManagerHtml({
+			profiles: [],
+			providers: [],
+			extras: {
+				codex: {
+					enabled: true,
+					summary: "Connected (Plus)",
+					usagePercent: 42,
+					usageReset: "in 2h",
+					accounts: [
+						{ label: "Default", email: "one@example.com", summary: "Connected (Plus)", usage: "99% used" },
+					],
+				},
+				claude: {
+					enabled: true,
+					summary: "Connected (Max)",
+					limits: [{ label: "Session Limit (5h)", description: "2h 10m / 5h" }],
+					accounts: [
+						{ label: "Default", email: "claude@example.com", summary: "Connected (Max)", usage: "99% used" },
+					],
+				},
+			},
+		});
+
+		assert.ok(html.includes(">Connected (Plus)</span>"));
+		assert.ok(html.includes(">42% used · resets in 2h</span>"));
+		assert.ok(html.includes(">Connected (Max)</span>"));
+		assert.ok(html.includes(">2h 10m</span>"));
+		assert.ok(!html.includes("one@example.com"));
+		assert.ok(!html.includes("claude@example.com"));
+		assert.ok(!html.includes("99% used"));
+	});
+
+	test("escapes hostile account badges", () => {
+		const html = renderApiProviderManagerHtml({
+			profiles: [],
+			providers: [],
+			extras: {
+				codex: {
+					enabled: true,
+					accounts: [
+						{ label: "A<script>", email: "<img src=x onerror=alert(1)>", summary: "Connected" },
+						{ label: "B", summary: "Not signed in" },
+					],
+				},
+			},
+		});
+		assert.ok(!html.includes("A<script>"));
+		assert.ok(!html.includes("<img src=x onerror=alert(1)>"));
+		assert.ok(html.includes("A&lt;script&gt; · &lt;img src=x onerror=alert(1)&gt; · Connected</span>"));
+	});
+
 	test("escapes hostile profile metadata in built-in controls", () => {
 		const html = renderApiProviderManagerHtml({
 			profiles: [],

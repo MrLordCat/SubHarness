@@ -8,10 +8,12 @@ participant in another chat UI. Selecting a discovered Codex model in the
 SubHarness chat's model picker,
 including a model with the native `xhigh` effort option, is the intended entry
 point. When multiple accounts are configured, SubHarness lists each in a
-numbered Codex group with its own limits; the active account runs the status
-commands. Subagents list each Codex model once and start on the active account,
-or on the next account in list order while the active one's 5-hour or weekly
-limit is used up; an open subagent moves the same way with its conversation.
+numbered Codex group with its own limits; the Quick Access account rows show
+each account's email, plan and usage, and the Sign In and Show Status commands
+ask which account to use. Subagents list each Codex model once and start on the
+account with the most limit left, then on the others in list order, while a
+used-up account steps aside; an open subagent moves the same way with its
+conversation.
 
 ## What Subscription Access Means
 
@@ -208,12 +210,15 @@ running app-server switches to it after Reload Window.
 
 Use `SubHarness: Sign In to Codex Subscription` for a managed browser OAuth
 flow. An existing ChatGPT session created with `codex login` is shared
-automatically. Signing out from the extension also signs out that shared local
-Codex CLI session.
+automatically. When several Codex accounts are configured, the command asks
+which account to sign in. Signing out from the extension also signs out that
+shared local Codex CLI session.
 
 Use `SubHarness: Show Codex Subscription Status` to verify the ChatGPT plan and
-current Codex rate-limit window. OAuth tokens and the account email are not
-shown or written to extension logs.
+current Codex rate-limit window. When several Codex accounts are configured, it
+asks which account to show. OAuth tokens are not shown or written to extension
+logs; the account email appears only in the Quick Access account rows so you
+can tell accounts apart.
 
 ## Settings
 
@@ -222,7 +227,6 @@ shown or written to extension logs.
 | `llamacpp.enableCodexSubscription` | `true` | Advertise subscription-backed Codex models. |
 | `llamacpp.codexCliPath` | empty | Optional explicit Codex executable; empty uses the OpenAI extension copy, the downloaded CLI or `codex` on PATH. |
 | `llamacpp.codexAccounts` | `[]` | Extra ChatGPT subscriptions, each with its own `CODEX_HOME` (machine scope). |
-| `llamacpp.codexActiveAccount` | empty | Active Codex account for Quick Access, status commands and subagents. |
 | `llamacpp.codexReasoningEffort` | `auto` | Use model default or a supported effort. |
 | `llamacpp.codexReasoningSummary` | `auto` | Thinking summary detail. |
 | `llamacpp.codexFastServiceTier` | `false` | Request priority service when offered; uses quota faster. |

@@ -37,9 +37,9 @@ import {
 	ClaudeChatModelProvider,
 } from "../claude/claude-provider";
 import { buildClaudeModelAvailability, claudeReportedLimit } from "../claude/availability";
-import { encodeClaudeAccountModelId, readClaudeLoginEvidence, resolveClaudeAccounts, type ClaudeAccountIdentity, type ClaudeLoginEvidence } from "../claude/accounts";
+import { encodeClaudeAccountModelId, readClaudeAccountEmail, readClaudeLoginEvidence, resolveClaudeAccounts, type ClaudeAccountIdentity, type ClaudeLoginEvidence } from "../claude/accounts";
 import { resolveClaudeKeepAliveSettings } from "../claude/keepalive-settings";
-import { getSubagentModelProfiles, setSubagentModelProfiles } from "../subagent-guidance";
+import { availableSubagentModelProfiles, getSubagentModelProfiles, setSubagentModelProfiles } from "../subagent-guidance";
 import {
 	CLAUDE_ACTIVE_TURN_TIMEOUT_MS,
 	ClaudeAgentSession,
@@ -163,6 +163,62 @@ suite("Claude account evidence", () => {
 			assert.deepStrictEqual(readClaudeLoginEvidence(account, dir), { signedIn: true, source: "state" });
 			fs.writeFileSync(path.join(account.configDir, ".credentials.json"), "{\"t\":1}");
 			assert.deepStrictEqual(readClaudeLoginEvidence(account, dir), { signedIn: true, source: "credentials" });
+		} finally {
+			fs.rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	test("reads the account email only from .claude.json, never from credentials", () => {
+		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "claude-email-"));
+		try {
+			assert.strictEqual(readClaudeAccountEmail({}, dir), undefined, "missing state file");
+			fs.writeFileSync(path.join(dir, ".claude.json"), JSON.stringify({ oauthAccount: { accountUuid: "u", emailAddress: "person@example.test" } }));
+			fs.writeFileSync(path.join(dir, ".credentials.json"), JSON.stringify({ oauthAccount: { emailAddress: "secret@example.test" } }));
+			assert.strictEqual(readClaudeAccountEmail({}, dir), "person@example.test", "built-in account reads <home>/.claude.json");
+
+			fs.writeFileSync(path.join(dir, ".claude.json"), JSON.stringify({ oauthAccount: { accountUuid: "u" } }));
+			assert.strictEqual(readClaudeAccountEmail({}, dir), undefined, "no email in the state file");
+			fs.writeFileSync(path.join(dir, ".claude.json"), JSON.stringify({ oauthAccount: { emailAddress: 42 } }));
+			assert.strictEqual(readClaudeAccountEmail({}, dir), undefined, "non-string email");
+			fs.writeFileSync(path.join(dir, ".claude.json"), JSON.stringify({ oauthAccount: { emailAddress: "" } }));
+			assert.strictEqual(readClaudeAccountEmail({}, dir), undefined, "empty email");
+
+			const second = path.join(dir, "second");
+			fs.mkdirSync(second);
+			fs.writeFileSync(path.join(second, ".claude.json"), JSON.stringify({ oauthAccount: { emailAddress: "work@example.test" } }));
+			assert.strictEqual(readClaudeAccountEmail({ configDir: second }, dir), "work@example.test", "extra account reads its config directory");
+			fs.writeFileSync(path.join(second, ".claude.json"), "{broken");
+			assert.strictEqual(readClaudeAccountEmail({ configDir: second }, dir), undefined, "broken state file");
+		} finally {
+			fs.rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	test("the provider shows the login email only while not signed out or off, and caches it", () => {
+		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "claude-provider-email-"));
+		try {
+			const configDir = path.join(dir, "config");
+			fs.mkdirSync(configDir);
+			const statePath = path.join(configDir, ".claude.json");
+			fs.writeFileSync(statePath, JSON.stringify({ oauthAccount: { emailAddress: "work@example.test" } }));
+			const fixture = claudeChatFixture({ id: "work", label: "Work", configDir });
+			const internals = fixture.provider as unknown as { toStatus(status: string): void };
+			try {
+				assert.strictEqual(fixture.provider.accountEmail, undefined, "signed out");
+				internals.toStatus("connected");
+				assert.strictEqual(fixture.provider.accountEmail, "work@example.test");
+				fs.writeFileSync(statePath, JSON.stringify({ oauthAccount: { emailAddress: "other@example.test" } }));
+				assert.strictEqual(fixture.provider.accountEmail, "work@example.test", "the 30-second cache holds the first read");
+				internals.toStatus("unavailable");
+				assert.strictEqual(fixture.provider.accountEmail, "work@example.test", "a temporarily unavailable account still shows its email");
+				internals.toStatus("disabled");
+				assert.strictEqual(fixture.provider.accountEmail, undefined, "off");
+				internals.toStatus("signedOut");
+				assert.strictEqual(fixture.provider.accountEmail, undefined, "signed out");
+			} finally {
+				setSubagentModelProfiles("claude", []);
+				fixture.provider.dispose();
+			}
 		} finally {
 			fs.rmSync(dir, { recursive: true, force: true });
 		}
@@ -1536,6 +1592,69 @@ suite("Claude tool catalog growth", () => {
 		} finally {
 			setSubagentModelProfiles("claude", []);
 			fixture.provider.dispose();
+		}
+	});
+
+	test("Claude accounts offer one subagent per model: the account with the most limit left first, a used-up one steps aside", () => {
+		const [, secondAccount] = resolveClaudeAccounts([{ id: "work" }], "C:/home");
+		const firstFixture = claudeChatFixture();
+		const secondFixture = claudeChatFixture(secondAccount);
+		interface Internals {
+			lastSubscriptionUsage: unknown;
+			lastSubscriptionUsageAt: number;
+			refreshSubagentProfiles(): void;
+		}
+		const first = firstFixture.provider as unknown as Internals;
+		const second = secondFixture.provider as unknown as Internals;
+		const setUsage = (provider: Internals, fiveHour: number, sevenDay: number) => {
+			provider.lastSubscriptionUsage = {
+				subscription_type: "pro",
+				rate_limits_available: true,
+				rate_limits: {
+					five_hour: { utilization: fiveHour, resets_at: null },
+					seven_day: { utilization: sevenDay, resets_at: null },
+				},
+			};
+			provider.lastSubscriptionUsageAt = Date.now();
+			provider.refreshSubagentProfiles();
+		};
+		const offeredAccounts = () => [...new Set(availableSubagentModelProfiles()
+			.filter(profile => profile.provider === "claude")
+			.map(profile => profile.id.startsWith("claude::work::") ? "work" : "default"))];
+		try {
+			setSubagentModelProfiles("claude", []);
+			first.refreshSubagentProfiles();
+			second.refreshSubagentProfiles();
+			assert.deepStrictEqual(offeredAccounts(), ["default"], "equal unknown usage keeps list order");
+			assert.strictEqual(availableSubagentModelProfiles().filter(profile => profile.provider === "claude").length, CLAUDE_SUBSCRIPTION_MODELS.length);
+
+			// The account with the most limit left is tried first.
+			setUsage(first, 40, 40);
+			setUsage(second, 10, 10);
+			assert.deepStrictEqual(offeredAccounts(), ["work"]);
+			assert.strictEqual(availableSubagentModelProfiles().filter(profile => profile.provider === "claude").length, CLAUDE_SUBSCRIPTION_MODELS.length);
+
+			// Both windows count: the weekly window decides when it is more used than the 5-hour one.
+			setUsage(first, 20, 20);
+			setUsage(second, 5, 60);
+			assert.deepStrictEqual(offeredAccounts(), ["default"], "the most used window decides");
+
+			// Equal usage again follows list order.
+			setUsage(second, 20, 20);
+			assert.deepStrictEqual(offeredAccounts(), ["default"], "equal usage keeps list order");
+			setUsage(first, 30, 30);
+			setUsage(second, 10, 10);
+			assert.deepStrictEqual(offeredAccounts(), ["work"]);
+
+			// A used-up account steps aside; when both are used up nothing is available.
+			setUsage(second, 100, 10);
+			assert.deepStrictEqual(offeredAccounts(), ["default"], "a used-up account steps aside");
+			setUsage(first, 100, 10);
+			assert.deepStrictEqual(offeredAccounts(), [], "no Claude subagent while both are used up");
+		} finally {
+			setSubagentModelProfiles("claude", []);
+			firstFixture.provider.dispose();
+			secondFixture.provider.dispose();
 		}
 	});
 

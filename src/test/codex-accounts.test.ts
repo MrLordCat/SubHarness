@@ -8,8 +8,6 @@ import {
 	decodeCodexAccountModelId,
 	encodeCodexAccountModelId,
 	findCodexAccount,
-	resolveActiveCodexAccountId,
-	resolveActiveCodexAccountSetting,
 	resolveCodexAccounts,
 } from "../codex/accounts";
 import { mapCodexModelInformation } from "../codex/model-adapter";
@@ -44,7 +42,7 @@ suite("Codex accounts", () => {
 	test("account numbers follow valid settings order", () => {
 		const accounts = resolveCodexAccounts([{ id: "work" }, { id: "work" }, { id: "bad id" }, { id: "personal" }], home);
 		assert.deepStrictEqual(accounts.map(account => account.providerLabel), ["Codex 1", "Codex 2", "Codex 3"]);
-		assert.deepStrictEqual(accounts.map(account => account.order), [0, 1, 2], "subagents try the accounts in this order after the active one");
+		assert.deepStrictEqual(accounts.map(account => account.order), [0, 1, 2], "subagents with equal usage try the accounts in this order");
 	});
 
 	test("a named account gets its own home and model prefix", () => {
@@ -75,16 +73,6 @@ suite("Codex accounts", () => {
 		assert.strictEqual(accounts[1].cliPath, path.join(home, ".local", "bin", "codex"));
 		assert.strictEqual(codexProviderLabel(accounts[0]), "Codex 1");
 		assert.strictEqual(codexProviderLabel(accounts[1]), "Codex 2");
-	});
-
-	test("the active account falls back to the built-in one", () => {
-		const accounts = resolveCodexAccounts([{ id: "work" }], home);
-		assert.strictEqual(resolveActiveCodexAccountId(accounts, "work"), "work");
-		assert.strictEqual(resolveActiveCodexAccountId(accounts, ""), CODEX_DEFAULT_ACCOUNT_ID);
-		assert.strictEqual(resolveActiveCodexAccountId(accounts, "removed"), CODEX_DEFAULT_ACCOUNT_ID);
-		assert.strictEqual(resolveActiveCodexAccountId(accounts, undefined), CODEX_DEFAULT_ACCOUNT_ID);
-		assert.strictEqual(resolveActiveCodexAccountSetting({ get: (_key, fallback) => fallback }), CODEX_DEFAULT_ACCOUNT_ID);
-		assert.strictEqual(resolveActiveCodexAccountSetting({ get: () => "Work" }), "work");
 	});
 
 	test("account lookup accepts the tree command argument", () => {

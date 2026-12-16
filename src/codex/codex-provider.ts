@@ -24,7 +24,6 @@ import {
 	codexAccountStateKey,
 	decodeCodexAccountModelId,
 	encodeCodexAccountModelId,
-	resolveActiveCodexAccountSetting,
 	type CodexAccountIdentity,
 } from "./accounts";
 import {
@@ -740,10 +739,14 @@ export class CodexChatModelProvider implements vscode.LanguageModelChatProvider,
 	private liveRuntimeThreadId: string | undefined;
 	private runtimeRefreshTimer: NodeJS.Timeout | undefined;
 	private accountCache: { account: CodexChatGptAccount; generation: number; expiresAt: number } | undefined;
+	/** Email of the ChatGPT login from the last account read; shown locally in Quick Access, never logged. */
+	private lastAccountEmail: string | undefined;
 	private lastStatusRefreshAt = 0;
 	/** The status and model polls repeat the same failure (say, no CLI) every few seconds. */
 	private readonly failureLog = new RepeatedFailureLog();
 	private lastRateLimitSnapshot: CodexRateLimitSnapshot | undefined;
+	/** The values of the last logged `codex.usage_snapshot`, so periodic status refreshes stay quiet. */
+	private lastUsageSnapshotLogKey: string | undefined;
 	/** After a usage limit the provider answers with one short notice until the window resets. */
 	private readonly limitGate = new LimitGate();
 	private lastRateLimitReached = false;
@@ -809,6 +812,11 @@ export class CodexChatModelProvider implements vscode.LanguageModelChatProvider,
 
 	get accountLabel(): string {
 		return this.account.label;
+	}
+
+	/** The ChatGPT login's email for Quick Access; shown on this computer only and never logged. */
+	get accountEmail(): string | undefined {
+		return this.lastAccountEmail;
 	}
 
 	get providerStatus(): CodexProviderStatus {
@@ -932,6 +940,7 @@ export class CodexChatModelProvider implements vscode.LanguageModelChatProvider,
 		this.lastStatusRefreshAt = Date.now();
 		if (!this.isEnabled()) {
 			this.accountCache = undefined;
+			this.lastAccountEmail = undefined;
 			return this.setStatus({ state: "disabled", summary: "Off" });
 		}
 		try {
@@ -939,11 +948,13 @@ export class CodexChatModelProvider implements vscode.LanguageModelChatProvider,
 			this.clearRepeatedFailure("codex.status", "codex.status.recovered");
 			if (!account.account) {
 				this.accountCache = undefined;
+				this.lastAccountEmail = undefined;
 				this.clearSubagentCatalog();
 				return this.setStatus({ state: "signedOut", summary: "Sign in required" });
 			}
 			if (account.account.type !== "chatgpt") {
 				this.accountCache = undefined;
+				this.lastAccountEmail = undefined;
 				this.clearSubagentCatalog();
 				return this.setStatus({ state: "wrongAuth", summary: "API auth blocked" });
 			}
@@ -953,9 +964,11 @@ export class CodexChatModelProvider implements vscode.LanguageModelChatProvider,
 			try {
 				const limits = await this.client.request<CodexRateLimitsResponse>("account/rateLimits/read", undefined);
 				this.clearRepeatedFailure("codex.rate_limits");
-				this.lastRateLimitSnapshot = this.selectRateLimit(limits);
-				this.syncLimitGate(this.lastRateLimitSnapshot);
-				usage = formatCodexRateLimit(this.lastRateLimitSnapshot);
+				const snapshot = this.selectRateLimit(limits);
+				this.lastRateLimitSnapshot = snapshot;
+				this.syncLimitGate(snapshot);
+				this.logUsageSnapshot(snapshot);
+				usage = formatCodexRateLimit(snapshot);
 				if (this.models.size > 0) {
 					// A subagent picks the account by these windows; a reset brings it back.
 					this.publishSubagentProfiles();
@@ -980,6 +993,34 @@ export class CodexChatModelProvider implements vscode.LanguageModelChatProvider,
 			this.logRepeatedFailure("codex.status", "codex.status.failed", error);
 			return this.setStatus({ state: "unavailable", summary: this.cliAvailable ? "Codex unavailable" : "Codex CLI not installed" });
 		}
+	}
+
+	/** Logs a changed subscription-usage report; the periodic status poll repeats the same values. */
+	private logUsageSnapshot(snapshot: CodexRateLimitSnapshot | undefined): void {
+		if (!snapshot) {
+			return;
+		}
+		const resetIso = (resetsAt: number | null | undefined): string | undefined => {
+			if (typeof resetsAt !== "number" || !Number.isFinite(resetsAt)) {
+				return undefined;
+			}
+			const date = new Date(resetsAt * 1_000);
+			return Number.isNaN(date.getTime()) ? undefined : date.toISOString();
+		};
+		const data = {
+			account: this.account.id || "default",
+			plan: snapshot.planType,
+			primaryUsedPercent: snapshot.primary?.usedPercent,
+			primaryResetsAt: resetIso(snapshot.primary?.resetsAt),
+			secondaryUsedPercent: snapshot.secondary?.usedPercent,
+			secondaryResetsAt: resetIso(snapshot.secondary?.resetsAt),
+		};
+		const key = JSON.stringify(data);
+		if (key === this.lastUsageSnapshotLogKey) {
+			return;
+		}
+		this.lastUsageSnapshotLogKey = key;
+		this.logSink?.log("codex.usage_snapshot", data);
 	}
 
 	/**
@@ -1059,6 +1100,7 @@ export class CodexChatModelProvider implements vscode.LanguageModelChatProvider,
 	async signOut(): Promise<void> {
 		await this.client.request("account/logout", undefined);
 		this.accountCache = undefined;
+		this.lastAccountEmail = undefined;
 		this.models.clear();
 		this.clearSubagentCatalog();
 		this.setStatus({ state: "signedOut", summary: "Sign in required" });
@@ -1098,6 +1140,7 @@ export class CodexChatModelProvider implements vscode.LanguageModelChatProvider,
 			if (!account.account) {
 				this.clearSubagentCatalog();
 				this.accountCache = undefined;
+				this.lastAccountEmail = undefined;
 				this.models.clear();
 				this.setStatus({ state: "signedOut", summary: "Sign in required" });
 				return [];
@@ -1105,6 +1148,7 @@ export class CodexChatModelProvider implements vscode.LanguageModelChatProvider,
 			if (account.account.type !== "chatgpt") {
 				this.clearSubagentCatalog();
 				this.accountCache = undefined;
+				this.lastAccountEmail = undefined;
 				this.models.clear();
 				this.setStatus({ state: "wrongAuth", summary: "API auth blocked" });
 				return [];
@@ -2975,8 +3019,8 @@ export class CodexChatModelProvider implements vscode.LanguageModelChatProvider,
 
 	/**
 	 * Every signed-in account offers its Luna and Terra under one label, "GPT-6-Luna (Codex)", so a
-	 * subagent is not bound to one subscription: the active account is tried first, the others
-	 * follow in account order, and an account whose limit is used up drops out until it resets.
+	 * subagent is not bound to one subscription: the account with the most subscription limit left is
+	 * tried first, then list order, and an account whose limit is used up drops out until it resets.
 	 */
 	private publishSubagentProfiles(): void {
 		if (this.needsSignIn) {
@@ -2989,11 +3033,12 @@ export class CodexChatModelProvider implements vscode.LanguageModelChatProvider,
 		// A call to a used-up model is answered with this reset instead of starting a run.
 		const gate = resolveCodexLimitGate(this.lastRateLimitSnapshot);
 		const resetAt = limited ? this.limitGate.get("codex")?.resetAt ?? (gate.kind === "limited" ? gate.match.resetAt : undefined) : undefined;
-		const active = this.account.id === resolveActiveCodexAccountSetting(this.getConfig());
 		// The window that blocks, not the 5-hour one: a used-up week showed "(1%)" from the fresh 5-hour window.
 		const usedPercents = [this.lastRateLimitSnapshot?.primary?.usedPercent, this.lastRateLimitSnapshot?.secondary?.usedPercent]
 			.filter((value): value is number => typeof value === "number" && Number.isFinite(value));
 		const blockingPercent = usedPercents.length > 0 ? Math.max(0, Math.min(100, Math.round(Math.max(...usedPercents)))) : undefined;
+		// No usage report yet counts as 0%, so a fresh account is tried and its limits become known.
+		const priority = (blockingPercent ?? 0) * 100 + (this.account.order ?? 0);
 		const blockingWindow = gate.kind === "limited" ? gate.match.window : undefined;
 		const limitText = blockingWindow ? `ChatGPT ${blockingWindow} limit reached` : "ChatGPT subscription limit reached";
 		setSubagentModelProfiles("codex", [...this.models.values()].map(model => ({
@@ -3009,7 +3054,7 @@ export class CodexChatModelProvider implements vscode.LanguageModelChatProvider,
 			...(resetAt && !Number.isNaN(resetAt.getTime()) ? { unavailableUntil: resetAt.toISOString() } : {}),
 			availabilityCheckedAt: Date.now(),
 			useWhen: codexSubagentUseWhen(model.id),
-		})), this.account.id, active ? 0 : 1 + (this.account.order ?? 0));
+		})), this.account.id, priority);
 	}
 
 	private mapKnownModels(): vscode.LanguageModelChatInformation[] {
@@ -3072,13 +3117,13 @@ export class CodexChatModelProvider implements vscode.LanguageModelChatProvider,
 		}
 	}
 
-	/** Publishes the newest known Sol window from the active Codex account. */
+	/** Publishes the newest known Sol window from a Codex account; an account without one leaves it alone. */
 	private publishFollowedContext(): void {
-		if (this.account.id !== resolveActiveCodexAccountSetting(this.getConfig())) {
+		const target = this.followTarget;
+		if (!target) {
 			return;
 		}
-		const target = this.followTarget;
-		setFollowedCodexContext(target && { modelId: target.modelId, window: this.resolveModelContextWindow(target.modelId) });
+		setFollowedCodexContext({ modelId: target.modelId, window: this.resolveModelContextWindow(target.modelId) });
 	}
 
 	/** Returns true when any catalogued window changed. */
@@ -3145,6 +3190,7 @@ export class CodexChatModelProvider implements vscode.LanguageModelChatProvider,
 			const msg = error instanceof Error ? error.message : String(error);
 			if (msg.includes("logged out") || msg.includes("signed in to another")) {
 				this.accountCache = undefined;
+				this.lastAccountEmail = undefined;
 				this.logSink?.log("codex.auth.reconnecting", { reason: msg.slice(0, 200) });
 				try {
 					await this.client.restart();
@@ -3163,6 +3209,7 @@ export class CodexChatModelProvider implements vscode.LanguageModelChatProvider,
 	}
 
 	private cacheSubscriptionAccount(account: CodexChatGptAccount): void {
+		this.lastAccountEmail = account.email || undefined;
 		this.accountCache = {
 			account,
 			generation: this.client.generation,

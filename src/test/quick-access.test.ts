@@ -284,8 +284,8 @@ suite("quick access", () => {
 		const provider = new LlamaQuickActionsProvider({
 			getCodexStatus: () => "Connected (Plus)",
 			getClaudeStatus: () => "Connected (Max)",
-			getCodexAccounts: () => [{ id: "", label: "Default", active: true, state: "connected", summary: "Connected (Plus)" }],
-			getClaudeAccounts: () => [{ id: "", label: "Default", active: true, state: "connected", summary: "Connected (Max)" }],
+			getCodexAccounts: () => [{ id: "", label: "Default", email: "default@example.test", state: "connected", summary: "Connected (Plus)" }],
+			getClaudeAccounts: () => [{ id: "", label: "Default", email: "default@example.test", state: "connected", summary: "Connected (Max)" }],
 		});
 		const codex = await providerGroup(provider, "Codex");
 		const claude = await providerGroup(provider, "Claude");
@@ -308,7 +308,8 @@ suite("quick access", () => {
 		const claudeAccounts = await childByLabel(provider, claude, "Claude Accounts");
 		assert.strictEqual(claudeAccounts.command?.command, "llamacpp.claudeShowStatus");
 		assert.ok((await labels(claudeAccounts)).includes("Subscription Source"));
-		assert.ok((await labels(claudeAccounts)).includes("Sign In"));
+		assert.ok(!(await labels(claudeAccounts)).includes("Sign In"), "each account row has its own Sign In");
+		assert.ok((await labels(claudeAccounts)).includes("Default"));
 		const claudeKeepAlive = await childByLabel(provider, claude, "Cache Keep-Alive");
 		assert.deepStrictEqual(claudeKeepAlive.children?.map(labelOf), ["Ignore Usage-Limit Pause"]);
 
@@ -403,17 +404,29 @@ suite("quick access", () => {
 		assert.strictEqual(keepAlive?.children?.[0]?.command?.command, "llamacpp.toggleClaudeCacheKeepAliveIgnoreUsageLimit");
 	});
 
-	test("offers per-account Codex sign-in, switching, adding and removal", async () => {
+	test("offers per-account Codex status, sign-in, adding and removal", async () => {
 		const provider = new LlamaQuickActionsProvider({
+			getCodexStatus: () => "Connected",
+			getCodexUsageLimitPercent: () => 40,
+			getCodexUsageLimitReset: () => "2.08 14:00",
+			getCodexUsageLimits: () => [{ label: "Session Limit (5h)", description: "40% used · resets 2.08 14:00" }],
 			getCodexAccounts: () => [
-				{ id: "", label: "Default", active: true, state: "connected", summary: "Connected (Plus)" },
-				{ id: "work", label: "Work", active: false, state: "signedOut", summary: "Sign in required" },
+				{
+					id: "", label: "Default", email: "default@example.test", state: "connected", summary: "Connected (Plus)",
+					usagePercent: 0, usageReset: "2.08 14:00",
+					limits: [{ label: "Session Limit (5h)", description: "0% used · resets 2.08 14:00" }],
+				},
+				{ id: "work", label: "Work", state: "signedOut", summary: "Sign in required" },
 			],
 		});
 		const codex = await providerGroup(provider, "Codex");
-		const accounts = (await getItems(provider, codex)).find(item => labelOf(item) === "ChatGPT Accounts");
+		assert.strictEqual(codex.description, "Connected · Default 0%", "accounts without a usage percent are left out");
+		const codexChildren = await getItems(provider, codex);
+		assert.ok(!codexChildren.some(item => labelOf(item) === "Session Limit (5h)"), "usage windows move under each account");
+
+		const accounts = codexChildren.find(item => labelOf(item) === "ChatGPT Accounts");
 		assert.ok(accounts, "the accounts group is present even with one account, so a second one can be added");
-		assert.strictEqual(accounts.description, "Active: Default · 2 total");
+		assert.strictEqual(accounts.description, "2 accounts · 1 signed in");
 
 		const children = await getItems(provider, accounts);
 		assert.deepStrictEqual(children.map(labelOf), ["Default", "Work", "Add Account…"]);
@@ -422,8 +435,13 @@ suite("quick access", () => {
 
 		const work = children.find(item => labelOf(item) === "Work");
 		assert.ok(work);
-		assert.strictEqual(work.command?.command, "llamacpp.selectCodexAccount");
+		assert.strictEqual(work.description, "Sign in required");
+		assert.strictEqual(work.command?.command, "llamacpp.codexShowStatus");
+		assert.strictEqual(work.command?.title, "Show Status of Work");
 		assert.deepStrictEqual(work.command?.arguments, [{ accountId: "work" }]);
+		assert.strictEqual((work.iconPath as vscode.ThemeIcon).id, "warning");
+		assert.ok(String(work.tooltip).includes("Work: Sign in required."));
+		assert.ok(String(work.tooltip).includes("Subagents try the account with the most limit left first."));
 		const workChildren = await getItems(provider, work);
 		assert.deepStrictEqual(workChildren.map(labelOf), ["Sign In", "Sign Out", "Remove Account"]);
 		assert.strictEqual(workChildren[0].command?.command, "llamacpp.codexAccountSignIn");
@@ -431,33 +449,61 @@ suite("quick access", () => {
 
 		const primary = children.find(item => labelOf(item) === "Default");
 		assert.ok(primary);
+		assert.strictEqual(primary.description, "default@example.test · Connected (Plus) · 0%");
+		assert.strictEqual(primary.command?.command, "llamacpp.codexShowStatus");
+		assert.strictEqual(primary.command?.title, "Show Status of Default");
+		assert.deepStrictEqual(primary.command?.arguments, [{ accountId: "" }]);
+		assert.strictEqual((primary.iconPath as vscode.ThemeIcon).id, "account");
+		assert.strictEqual(
+			primary.tooltip,
+			"Default (default@example.test): Connected (Plus).\nSubagents try the account with the most limit left first."
+		);
 		const primaryChildren = await getItems(provider, primary);
-		assert.deepStrictEqual(primaryChildren.map(labelOf), ["Sign In Again", "Sign Out"],
+		assert.deepStrictEqual(primaryChildren.map(labelOf), ["Session Limit (5h)", "Sign In Again", "Sign Out"],
 			"the built-in account cannot be removed");
+		assert.strictEqual(primaryChildren[0].id, "llamacpp.quickAccess.codex.account.builtin.usageLimit.0");
+		assert.strictEqual(primaryChildren[0].description, "0% used");
 	});
 
-	test("offers per-account Claude sign-in, switching, adding and removal", async () => {
+	test("offers per-account Claude status, sign-in, adding and removal", async () => {
 		const provider = new LlamaQuickActionsProvider({
+			getClaudeStatus: () => "Connected (Max)",
+			getClaudeUsageLimitPercent: () => 25,
+			getClaudeUsageLimitReset: () => "7.08 21:45",
+			getClaudeUsageLimits: () => [{ id: "fiveHour", label: "Session Limit (5h)", description: "25% used / resets 7.08 21:45" }],
 			getClaudeAccounts: () => [
-				{ id: "", label: "Default", active: true, state: "connected", summary: "Connected (Max)" },
-				{ id: "work", label: "Work", active: false, state: "signedOut", summary: "Not signed in" },
+				{
+					id: "", label: "Default", email: "default@example.test", state: "connected", summary: "Connected (Max)",
+					usagePercent: 12, usageReset: "7.08 21:45",
+					limits: [{ id: "fiveHour", label: "Session Limit (5h)", description: "12% used / resets 7.08 21:45" }],
+				},
+				{ id: "work", label: "Work", state: "signedOut", summary: "Not signed in" },
 			],
 		});
 		const claude = await providerGroup(provider, "Claude");
-		const accounts = (await getItems(provider, claude)).find(item => labelOf(item) === "Claude Accounts");
+		assert.strictEqual(claude.description, "Connected (Max) · Default 12%");
+		const claudeChildren = await getItems(provider, claude);
+		assert.ok(!claudeChildren.some(item => labelOf(item) === "Session Limit (5h)"), "usage windows move under each account");
+		assert.ok(!claudeChildren.some(item => labelOf(item) === "Usage Limit"), "the root placeholder is hidden with several accounts");
+
+		const accounts = claudeChildren.find(item => labelOf(item) === "Claude Accounts");
 		assert.ok(accounts, "the accounts group is always present");
-		assert.strictEqual(accounts.description, "Active: Default · 2 total");
+		assert.strictEqual(accounts.description, "2 accounts · 1 signed in");
 		assert.strictEqual(accounts.command?.command, "llamacpp.claudeShowStatus");
 
 		const children = await getItems(provider, accounts);
-		assert.deepStrictEqual(children.map(labelOf), ["Default", "Work", "Add Account…", "Subscription Source", "Sign In"]);
+		assert.deepStrictEqual(children.map(labelOf), ["Default", "Work", "Add Account…", "Subscription Source"]);
 		const add = children.find(item => labelOf(item) === "Add Account…");
 		assert.strictEqual(add?.command?.command, "llamacpp.addClaudeAccount");
 
 		const work = children.find(item => labelOf(item) === "Work");
 		assert.ok(work);
-		assert.strictEqual(work.command?.command, "llamacpp.selectClaudeAccount");
+		assert.strictEqual(work.description, "Not signed in");
+		assert.strictEqual(work.command?.command, "llamacpp.claudeShowStatus");
+		assert.strictEqual(work.command?.title, "Show Status of Work");
 		assert.deepStrictEqual(work.command?.arguments, [{ accountId: "work" }]);
+		assert.strictEqual((work.iconPath as vscode.ThemeIcon).id, "warning");
+		assert.ok(String(work.tooltip).includes("Work: Not signed in."));
 		const workChildren = await getItems(provider, work);
 		assert.deepStrictEqual(workChildren.map(labelOf), ["Sign In", "Sign Out", "Remove Account"]);
 		assert.strictEqual(workChildren[0].command?.command, "llamacpp.claudeAccountSignIn");
@@ -467,15 +513,99 @@ suite("quick access", () => {
 
 		const primary = children.find(item => labelOf(item) === "Default");
 		assert.ok(primary);
-		assert.deepStrictEqual((await getItems(provider, primary)).map(labelOf), ["Sign In Again", "Sign Out"],
+		assert.strictEqual(primary.description, "default@example.test · Connected (Max) · 12%");
+		assert.strictEqual(primary.command?.command, "llamacpp.claudeShowStatus");
+		assert.strictEqual(primary.command?.title, "Show Status of Default");
+		assert.deepStrictEqual(primary.command?.arguments, [{ accountId: "" }]);
+		assert.strictEqual(
+			primary.tooltip,
+			"Default (default@example.test): Connected (Max).\nSubagents try the account with the most limit left first."
+		);
+		const primaryChildren = await getItems(provider, primary);
+		assert.deepStrictEqual(primaryChildren.map(labelOf), ["Session Limit (5h)", "Sign In Again", "Sign Out"],
 			"the built-in account cannot be removed");
+		assert.strictEqual(primaryChildren[0].id, "llamacpp.quickAccess.claude.account.builtin.limit.fiveHour");
+		assert.strictEqual(primaryChildren[0].description, "12% used");
 		assert.ok(!(await getItems(provider, claude)).some(item => labelOf(item) === "Account"), "the separate Account row is gone");
+	});
+
+	test("keeps root usage rows with one account and nests them with several", async () => {
+		const limits = {
+			codex: [{ label: "Session Limit (5h)", description: "87% used · resets 2.08 14:00" }],
+			claude: [{ id: "fiveHour", label: "Session Limit (5h)", description: "42% used / resets 7.08 21:45" }],
+		};
+		const provider = new LlamaQuickActionsProvider({
+			getCodexStatus: () => "Connected (Plus)",
+			getCodexUsageLimitPercent: () => 87,
+			getCodexUsageLimitReset: () => "2.08 14:00",
+			getCodexUsageLimits: () => limits.codex,
+			getClaudeStatus: () => "Connected (Max)",
+			getClaudeUsageLimits: () => limits.claude,
+			getCodexAccounts: () => [{
+				id: "", label: "Default", email: "me@example.test", state: "connected", summary: "Connected (Plus)",
+				usagePercent: 87, limits: limits.codex,
+			}],
+			getClaudeAccounts: () => [{
+				id: "", label: "Default", state: "connected", summary: "Connected (Max)", limits: limits.claude,
+			}],
+		});
+		const codex = await providerGroup(provider, "Codex");
+		assert.strictEqual(codex.description, "Connected (Plus): 87% R:2.08 14:00");
+		const codexChildren = await getItems(provider, codex);
+		assert.deepStrictEqual(codexChildren.map(labelOf).slice(0, 3), ["ChatGPT Accounts", "Codex CLI", "Session Limit (5h)"]);
+		const codexAccounts = await childByLabel(provider, codex, "ChatGPT Accounts");
+		assert.strictEqual(codexAccounts.description, "1 account · 1 signed in");
+		const codexAccount = await childByLabel(provider, codexAccounts, "Default");
+		assert.strictEqual(codexAccount.description, "me@example.test · Connected (Plus) · 87%");
+		assert.ok(String(codexAccount.tooltip).includes("Default (me@example.test): Connected (Plus)."));
+		assert.deepStrictEqual((await getItems(provider, codexAccount)).map(labelOf), ["Sign In Again", "Sign Out"],
+			"the single account keeps its usage windows on the provider row");
+
+		const claude = await providerGroup(provider, "Claude");
+		assert.deepStrictEqual((await getItems(provider, claude)).map(labelOf).slice(0, 2), ["Claude Accounts", "Session Limit (5h)"]);
+		const claudeAccounts = await childByLabel(provider, claude, "Claude Accounts");
+		assert.strictEqual(claudeAccounts.description, "1 account · 1 signed in");
+		const claudeAccount = await childByLabel(provider, claudeAccounts, "Default");
+		assert.deepStrictEqual((await getItems(provider, claudeAccount)).map(labelOf), ["Sign In Again", "Sign Out"]);
+	});
+
+	test("falls back to the provider usage line and plain states with several accounts", async () => {
+		const accounts = [
+			{ id: "", label: "Default", state: "connected", summary: "Connected (Plus)" },
+			{ id: "work", label: "Work", state: "signedOut", summary: "Sign in required" },
+		];
+		const provider = new LlamaQuickActionsProvider({
+			getCodexStatus: () => "Connected (Plus)",
+			getCodexUsageLimitPercent: () => 87,
+			getCodexUsageLimitReset: () => "2.08 14:00",
+			getCodexAccounts: () => accounts,
+			getClaudeAccounts: () => accounts,
+		});
+		assert.strictEqual((await providerGroup(provider, "Codex")).description, "Connected (Plus): 87% R:2.08 14:00");
+
+		let offline = true;
+		const states = new LlamaQuickActionsProvider({
+			getProviderSnapshots: () => new Map<string, ProviderSnapshot>([
+				["codex", { sourceId: "codex", label: "Codex", state: offline ? "offline" : "online", summary: "Codex unavailable" }],
+				["claude", { sourceId: "claude", label: "Claude", state: offline ? "offline" : "online", summary: "Claude unavailable" }],
+			]),
+			getCodexAccounts: () => accounts.map(account => ({ ...account, usagePercent: 10 })),
+			getClaudeAccounts: () => accounts.map(account => ({ ...account, usagePercent: 10 })),
+			// A known status and runtime keep the result independent of the CLIs on the test machine.
+			getCodexStatus: () => "Connected",
+			getClaudeStatus: () => "Connected",
+			resolveClaudeRuntime: () => "claude",
+		});
+		assert.strictEqual((await providerGroup(states, "Codex")).description, "Offline");
+		assert.strictEqual((await providerGroup(states, "Claude")).description, "Offline");
+		offline = false;
+		assert.strictEqual((await providerGroup(states, "Codex")).description, "Connected · Default 10% · Work 10%");
 	});
 
 	test("keeps built-in and extra accounts with id default on distinct tree ids", async () => {
 		const accounts = [
-			{ id: "", label: "Built-in", active: true, state: "connected", summary: "Connected" },
-			{ id: "default", label: "Default", active: false, state: "connected", summary: "Connected" },
+			{ id: "", label: "Built-in", state: "connected", summary: "Connected" },
+			{ id: "default", label: "Default", state: "connected", summary: "Connected" },
 		];
 		const provider = new LlamaQuickActionsProvider({
 			getCodexAccounts: () => accounts,
@@ -504,13 +634,14 @@ suite("quick access", () => {
 
 	test("always shows Claude Accounts with the single built-in account", async () => {
 		const provider = new LlamaQuickActionsProvider({
-			getClaudeAccounts: () => [{ id: "", label: "Default", active: true, state: "connected", summary: "Connected (Max)" }],
+			getClaudeAccounts: () => [{ id: "", label: "Default", state: "connected", summary: "Connected (Max)" }],
 		});
 		const claude = await providerGroup(provider, "Claude");
 		const children = await getItems(provider, claude);
 		const accounts = children.find(item => labelOf(item) === "Claude Accounts");
 		assert.ok(accounts, "the accounts group is always present, even with one account");
-		assert.deepStrictEqual((await getItems(provider, accounts)).map(labelOf), ["Default", "Add Account…", "Subscription Source", "Sign In"]);
+		assert.strictEqual(accounts.description, "1 account · 1 signed in");
+		assert.deepStrictEqual((await getItems(provider, accounts)).map(labelOf), ["Default", "Add Account…", "Subscription Source"]);
 		assert.ok(!children.some(item => labelOf(item) === "Add Claude Account…"), "the loose add row is gone");
 		assert.deepStrictEqual(children.map(labelOf).slice(0, 2), ["Claude Accounts", "Usage Limit"]);
 	});
@@ -868,8 +999,8 @@ suite("quick access", () => {
 		const provider = new LlamaQuickActionsProvider({
 			getProviderSnapshots: () => snapshots,
 			getCocoStatus: () => ({ state: "unavailable", summary: "Connection failed", modelCount: 0 }),
-			getCodexAccounts: () => [{ id: "", label: "Default", active: true, state: "signedOut", summary: "Sign in required" }],
-			getClaudeAccounts: () => [{ id: "", label: "Default", active: true, state: "signedOut", summary: "Not signed in" }],
+			getCodexAccounts: () => [{ id: "", label: "Default", state: "signedOut", summary: "Sign in required" }],
+			getClaudeAccounts: () => [{ id: "", label: "Default", state: "signedOut", summary: "Not signed in" }],
 			resolveClaudeRuntime: () => claudeRuntime,
 		});
 
@@ -893,7 +1024,8 @@ suite("quick access", () => {
 		const claude = await providerGroup(provider, "Claude");
 		assert.strictEqual(claude.description, "Not signed in");
 		const claudeAccounts = await childByLabel(provider, claude, "Claude Accounts");
-		assert.strictEqual((await childByLabel(provider, claudeAccounts, "Sign In")).command?.command, "llamacpp.claudeSignIn");
+		const claudeAccount = await childByLabel(provider, claudeAccounts, "Default");
+		assert.strictEqual((await childByLabel(provider, claudeAccount, "Sign In")).command?.command, "llamacpp.claudeAccountSignIn");
 		assert.ok(!(await getItems(provider, claude)).some(item => labelOf(item) === "Claude Runtime"), "an installed runtime needs no row");
 		const coco = await providerGroup(provider, "Coco");
 		assert.strictEqual(coco.description, "Connection failed");
@@ -906,8 +1038,9 @@ suite("quick access", () => {
 		const runtime = await childByLabel(provider, claudeMissing, "Claude Runtime");
 		assert.strictEqual(runtime.description, "Runtime missing");
 		assert.strictEqual(runtime.command?.command, "llamacpp.claudeInstallRuntime");
-		const signIn = await childByLabel(provider, await childByLabel(provider, claudeMissing, "Claude Accounts"), "Sign In");
-		assert.strictEqual(signIn.command?.command, "llamacpp.claudeSignIn");
+		const missingAccount = await childByLabel(provider, await childByLabel(provider, claudeMissing, "Claude Accounts"), "Default");
+		const signIn = await childByLabel(provider, missingAccount, "Sign In");
+		assert.strictEqual(signIn.command?.command, "llamacpp.claudeAccountSignIn");
 	});
 
 	test("shows provider runtime updates inside the Updates group", () => {
