@@ -57,6 +57,14 @@ export interface StoredSubagent {
 	report?: string;
 	/** Conversation so far. */
 	history: ChatMessage[];
+	/** It stopped or failed and its conversation is kept for a follow-up. */
+	state?: "stopped" | "failed";
+	/** A one-off subagent kept after it stopped or failed; it closes by itself when idle or after a follow-up succeeds. */
+	autoKept?: boolean;
+	/** Turns without a follow-up since it was kept or last addressed. */
+	idleTurns?: number;
+	/** Last step it reached before it stopped or failed, at most 200 characters. */
+	lastActivity?: string;
 }
 
 export class ChatSessionStore {
@@ -769,6 +777,10 @@ function isStoredSubagent(value: unknown): value is StoredSubagent {
 		&& typeof value.updatedAt === "number" && Number.isFinite(value.updatedAt)
 		&& typeof value.task === "string" && value.task.length <= 200
 		&& (value.report === undefined || (typeof value.report === "string" && value.report.length <= 300))
+		&& (value.state === undefined || value.state === "stopped" || value.state === "failed")
+		&& (value.autoKept === undefined || typeof value.autoKept === "boolean")
+		&& (value.idleTurns === undefined || (typeof value.idleTurns === "number" && Number.isFinite(value.idleTurns)))
+		&& (value.lastActivity === undefined || (typeof value.lastActivity === "string" && value.lastActivity.length <= 200))
 		&& Array.isArray(value.history) && value.history.every(isChatMessage);
 }
 

@@ -113,6 +113,10 @@ export interface ChatSubagentRun {
 	modelName: string;
 	status: "running" | "done" | "failed" | "stopped";
 	steps: ChatSubagentStep[];
+	/** Steps the run added in all; steps keeps only the newest ones. */
+	totalSteps?: number;
+	/** A task in another project's window: its card cannot stop it from here. */
+	remote?: boolean;
 	startedAt: number;
 	durationMs?: number;
 	usage?: ChatUsage;
@@ -125,10 +129,10 @@ export interface ChatOpenSubagent {
 	id: string;
 	description: string;
 	modelName: string;
-	status: "running" | "idle";
+	status: "running" | "idle" | "stopped" | "failed";
 	/** First line of its current or last task. */
 	task: string;
-	/** What it does right now, while it runs. */
+	/** What it does right now, while it runs; its last step when stopped or failed. */
 	activity?: string;
 	/** Start of its last report. */
 	report?: string;
@@ -602,6 +606,8 @@ export type WebviewMessage =
 	| { type: "continueOnModel"; messageId: string; modelId: string }
 	/** Closes an open subagent from the panel above the input. */
 	| { type: "closeSubagent"; sessionId: string; subagentId: string }
+	/** Stops one running subagent; the main agent keeps working. The card sends callId, the panel subagentId. */
+	| { type: "stopSubagent"; sessionId: string; callId?: string; subagentId?: string }
 	/** The limit card's checkbox: continue the answer (messageId) by itself once the limit resets. */
 	| { type: "setAutoContinue"; sessionId: string; messageId: string; enabled: boolean }
 	/** Without ids the whole change set is kept or undone. */

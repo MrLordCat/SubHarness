@@ -16,6 +16,10 @@ function user(extra: Partial<ChatMessage> = {}): ChatMessage {
 function use(id: string, name: string, input: object = {}, size = STALE_RESULT_MIN_CHARS): ChatMessage {
 	return msg("assistant", [{ kind: "toolCall", callId: id, name, input }, { kind: "toolResult", callId: id, text: "x".repeat(size) }]);
 }
+/** One tool round as the running answer holds it: its call and result parts in order. */
+function round(id: string, name: string, input: object = {}, size = STALE_RESULT_MIN_CHARS): ChatPart[] {
+	return [{ kind: "toolCall", callId: id, name, input }, { kind: "toolResult", callId: id, text: "x".repeat(size) }];
+}
 /** A tool call with a short result, as an edit or a subagent leaves it. */
 function call(id: string, name: string, input: object): ChatMessage {
 	return msg("assistant", [{ kind: "toolCall", callId: id, name, input }, { kind: "toolResult", callId: id, text: "Done." }]);
@@ -77,6 +81,70 @@ suite("context cleaning", () => {
 		assert.strictEqual(planContextCleaning(history, { budgetTokens: 1, fixedTokens: 0 }), undefined);
 		assert.strictEqual(planContextCleaning(history, { budgetTokens: size * 0.4, fixedTokens: 0, duringTurn: true, scale: 0.2 }), undefined);
 		assert.ok(planContextCleaning(history, { budgetTokens: size * 0.4, fixedTokens: 0, duringTurn: true, scale: 0.8 }));
+	});
+	test("with runAge a running answer's results go stale only after enough later results", () => {
+		const task = user();
+		const oneLater = msg("assistant", [...round("lookup", "grep_search"), ...round("after-1", "read_file", { filePath: "a.ts" })]);
+		const twoLater = msg("assistant", [...round("lookup", "grep_search"), ...round("after-1", "read_file", { filePath: "a.ts" }), ...round("after-2", "read_file", { filePath: "b.ts" })]);
+		assert.deepStrictEqual([...findStaleToolResults([task, twoLater])], [], "without runAge results of the running answer stay");
+		assert.deepStrictEqual([...findStaleToolResults([task, oneLater], 2)], [], "one later result is under runAge");
+		assert.deepStrictEqual([...findStaleToolResults([task, twoLater], 2)], ["lookup"]);
+	});
+	test("with runAge superseded reads and rerun commands of the running answer go stale", () => {
+		const task = user();
+		const superseded = msg("assistant", [
+			...round("read", "read_file", { filePath: "a.ts", startLine: 1, endLine: 20 }),
+			...round("write", "replace_string_in_file", { filePath: "a.ts" }),
+			...round("later", "read_file", { filePath: "b.ts" }),
+		]);
+		assert.deepStrictEqual([...findStaleToolResults([task, superseded], 3)], [], "too few later results for runAge 3");
+		assert.deepStrictEqual([...findStaleToolResults([task, superseded], 2)], ["read"]);
+		const repeated = msg("assistant", [
+			...round("first", "run_in_terminal", { command: "npm test" }),
+			...round("second", "run_in_terminal", { command: "npm test" }),
+			...round("later", "run_in_terminal", { command: "npm run lint" }),
+		]);
+		assert.deepStrictEqual([...findStaleToolResults([task, repeated], 2)], ["first"]);
+		assert.deepStrictEqual([...findStaleToolResults([task, repeated])], [], "without runAge the rerun stays");
+	});
+	test("with runAge a large result of the running answer needs twice as many later results", () => {
+		const task = user();
+		const answer = (later: number): ChatMessage => msg("assistant", [
+			...round("large", "read_file", { filePath: "big.ts" }, LARGE_RESULT_CHARS),
+			...Array.from({ length: later }, (_, index) => round(`after-${index}`, "read_file", { filePath: `f${index}.ts` })).flat(),
+		]);
+		assert.deepStrictEqual([...findStaleToolResults([task, answer(3)], 2)], [], "three later results are under 2 * runAge");
+		assert.deepStrictEqual([...findStaleToolResults([task, answer(4)], 2)], ["large"]);
+	});
+	test("with runAge protected tools of the running answer stay", () => {
+		const task = user();
+		const answer = msg("assistant", [
+			...round("plan", "manage_todo_list"),
+			...round("task", "subagent", { prompt: "x" }),
+			...round("memory", "search_memory"),
+			...Array.from({ length: 50 }, (_, index) => round(`after-${index}`, "read_file", { filePath: `f${index}.ts` })).flat(),
+		]);
+		assert.deepStrictEqual([...findStaleToolResults([task, answer], 2)], []);
+	});
+	test("planning during a subagent run cleans the running answer only with runAge", () => {
+		const task = user();
+		const answer = msg("assistant", [
+			...round("lookup", "grep_search", { query: "x" }, 20_000),
+			...round("after-1", "read_file", { filePath: "a.ts" }, 20_000),
+			...round("after-2", "read_file", { filePath: "b.ts" }, 20_000),
+		]);
+		const history = [task, answer];
+		const without = planContextCleaning(history, { budgetTokens: 100, fixedTokens: 0, duringTurn: true });
+		assert.ok(without);
+		assert.strictEqual(without.newStale, 0, "without runAge the running answer has nothing stale");
+		const plan = planContextCleaning(history, { budgetTokens: 100, fixedTokens: 0, duringTurn: true, runAge: 2 });
+		assert.ok(plan);
+		assert.deepStrictEqual(plan.freshResults, ["lookup"]);
+		assert.strictEqual(plan.newStale, 1);
+		assert.ok(plan.tokensAfterStubs < plan.tokensBefore);
+		const cleaned = staleOnlyCompaction(history, plan);
+		assert.ok(cleaned);
+		assert.deepStrictEqual(cleaned.staleResults, ["lookup"]);
 	});
 	test("planning respects boundaries and reported scale", () => {
 		const answer = use("old", "grep_search", {}, 20000);

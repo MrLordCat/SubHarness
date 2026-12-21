@@ -98,12 +98,15 @@ function subagentRun(backend: FakeBackend, options: {
 	history?: ChatMessage[];
 	memory?: ChatMemoryContext;
 	cleaningBudget?: number;
+	model?: vscode.LanguageModelChatInformation;
+	retryDelays?: readonly number[];
+	inbox?: () => string[];
 	onHistory?: (history: ChatMessage[]) => void;
 	onFinish: (run: ChatSubagentRun) => void;
 }): Promise<string> {
 	return runChatSubagent({
 		backend,
-		model: MODEL,
+		model: options.model ?? MODEL,
 		request: options.request ?? { description: "Check", prompt: "Inspect a.txt", model: MODELS[0] },
 		callId: options.callId ?? "call-sub",
 		conversationId: "chat-1",
@@ -114,13 +117,15 @@ function subagentRun(backend: FakeBackend, options: {
 		history: options.history,
 		memory: options.memory,
 		cleaningBudget: options.cleaningBudget,
+		retryDelays: options.retryDelays,
+		inbox: options.inbox,
 		onHistory: options.onHistory,
 	}).then(result => result.report);
 }
 
 suite("chat subagent", () => {
 	test("continues and closes open subagents", async () => {
-		assert.deepStrictEqual(parseSubagentInput({ subagentId: " id ", prompt: "fix", model: "bad", keepOpen: true }, MODELS), { subagentId: "id", prompt: "fix", description: "" });
+		assert.deepStrictEqual(parseSubagentInput({ subagentId: " id ", prompt: "fix", model: "bad", keepOpen: true }, MODELS), { subagentId: "id", prompt: "fix", description: "", keepOpen: true });
 		assert.throws(() => parseSubagentInput({ subagentId: "id" }, MODELS), /prompt is required/);
 		assert.strictEqual(parseSubagentInput({ prompt: "x", model: MODELS[0].id, keepOpen: true }, MODELS).keepOpen, true);
 		const tool = createCloseSubagentTool({ models: () => MODELS });
@@ -486,5 +491,186 @@ suite("chat subagent", () => {
 		const claude = new FakeBackend([progress => progress.report(new vscode.LanguageModelTextPart("REPORT"))]);
 		await subagentRun(claude, { onFinish: () => undefined });
 		assert.strictEqual(claude.requests[0].options.modelOptions?.reasoningEffort, undefined);
+	});
+
+	test("in-run cleaning stubs results of the running answer once it grows past half the model window", async () => {
+		const toolResults = 21;
+		const big = "match\n".repeat(400);
+		const rounds: Round[] = [];
+		for (let index = 0; index < toolResults; index++) {
+			rounds.push(progress => progress.report(new vscode.LanguageModelToolCallPart(`call-${index + 1}`, "grep_search", { query: "x" })));
+		}
+		rounds.push(progress => progress.report(new vscode.LanguageModelTextPart("REPORT")));
+		const backend = new FakeBackend(rounds);
+		const finishes: ChatSubagentRun[] = [];
+		let history: ChatMessage[] = [];
+		const small: vscode.LanguageModelChatInformation = { ...MODEL, maxInputTokens: 4_000, maxOutputTokens: 1_000 };
+		const text = await subagentRun(backend, {
+			model: small,
+			tools: { tools: [READ_TOOL], invoke: async () => ({ text: big, isError: false }) },
+			onHistory: value => { history = value; },
+			onFinish: run => finishes.push(run),
+		});
+		assert.strictEqual(text, "REPORT");
+		assert.strictEqual(backend.requests.length, toolResults + 1);
+		const toolResultsOf = (messages: readonly vscode.LanguageModelChatRequestMessage[]): Map<string, string> => {
+			const found = new Map<string, string>();
+			for (const message of messages) {
+				for (const content of message.content) {
+					if (content instanceof vscode.LanguageModelToolResultPart) {
+						found.set(content.callId, (content.content[0] as vscode.LanguageModelTextPart).value);
+					}
+				}
+			}
+			return found;
+		};
+		assert.strictEqual(toolResultsOf(backend.requests[toolResults - 1].messages).get("call-1"), big, "no cleaning before enough results followed");
+		const cleanedResults = toolResultsOf(backend.requests[toolResults].messages);
+		assert.strictEqual(cleanedResults.get("call-1"), staleToolResultText(big), "the oldest result reaches the model as its stub");
+		assert.strictEqual(cleanedResults.get("call-2"), big);
+		const answer = history.at(-1);
+		assert.ok(answer);
+		const compaction = answer.parts.find(part => part.kind === "compaction");
+		assert.ok(compaction?.kind === "compaction");
+		assert.deepStrictEqual(compaction.staleResults, ["call-1"]);
+		assert.strictEqual(compaction.cleaning?.staleResults, 1);
+		const stored = answer.parts.find(part => part.kind === "toolResult" && part.callId === "call-1");
+		assert.ok(stored?.kind === "toolResult");
+		assert.strictEqual(stored.text, big, "the history keeps the full result");
+		const notice = finishes[0].steps.find(step => step.kind === "notice" && step.text.startsWith("Context cleaned during the run:"));
+		assert.ok(notice?.kind === "notice");
+		assert.strictEqual(notice.level, "info");
+		assert.match(notice.text, /^Context cleaned during the run: 1 older tool result replaced with stubs; about [\d,]+ → [\d,]+ tokens\.$/);
+	});
+
+	test("in-run cleaning stays off while the running answer fits the model budget", async () => {
+		const toolResults = 21;
+		const big = "match\n".repeat(250);
+		const rounds: Round[] = [];
+		for (let index = 0; index < toolResults; index++) {
+			rounds.push(progress => progress.report(new vscode.LanguageModelToolCallPart(`call-${index + 1}`, "grep_search", { query: "x" })));
+		}
+		rounds.push(progress => progress.report(new vscode.LanguageModelTextPart("REPORT")));
+		const backend = new FakeBackend(rounds);
+		const finishes: ChatSubagentRun[] = [];
+		let history: ChatMessage[] = [];
+		const text = await subagentRun(backend, {
+			tools: { tools: [READ_TOOL], invoke: async () => ({ text: big, isError: false }) },
+			onHistory: value => { history = value; },
+			onFinish: run => finishes.push(run),
+		});
+		assert.strictEqual(text, "REPORT");
+		assert.strictEqual(backend.requests.length, toolResults + 1);
+		for (const request of backend.requests) {
+			assert.ok(!JSON.stringify(request.messages).includes(staleToolResultText(big)), "no result is stubbed under the budget");
+		}
+		assert.ok(!history.at(-1)?.parts.some(part => part.kind === "compaction"));
+		assert.ok(!finishes[0].steps.some(step => step.kind === "notice" && step.text.startsWith("Context cleaned during the run:")));
+	});
+
+	test("a dropped connection is retried and the failed attempt's partial text is discarded", async () => {
+		const backend = new FakeBackend([
+			progress => {
+				progress.report(new vscode.LanguageModelTextPart("partial answer "));
+				throw new TypeError("terminated");
+			},
+			progress => progress.report(new vscode.LanguageModelTextPart("REPORT")),
+		]);
+		let history: ChatMessage[] = [];
+		const finishes: ChatSubagentRun[] = [];
+		const text = await subagentRun(backend, {
+			retryDelays: [20],
+			onHistory: value => { history = value; },
+			onFinish: run => finishes.push(run),
+		});
+		assert.strictEqual(text, "REPORT");
+		assert.strictEqual(backend.requests.length, 2);
+		assert.ok(!JSON.stringify(backend.requests[1].messages).includes("partial answer"), "the retried request replays the round from its start");
+		assert.deepStrictEqual(history.at(-1)?.parts, [{ kind: "text", text: "REPORT" }]);
+		const notice = finishes[0].steps.find(step => step.kind === "notice");
+		assert.ok(notice?.kind === "notice");
+		assert.strictEqual(notice.level, "warning");
+		assert.strictEqual(notice.text, "Connection lost (terminated); retrying in 20 ms (attempt 1 of 3).");
+	});
+
+	test("an inbox message yields after the current tool round and starts a new segment", async () => {
+		const pending = ["Wrap up and report what you did"];
+		const backend = new FakeBackend([
+			progress => progress.report(new vscode.LanguageModelToolCallPart("call-read", "read", { path: "a.txt" })),
+			progress => progress.report(new vscode.LanguageModelTextPart("Final report")),
+		]);
+		let history: ChatMessage[] = [];
+		const finishes: ChatSubagentRun[] = [];
+		const text = await subagentRun(backend, {
+			inbox: () => pending.splice(0),
+			onHistory: value => { history = value; },
+			onFinish: run => finishes.push(run),
+		});
+		assert.strictEqual(text, "Final report");
+		assert.strictEqual(backend.requests.length, 2);
+		assert.ok(backend.requests[1].messages.some(message => messageText(message).includes("Message from the agent that started you:\n\nWrap up and report what you did")));
+		assert.ok(backend.requests[1].messages.some(message => message.content.some(part => part instanceof vscode.LanguageModelToolResultPart && part.callId === "call-read")), "the new segment keeps the earlier work");
+		assert.deepStrictEqual(history.map(message => `${message.role}:${message.turn}`), ["user:1", "assistant:1", "user:2", "assistant:2"]);
+		assert.deepStrictEqual(history[1].parts.map(part => part.kind), ["toolCall", "toolResult"]);
+		assert.deepStrictEqual(history[2].parts, [{ kind: "text", text: "Message from the agent that started you:\n\nWrap up and report what you did" }]);
+		assert.deepStrictEqual(history[3].parts, [{ kind: "text", text: "Final report" }]);
+		const notice = finishes[0].steps.find(step => step.kind === "notice");
+		assert.ok(notice?.kind === "notice");
+		assert.strictEqual(notice.level, "info");
+		assert.strictEqual(notice.text, "Message from the parent agent: Wrap up and report what you did");
+		assert.strictEqual(finishes[0].status, "done");
+		assert.strictEqual(finishes[0].totalSteps, finishes[0].steps.length);
+	});
+
+	test("a message that arrives as a no-tool turn finishes still gets its own segment", async () => {
+		const pending: string[] = [];
+		const backend = new FakeBackend([
+			progress => {
+				progress.report(new vscode.LanguageModelTextPart("First answer"));
+				pending.push("One more thing\nwith a second line");
+			},
+			progress => progress.report(new vscode.LanguageModelTextPart("Second answer")),
+		]);
+		let history: ChatMessage[] = [];
+		const finishes: ChatSubagentRun[] = [];
+		const text = await subagentRun(backend, {
+			inbox: () => pending.splice(0),
+			onHistory: value => { history = value; },
+			onFinish: run => finishes.push(run),
+		});
+		assert.strictEqual(text, "Second answer");
+		assert.strictEqual(backend.requests.length, 2);
+		assert.ok(backend.requests[1].messages.some(message => messageText(message).includes("Message from the agent that started you:\n\nOne more thing\nwith a second line")));
+		assert.ok(backend.requests[1].messages.some(message => messageText(message).includes("First answer")));
+		assert.deepStrictEqual(history.map(message => message.role), ["user", "assistant", "user", "assistant"]);
+		assert.deepStrictEqual(history[1].parts, [{ kind: "text", text: "First answer" }]);
+		assert.deepStrictEqual(history[3].parts, [{ kind: "text", text: "Second answer" }]);
+		const notice = finishes[0].steps.find(step => step.kind === "notice");
+		assert.ok(notice?.kind === "notice");
+		assert.strictEqual(notice.text, "Message from the parent agent: One more thing");
+	});
+
+	test("totalSteps counts every step while steps keeps the newest 200", async () => {
+		const calls = 205;
+		const backend = new FakeBackend([
+			progress => {
+				for (let index = 0; index < calls; index += 1) {
+					progress.report(new vscode.LanguageModelToolCallPart(`call-${index}`, "read", { path: `f-${index}.txt` }));
+				}
+			},
+			progress => progress.report(new vscode.LanguageModelTextPart("REPORT")),
+		]);
+		const finishes: ChatSubagentRun[] = [];
+		const text = await subagentRun(backend, {
+			tools: { tools: [READ_TOOL], invoke: async () => ({ text: "ok", isError: false }) },
+			onFinish: run => finishes.push(run),
+		});
+		assert.strictEqual(text, "REPORT");
+		const run = finishes[0];
+		assert.strictEqual(run.steps.length, 200);
+		assert.strictEqual(run.totalSteps, calls + 1);
+		assert.strictEqual(run.steps[0].kind, "tool");
+		assert.ok(run.steps[0].kind === "tool" && run.steps[0].summary.includes(`f-${calls - 200 + 1}.txt`));
+		assert.deepStrictEqual(run.steps.at(-1), { kind: "text", text: "REPORT" });
 	});
 });

@@ -1,10 +1,10 @@
 import * as vscode from "vscode";
 import { runAgentTurn, type AgentTurnSink, type ChatToolExecutor } from "./agent-loop";
-import { appendChatText, type ChatMessage, type ChatSubagentRun, type ChatSubagentStep } from "./shared/protocol";
+import { appendChatText, type ChatMessage, type ChatPart, type ChatSubagentRun, type ChatSubagentStep } from "./shared/protocol";
 import { subagentThinking } from "./shared/model-groups";
 import { subagentReasoningSetting } from "../subagent-guidance";
 import { estimateChatMessageTokens, estimateTextTokens } from "./compaction";
-import { cleaningPaysOff, estimateRequestTokens, planContextCleaning, staleOnlyCompaction } from "./context-cleaning";
+import { cleaningPaysOff, CONTEXT_CLEANING_MIN_SAVING_RATIO, estimateRequestTokens, measuredTokenScale, modelCleaningBudget, planContextCleaning, staleOnlyCompaction } from "./context-cleaning";
 import { shortenToolResults, type ChatCompactionPart } from "./lm-messages";
 import type { ChatMemoryContext } from "./memory-context";
 import type { SubagentRequest } from "./tools/types";
@@ -15,6 +15,12 @@ You are a subagent that another AI agent started for one subtask. That agent see
 - You cannot turn on more tools: if one you need is missing, do what you can and name it in the report.
 - Finish with a concise report: what you did or found, the files you changed, and anything left open. Include the exact paths, names and short code excerpts the other agent needs.
 </subagent>`;
+
+/** A running subagent's result goes stale once at least this many tool results follow it in its answer. */
+export const SUBAGENT_RUN_AGE = 20;
+/** Share of the model's input window a running subagent may fill before it cleans its own answer. */
+export const SUBAGENT_RUN_BUDGET_RATIO = 0.5;
+const SUBAGENT_TRANSIENT_RETRIES = 3;
 
 const MAX_STEPS = 200;
 /** A safety net against a looping subagent; a long review or refactoring needs a few hundred rounds. */
@@ -50,6 +56,10 @@ export interface SubagentRunOptions {
 	 * take more cleans them like the chat does; 0 or absent turns that off.
 	 */
 	cleaningBudget?: number;
+	/** Test seam: delays before repeated requests; the agent loop's defaults apply when absent. */
+	retryDelays?: readonly number[];
+	/** Drains messages the parent agent sent while this run is going; the subagent reads them after its current step. */
+	inbox?: () => string[];
 	/** Live state, at most every UPDATE_INTERVAL_MS. */
 	onUpdate(run: ChatSubagentRun): void;
 	/** Final state, also after a failure or Stop. */
@@ -141,6 +151,7 @@ export async function runChatSubagent(options: SubagentRunOptions): Promise<Suba
 		modelName: model.name,
 		status: "running",
 		steps: [],
+		totalSteps: 0,
 		startedAt: Date.now(),
 	};
 	const toolSteps = new Map<string, Extract<ChatSubagentStep, { kind: "tool" }>>();
@@ -154,13 +165,16 @@ export async function runChatSubagent(options: SubagentRunOptions): Promise<Suba
 			options.onUpdate(snapshot(run));
 		}, UPDATE_INTERVAL_MS);
 	};
+	let totalSteps = 0;
 	const addStep = (step: ChatSubagentStep): void => {
+		totalSteps += 1;
+		run.totalSteps = totalSteps;
 		if (run.steps.length >= MAX_STEPS) {
 			run.steps.splice(0, 1);
 		}
 		run.steps.push(step);
 	};
-	const turn = Math.max(0, ...(options.history ?? []).map(message => message.turn)) + 1;
+	let turn = Math.max(0, ...(options.history ?? []).map(message => message.turn)) + 1;
 	const task: ChatMessage = {
 		id: `subagent-${options.callId}`,
 		role: "user",
@@ -170,9 +184,21 @@ export async function runChatSubagent(options: SubagentRunOptions): Promise<Suba
 		...(options.hostContext ? { hostContext: options.hostContext } : {}),
 		...(options.memory ? { memoryContext: options.memory.text, memoryRevisions: options.memory.revisions.map(revision => ({ ...revision })) } : {}),
 	};
-	const answer: ChatMessage = { id: `subagent-answer-${options.callId}`, role: "assistant", turn, createdAt: Date.now(), modelId: model.id, parts: [] };
+	let answer: ChatMessage = { id: `subagent-answer-${options.callId}`, role: "assistant", turn, createdAt: Date.now(), modelId: model.id, parts: [] };
 	// Until the task reaches the model, a failure leaves the subagent's conversation as it was.
-	let history = options.history ?? [];
+	let history: ChatMessage[] = options.history ?? [];
+	let retrySnapshot: { parts: number; last?: ChatPart; report: string } | undefined;
+	const pendingParentMessages: string[] = [];
+	const pullParentMessages = (): void => {
+		if (!options.inbox) {
+			return;
+		}
+		for (const text of options.inbox()) {
+			if (text) {
+				pendingParentMessages.push(text);
+			}
+		}
+	};
 	const sink: AgentTurnSink = {
 		text: (kind, text) => {
 			appendChatText(answer.parts, kind, text);
@@ -221,6 +247,23 @@ export async function runChatSubagent(options: SubagentRunOptions): Promise<Suba
 			run.usage = usage;
 			answer.usage = usage;
 		},
+		roundStart: () => {
+			const last = answer.parts.at(-1);
+			retrySnapshot = { parts: answer.parts.length, last: last ? { ...last } : undefined, report };
+		},
+		roundRetry: info => {
+			if (retrySnapshot) {
+				if (retrySnapshot.parts > 0 && retrySnapshot.last) {
+					answer.parts[retrySnapshot.parts - 1] = retrySnapshot.last;
+				}
+				answer.parts.length = retrySnapshot.parts;
+				report = retrySnapshot.report;
+			}
+			const firstLine = info.message.split(/\r?\n/, 1)[0].trim();
+			const wait = info.delayMs >= 1000 ? `${Math.round(info.delayMs / 1000)} s` : `${info.delayMs} ms`;
+			addStep({ kind: "notice", level: "warning", text: `Connection lost (${firstLine}); retrying in ${wait} (attempt ${info.attempt} of ${info.of}).` });
+			publish();
+		},
 	};
 	const system = [options.system, SUBAGENT_INSTRUCTIONS].filter(Boolean).join("\n\n");
 	try {
@@ -237,30 +280,120 @@ export async function runChatSubagent(options: SubagentRunOptions): Promise<Suba
 			].join(", ") || "older memory indexes removed";
 			addStep({ kind: "notice", level: "info", text: `Earlier tasks cleaned: ${what}; about ${cleaning.tokensBefore.toLocaleString("en-US")} → ${cleaning.tokensAfter.toLocaleString("en-US")} tokens.` });
 		}
-		const inputHistory = options.history?.length ? fitSubagentHistory(withTask, model.maxInputTokens, cleaning) : [task];
+		let inputHistory = options.history?.length ? fitSubagentHistory(withTask, model.maxInputTokens, cleaning) : [task];
 		history = [...inputHistory, answer];
 		const thinking = subagentThinking(model, subagentReasoningSetting(model.id));
-		const result = await runAgentTurn({
-			backend: options.backend,
-			model,
-			history: inputHistory,
-			conversationId: options.conversationId,
-			turn,
-			tools: options.tools,
-			sink,
-			token,
-			system,
-			...(cleaning ? { initialParts: [cleaning] } : {}),
-			// A delegated task nobody watches step by step keeps a bound; the chat turn itself has none.
-			maxRounds: SUBAGENT_MAX_ROUNDS,
-			// The composite then keeps the run off the parent's conversation, journal and native session.
-			// Without that conversation the provider cannot freeze its memory block, and a block picked
-			// again every round lands right after the task and breaks the prompt cache.
-			modelOptions: {
-				...(thinking ? { reasoningEffort: thinking } : {}),
-				_subagentInvocationId: options.invocationId ?? `chat-subagent-${options.callId}`, _aabSkipSharedMemory: true, _aabStrictTools: true,
-			},
-		});
+		const fixedTokens = estimateTextTokens(system);
+		const settingBudget = options.cleaningBudget && options.cleaningBudget > 0 ? modelCleaningBudget(options.cleaningBudget, model) : 0;
+		const modelBudget = model.maxInputTokens > 0 ? Math.floor(model.maxInputTokens * SUBAGENT_RUN_BUDGET_RATIO) : 0;
+		// Half the model's input window stays well under the provider's own force-compaction threshold: once the
+		// provider rewrites the history on every request, the prompt cache breaks and each round pays full prompt tokens.
+		const runBudget = settingBudget > 0 && modelBudget > 0 ? Math.min(settingBudget, modelBudget) : settingBudget > 0 ? settingBudget : modelBudget;
+		let scale: number | undefined;
+		let stopReason: "done" | "maxRounds" = "done";
+		for (let segment = 0; ; segment++) {
+			let sent = { parts: answer.parts.length, usage: answer.usage };
+			let cleaningRetryAt: number | undefined;
+			const cleanDuringRun = async (): Promise<readonly ChatPart[]> => {
+				if (!(runBudget > 0)) {
+					return [];
+				}
+				const usage = answer.usage;
+				if (usage?.promptTokens && usage !== sent.usage) {
+					const covered: ChatMessage = { ...answer, parts: answer.parts.slice(0, sent.parts) };
+					scale = measuredTokenScale(usage.promptTokens, estimateRequestTokens([...inputHistory, covered], fixedTokens));
+				}
+				const runHistory = [...inputHistory, answer];
+				const plan = planContextCleaning(runHistory, { budgetTokens: runBudget, fixedTokens, duringTurn: true, runAge: SUBAGENT_RUN_AGE, ...(scale !== undefined ? { scale } : {}) });
+				const sentNow = (): readonly ChatPart[] => {
+					sent = { parts: answer.parts.length, usage: answer.usage };
+					return [];
+				};
+				if (!plan) {
+					return sentNow();
+				}
+				const scaledBefore = Math.round(plan.tokensBefore * plan.scale);
+				if (cleaningRetryAt !== undefined && scaledBefore < cleaningRetryAt) {
+					return sentNow();
+				}
+				const part = plan.newStale > 0 || plan.newStaleMemoryIndex > 0 || plan.freshArguments.length > 0 ? staleOnlyCompaction(runHistory, plan) : undefined;
+				if (!part || !cleaningPaysOff(part, runBudget)) {
+					// Every later round would plan the same cleaning; it is retried once the answer grew by the saving it needs.
+					cleaningRetryAt = scaledBefore + Math.floor(runBudget * CONTEXT_CLEANING_MIN_SAVING_RATIO);
+					return sentNow();
+				}
+				cleaningRetryAt = undefined;
+				answer.parts.push(part);
+				const stubbed = part.cleaning?.staleResults ?? plan.newStale;
+				addStep({
+					kind: "notice", level: "info",
+					text: `Context cleaned during the run: ${stubbed} older tool ${stubbed === 1 ? "result" : "results"} replaced with stubs; about ${part.tokensBefore.toLocaleString("en-US")} → ${part.tokensAfter.toLocaleString("en-US")} tokens.`,
+				});
+				sent = { parts: answer.parts.length, usage: answer.usage };
+				return [part];
+			};
+			const result = await runAgentTurn({
+				backend: options.backend,
+				model,
+				history: inputHistory,
+				conversationId: options.conversationId,
+				turn,
+				tools: options.tools,
+				sink,
+				token,
+				system,
+				...(segment === 0 && cleaning ? { initialParts: [cleaning] } : {}),
+				// A message from the parent agent waits for the current tool round, then starts a new segment.
+				shouldYield: () => {
+					pullParentMessages();
+					return pendingParentMessages.length > 0;
+				},
+				// A delegated task nobody watches step by step keeps a bound; the chat turn itself has none.
+				maxRounds: SUBAGENT_MAX_ROUNDS,
+				// A running answer that grows past its share of the window is cleaned like the chat's, not left to the provider.
+				beforeRound: cleanDuringRun,
+				transientRetries: SUBAGENT_TRANSIENT_RETRIES,
+				...(options.retryDelays ? { retryDelays: options.retryDelays } : {}),
+				// The composite then keeps the run off the parent's conversation, journal and native session.
+				// Without that conversation the provider cannot freeze its memory block, and a block picked
+				// again every round lands right after the task and breaks the prompt cache.
+				modelOptions: {
+					...(thinking ? { reasoningEffort: thinking } : {}),
+					_subagentInvocationId: options.invocationId ?? `chat-subagent-${options.callId}`, _aabSkipSharedMemory: true, _aabStrictTools: true,
+				},
+			});
+			if (result.stopReason === "maxRounds") {
+				stopReason = "maxRounds";
+				break;
+			}
+			if (result.stopReason === "done") {
+				// A message that arrived while the last request ran still gets its own segment.
+				pullParentMessages();
+			}
+			if (pendingParentMessages.length === 0) {
+				break;
+			}
+			const messages = pendingParentMessages.splice(0);
+			const parentText = messages.join("\n\n");
+			const nextTurn = turn + 1;
+			turn = nextTurn;
+			const firstLine = parentText.split(/\r?\n/, 1)[0].trim();
+			const summary = firstLine.length > MAX_SUMMARY_CHARS ? `${firstLine.slice(0, MAX_SUMMARY_CHARS - 1)}…` : firstLine;
+			addStep({ kind: "notice", level: "info", text: `Message from the parent agent: ${summary}` });
+			publish();
+			const fromParent: ChatMessage = {
+				id: `subagent-parent-${options.callId}-${nextTurn}`,
+				role: "user",
+				turn: nextTurn,
+				createdAt: Date.now(),
+				parts: [{ kind: "text", text: `Message from the agent that started you:\n\n${parentText}` }],
+			};
+			inputHistory = [...inputHistory, answer, fromParent];
+			report = "";
+			retrySnapshot = undefined;
+			answer = { id: `subagent-answer-${options.callId}-${nextTurn}`, role: "assistant", turn: nextTurn, createdAt: Date.now(), modelId: model.id, parts: [] };
+			history = [...inputHistory, answer];
+		}
 		const text = report.trim();
 		if (!text && notices.length > 0) {
 			throw new Error(`The subagent did not finish: ${notices.join(" ")}`);
@@ -269,7 +402,7 @@ export async function runChatSubagent(options: SubagentRunOptions): Promise<Suba
 		if (!text) {
 			return { report: "The subagent finished without a report.", history };
 		}
-		return { report: result.stopReason === "maxRounds" ? `${text}\n\n[The subagent hit the tool round limit before it finished.]` : text, history };
+		return { report: stopReason === "maxRounds" ? `${text}\n\n[The subagent hit the tool round limit before it finished.]` : text, history };
 	} catch (error) {
 		const stopped = error instanceof vscode.CancellationError || token.isCancellationRequested;
 		run.status = stopped ? "stopped" : "failed";

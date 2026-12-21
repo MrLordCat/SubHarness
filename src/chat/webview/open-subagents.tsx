@@ -19,11 +19,20 @@ export function OpenSubagentsPanel({ store }: { store: ChatStore }) {
 			</button>
 			{expanded ? <div class="open-subagents-list">
 				{agents.map(agent => {
-					const detail = agent.status === "running" ? agent.activity ?? "Starting…" : `Last task: ${agent.task}`;
+					const detail = agent.status === "running"
+						? agent.activity ?? "Starting…"
+						: agent.status === "stopped"
+							? `Stopped: ${agent.activity ?? agent.task}`
+							: agent.status === "failed"
+								? `Failed: ${agent.report ?? agent.task}`
+								: `Last task: ${agent.task}`;
 					const report = agent.report ? `Report: ${agent.report}` : undefined;
+					const mark = agent.status === "running"
+						? <span class="tool-spinner" />
+						: agent.status === "stopped" ? "■" : agent.status === "failed" ? "!" : "○";
 					return (
 						<div class="open-subagent-row" key={agent.id}>
-							<span class="open-subagent-mark" aria-hidden="true">{agent.status === "running" ? <span class="tool-spinner" /> : "○"}</span>
+							<span class="open-subagent-mark" aria-hidden="true">{mark}</span>
 							<div class="open-subagent-content">
 								<div class="open-subagent-heading">
 									<strong class="open-subagent-description" title={agent.description}>{agent.description}</strong>
@@ -32,6 +41,13 @@ export function OpenSubagentsPanel({ store }: { store: ChatStore }) {
 								<div class="open-subagent-detail" title={detail}>{detail}</div>
 								{agent.status === "idle" && report ? <div class="open-subagent-detail" title={report}>{report}</div> : null}
 							</div>
+							{agent.status === "running" ? (
+								<button type="button" class="open-subagent-stop" title="Stop this subagent; the main agent keeps working" aria-label={`Stop this subagent; the main agent keeps working: ${agent.description}`} onClick={() => {
+									if (store.session) {
+										postMessage({ type: "stopSubagent", sessionId: store.session.id, subagentId: agent.id });
+									}
+								}}>Stop</button>
+							) : null}
 							<button type="button" class="open-subagent-close" title="Close subagent" aria-label={`Close subagent ${agent.id}`} disabled={agent.status === "running"} onClick={() => {
 								if (store.session) {
 									postMessage({ type: "closeSubagent", sessionId: store.session.id, subagentId: agent.id });

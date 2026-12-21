@@ -2,7 +2,7 @@ import * as assert from "node:assert";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
-import { ChatSessionStore, DEFAULT_CHAT_TITLE } from "../chat/session-store";
+import { ChatSessionStore, DEFAULT_CHAT_TITLE, type StoredSubagent } from "../chat/session-store";
 import type { ChatAttachment, ChatMessage, ChatPart } from "../chat/shared/protocol";
 
 const delay = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
@@ -48,6 +48,39 @@ suite("Chat session store", () => {
 		await store.saveSubagents(session.id, [agent]);
 		await store.delete(session.id);
 		assert.strictEqual(await exists(file), false);
+	});
+
+	test("kept subagents: old sidecar loads and the new fields round-trip", async () => {
+		const store = new ChatSessionStore(root);
+		const session = await store.create();
+		const file = path.join(root, `${session.id}.subagents.json`);
+		const old: StoredSubagent = { id: "sa-old", description: "check", modelId: "m", modelName: "Model", createdAt: 1, updatedAt: 2, task: "task", report: "report", history: [textMessage("u1", "user", "task")] };
+		await fs.writeFile(file, JSON.stringify({ version: 1, subagents: [old] }), "utf8");
+		assert.deepStrictEqual(await store.loadSubagents(session.id), [old]);
+
+		const stopped: StoredSubagent = {
+			id: "sa-kept", description: "kept", modelId: "m", modelName: "Model", createdAt: 3, updatedAt: 4, task: "task",
+			report: "Stopped by the user.", state: "stopped", autoKept: true, idleTurns: 2, lastActivity: "grep_search pattern",
+			history: [textMessage("u1", "user", "task"), textMessage("a1", "assistant", "answer")],
+		};
+		const failed: StoredSubagent = {
+			id: "sa-failed", description: "failed", modelId: "m", modelName: "Model", createdAt: 5, updatedAt: 6, task: "task",
+			report: "boom", state: "failed", autoKept: true, idleTurns: 0, history: [textMessage("u1", "user", "task"), textMessage("a1", "assistant", "answer")],
+		};
+		await store.saveSubagents(session.id, [stopped, failed]);
+		assert.deepStrictEqual(await store.loadSubagents(session.id), [stopped, failed]);
+
+		const invalid = {
+			version: 1,
+			subagents: [
+				{ ...old, id: "bad-state", state: "paused" },
+				{ ...old, id: "bad-auto", autoKept: "yes" },
+				{ ...old, id: "bad-turns", idleTurns: "2" },
+				{ ...old, id: "bad-activity", lastActivity: "x".repeat(201) },
+			],
+		};
+		await fs.writeFile(file, JSON.stringify(invalid), "utf8");
+		assert.deepStrictEqual(await store.loadSubagents(session.id), []);
 	});
 
 	test("trims old requests on load and preserves streamed data and interruption", async () => {

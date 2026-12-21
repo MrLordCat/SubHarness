@@ -1,10 +1,13 @@
-# SubHarness 2.3.1
+# SubHarness 2.3.2
 
-A patch release on the 2.3 line: Codex and Claude accounts no longer have an
-"active account", Quick Access shows each account's email, plan and usage, and
-subagents start on the account with the most limit left.
+Patch 2.3.2 makes long subagent runs and agent terminals dependable: parallel
+API requests no longer wait for each other, a stopped or failed subagent stays
+reachable, PowerShell terminals stop picking up a stray `с` before each
+command, and a long run cleans its own context instead of breaking the prompt
+cache.
 
-Earlier notes: [2.3.0](https://github.com/MrLordCat/SubHarness/blob/38d9eea/docs/RELEASE_NOTES.md),
+Earlier notes: [2.3.1](https://github.com/MrLordCat/SubHarness/blob/d5b382f/docs/RELEASE_NOTES.md),
+[2.3.0](https://github.com/MrLordCat/SubHarness/blob/38d9eea/docs/RELEASE_NOTES.md),
 [2.2.8](https://github.com/MrLordCat/SubHarness/blob/c141ba4/docs/RELEASE_NOTES.md),
 [2.2.7](https://github.com/MrLordCat/SubHarness/blob/9da3de3/docs/RELEASE_NOTES.md),
 [2.2.6](https://github.com/MrLordCat/SubHarness/blob/dc656f9/docs/RELEASE_NOTES.md),
@@ -19,40 +22,68 @@ Every change is listed in the [changelog](https://github.com/MrLordCat/SubHarnes
 
 ## Upgrade notes
 
-- 2.0.5 and later offer 2.3.1 at their next update check; Quick Access →
+- 2.0.5 and later offer 2.3.2 at their next update check; Quick Access →
   **Updates** → **Install Update** installs it right away. Versions before
   2.0.5 need one manual install from
   https://github.com/MrLordCat/SubHarness/releases/latest
-  (`llama-vscode-chat-v2.3.1-<platform>.vsix`), then **Developer: Reload
+  (`llama-vscode-chat-v2.3.2-<platform>.vsix`), then **Developer: Reload
   Window**.
-- **Switch Codex Account**, **Switch Claude Account** and the settings
-  `llamacpp.codexActiveAccount` and `llamacpp.claudeActiveAccount` are gone;
-  VS Code shows a leftover setting as unknown, and it can be deleted.
 - The Remote web client is unchanged; nodividin.ee needs no new client.
+- On Windows, the one-time setup of an agent PowerShell terminal adds two
+  PSReadLine key bindings (Ctrl+Shift+F12 to clear the prompt line and
+  Ctrl+с to cancel it); no shell profile is changed.
+- `llamacpp.claudeResumeFallbackMaxUsagePercent` now defaults to 95 (was 80);
+  an explicit value in your settings is kept.
 
-## Accounts
+## Subagents
 
-- Every account's models were already in the model picker; the active
-  account only decided which account subagents tried first and whose usage
-  Quick Access showed. A stale value could make a window run on another
-  account without saying so: on one computer it named an account that did
-  not exist there, and the window used the built-in one.
-- Subagents now start on the account with the most limit left (the more used
-  of its 5-hour and weekly windows), then follow the account list; a used-up
-  account still steps aside.
-- Account rows in Quick Access show the email, plan and usage, for example
-  `in…@example.com · Connected (Team) · 98%`, and a click opens that
-  account's status. With several accounts each row holds its own usage
-  windows, and the Codex or Claude row lists every account's percent.
-  Providers Manager shows one line per account.
-- The email is read on this computer (from the Codex app-server and Claude's
-  `.claude.json`) and is shown only there; it is never logged or sent.
-- **Sign In**, **Sign Out** and **Show Status** for Codex and Claude ask
-  which account when there are several. The general **Sign In** row under
-  **Claude Accounts** is gone; each account has its own.
+- Each HTTP source has its own request lane: a local llama.cpp server still
+  takes one request at a time, while DeepSeek, OpenCode and API profiles run
+  up to four requests at once. Parallel subagents and the chat no longer wait
+  for each other; queue log events name the lane.
+- A subagent that is stopped or fails keeps its conversation under its id
+  (`sa-…`, or the `bg-…` id of a background run). The main agent sees it in
+  `<open_subagents>` as stopped or failed with its last step, and can tell it
+  to continue, or to stop and report what it has done. One nobody addresses
+  closes after three turns, and at six open subagents the oldest kept one
+  gives way. Background reports that finished before a **Stop** arrive with
+  the next message.
+- `subagent` with the id of a running subagent sends it a message; it reads
+  the message after its current step and keeps working. **Stop** on a running
+  subagent's card or in **Open subagents** stops only that subagent, while the
+  main agent keeps working and is told which id to continue.
+- A long run replaces its own older tool results with stubs once its request
+  passes half its model's input window (or the chat budget when that is
+  lower), so the provider does not compact every request and break the prompt
+  cache. After a 401, 402 or 403, the DeepSeek compaction summary pauses for
+  30 minutes instead of retrying on every compaction.
+- A dropped connection (`terminated`, `ECONNRESET`, 502–504) is retried up to
+  three times after 2, 8 and 20 seconds; limit, payment and auth errors still
+  fail at once.
+- A subagent card now counts every step and shows the newest 200
+  (`N steps (last 200 shown)`).
 
-## Diagnostics
+## Terminals
 
-- The `claude.rate_limit` and `claude.usage_snapshot` log events and a new
-  `codex.usage_snapshot` event name the account they belong to.
-- The Live Report showed a connected Codex account as a warning.
+- Agent terminals no longer come to the front on every command; they open in
+  the terminal list. A terminal whose shell integration does not start while
+  hidden is shown once.
+- Before every command in PowerShell the prompt line is cleared with
+  Ctrl+Shift+F12 (bound by the one-time setup to `RevertLine`), and the
+  localized Ctrl+C chord cancels the line. This removes the stray `с` that
+  broke agent commands on a Russian keyboard layout (`сecho`, `сrg`). A
+  result names any characters the shell still received in front of a command.
+- A terminal kept busy by a command the tool did not start (the rest of a
+  broken multi-line command, for example) counts as hung after a quiet minute
+  and is replaced before a new one opens; at the limit of four, the oldest
+  idle terminal gives way.
+
+## Claude and Codex
+
+- The Claude replay guard's default is now 95% of five-hour usage (was 80%):
+  a blocked durable resume no longer stops a chat at 80% while quota remains.
+  `llamacpp.claudeResumeFallbackMaxUsagePercent` still accepts 0–100.
+- A Codex CLI update now keeps the version the running app-server still uses
+  (the next update removes it). Deleting it mid-run removed
+  `codex-code-mode-host.exe` and left Codex subagents without tools until a
+  reload.

@@ -174,4 +174,13 @@ export class BackgroundSubagents implements vscode.Disposable {
 		}
 		return reports.map(formatReport).join("\n\n");
 	}
+
+	/** Reports of runs that finished ok or with an error and were not collected; cancelled runs are kept as subagents instead. */
+	undeliveredFinished(): string[] {
+		const reports = [...this.runs.values()].filter(entry => !entry.delivered && (entry.status === "ok" || entry.status === "error"));
+		for (const entry of reports) {
+			entry.delivered = true;
+		}
+		return reports.map(formatReport);
+	}
 }

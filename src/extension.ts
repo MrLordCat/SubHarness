@@ -2090,6 +2090,8 @@ const performanceStatusBar = vscode.window.createStatusBarItem(vscode.StatusBarA
 		}
 		const previous = installedCodexCliPath(root);
 		const wasInUse = previous !== undefined && resolveCodexCliPath() === previous;
+		// The running app-servers keep using it until the window reloads; the next install removes it.
+		const previousVersion = wasInUse ? installedCodexCliVersion(root) : undefined;
 		const controller = new AbortController();
 		try {
 			const outcome = await vscode.window.withProgress({
@@ -2107,6 +2109,7 @@ const performanceStatusBar = vscode.window.createStatusBarItem(vscode.StatusBarA
 				const result = await installCodexCli({
 					root,
 					version: latest,
+					...(previousVersion ? { keepVersions: [previousVersion] } : {}),
 					signal: controller.signal,
 					log: (event, data) => logService.log(event, data),
 					onProgress: (received, total) => {

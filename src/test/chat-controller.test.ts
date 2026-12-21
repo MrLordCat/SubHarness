@@ -3963,6 +3963,7 @@ suite("chat controller", () => {
 				progress.report(new vscode.LanguageModelToolCallPart("follow-again", SUBAGENT_TOOL_NAME, { subagentId: id, prompt: "Concurrent task" }));
 			},
 			async progress => { await gate.promise; progress.report(new vscode.LanguageModelTextPart("Second answer")); },
+			progress => progress.report(new vscode.LanguageModelTextPart("Concurrent answer")),
 			progress => progress.report(new vscode.LanguageModelTextPart("Done again")),
 		]);
 		const current = createHarness(root, backend, source);
@@ -3989,8 +3990,13 @@ suite("chat controller", () => {
 			gate.resolve();
 		}
 		await waitFor(() => current.webview.ofType("run").filter(message => !message.run.running).length === 2, "second turn");
-		assert.ok(current.webview.ofType("partAdded").some(message => message.part.kind === "toolResult" && message.part.callId === "follow-again" && message.part.isError && message.part.text.includes("still working")));
-		assert.strictEqual((await current.store.loadSubagents(sessionId))[0].history.length, 4);
+		const sentResult = current.webview.ofType("partAdded").map(message => message.part).find(part => part.kind === "toolResult" && part.callId === "follow-again");
+		assert.ok(sentResult?.kind === "toolResult" && !sentResult.isError);
+		assert.strictEqual(sentResult.text, `Sent to ${id}. It reads the message after its current step and keeps working; its report arrives as usual (wait_subagents).`);
+		assert.ok(backend.requests[5].messages.some(message => messageText(message).includes("Message from the agent that started you:\n\nConcurrent task")));
+		const [continued] = await current.store.loadSubagents(sessionId);
+		assert.strictEqual(continued.report, "Concurrent answer");
+		assert.strictEqual(continued.history.length, 6);
 		await current.store.flush();
 		current.controller.dispose();
 		current.webview.dispose();
@@ -4237,6 +4243,488 @@ suite("chat controller", () => {
 		assert.ok(result && result.part.kind === "toolResult");
 		assert.ok(result.part.text.includes("Files changed by this subagent:"));
 		assert.ok(result.part.text.includes("written.txt (+2, −1)"));
+	});
+
+	test("kept subagent: a stopped background one-off stays reachable and closes after a successful follow-up", async () => {
+		const options = { models: () => [{ id: "claude::smart", label: "Smart (Claude)", useWhen: "tests" }] };
+		const source = createChatToolSource({ enabledTools: () => [createSubagentTool(options)], groups: () => [], setEnabled: async () => undefined });
+		let id = "";
+		const backend = new FakeBackend([
+			progress => progress.report(new vscode.LanguageModelToolCallPart("bg", SUBAGENT_TOOL_NAME, { description: "Background check", prompt: "Do the background work", model: "Smart (Claude)", background: true })),
+			async (_progress, token) => new Promise<void>(resolve => { token.onCancellationRequested(() => resolve()); }),
+			progress => progress.report(new vscode.LanguageModelTextPart("Main done")),
+			progress => progress.report(new vscode.LanguageModelToolCallPart("follow", SUBAGENT_TOOL_NAME, { subagentId: id, prompt: "Now finish it" })),
+			progress => progress.report(new vscode.LanguageModelTextPart("Follow-up report")),
+			progress => progress.report(new vscode.LanguageModelTextPart("All done")),
+		]);
+		const closed: string[] = [];
+		const logs: Array<{ event: string; data: Record<string, unknown> }> = [];
+		const current = createHarness(root, backend, source, undefined, { terminals: { closeOwner: owner => { closed.push(owner); return 0; } }, log: (event, data) => logs.push({ event, data }) });
+		harness = current;
+		current.webview.receive({ type: "send", text: "Delegate" });
+		await waitFor(() => backend.requests.length === 3, "main ends while background runs");
+		current.webview.receive({ type: "stop" });
+		await waitFor(() => current.webview.ofType("run").some(message => !message.run.running), "turn stops");
+
+		const sessionId = current.state.get<string>(ACTIVE_SESSION_KEY);
+		assert.ok(sessionId);
+		const stored = await current.store.loadSubagents(sessionId);
+		assert.strictEqual(stored.length, 1);
+		const kept = stored[0];
+		id = kept.id;
+		assert.match(id, /^bg-[0-9a-f]{8}$/);
+		assert.strictEqual(kept.state, "stopped");
+		assert.strictEqual(kept.autoKept, true);
+		assert.strictEqual(kept.idleTurns, 0);
+		assert.strictEqual(kept.report, "Stopped by the user.");
+		assert.strictEqual(kept.description, "Background check");
+		assert.strictEqual(kept.modelName, "Smart (Claude)");
+		assert.strictEqual(kept.task, "Do the background work");
+		assert.strictEqual(kept.history.length, 2);
+		assert.ok(logs.some(entry => entry.event === "chat.subagent.kept" && entry.data.id === id && entry.data.state === "stopped" && entry.data.background === true));
+		assert.ok(current.webview.ofType("subagents").flatMap(message => message.subagents).some(agent => agent.id === id && agent.status === "stopped"));
+
+		current.webview.receive({ type: "send", text: "Continue" });
+		await waitFor(() => backend.requests.length >= 6, "follow-up turn");
+		await waitFor(() => current.webview.ofType("run").filter(message => !message.run.running).length === 2, "follow-up turn ends");
+		const contextText = backend.requests[3].messages.map(messageText).join("\n");
+		assert.ok(contextText.includes("<open_subagents>"));
+		assert.ok(contextText.includes("Open subagents of this chat: kept open, or stopped or failed and kept so you can continue them."));
+		assert.ok(contextText.includes(`- ${id} (Smart (Claude)): Background check; stopped by the user;`));
+		assert.ok(contextText.includes("ask it to continue, or to stop and report what it did; closes by itself after 3 more turn(s) without a follow-up"));
+		assert.ok(backend.requests[4].messages.some(message => messageText(message).includes("Do the background work")), "the follow-up keeps the earlier task");
+		const followResult = current.webview.ofType("partAdded").map(message => message.part).find(part => part.kind === "toolResult" && part.callId === "follow");
+		assert.ok(followResult?.kind === "toolResult" && !followResult.isError);
+		assert.ok(followResult.text.endsWith(`[Subagent ${id} finished and was closed.]`));
+		assert.deepStrictEqual(await current.store.loadSubagents(sessionId), []);
+		assert.ok(current.webview.ofType("subagents").some(message => message.subagents.length === 0));
+	});
+
+	test("kept subagent: a failed foreground one-off is kept under its id and named in the error", async () => {
+		const options = { models: () => [{ id: "claude::smart", label: "Smart (Claude)", useWhen: "tests" }] };
+		const source = createChatToolSource({ enabledTools: () => [createSubagentTool(options)], groups: () => [], setEnabled: async () => undefined });
+		const backend = new FakeBackend([
+			progress => progress.report(new vscode.LanguageModelToolCallPart("delegate", SUBAGENT_TOOL_NAME, { description: "Check", prompt: "Inspect a file", model: "Smart (Claude)" })),
+			() => { throw new Error("provider exploded\nsecond line"); },
+			progress => progress.report(new vscode.LanguageModelTextPart("Done")),
+		]);
+		const logs: Array<{ event: string; data: Record<string, unknown> }> = [];
+		const current = createHarness(root, backend, source, undefined, { log: (event, data) => logs.push({ event, data }) });
+		harness = current;
+		current.webview.receive({ type: "send", text: "Delegate" });
+		await waitFor(() => current.webview.ofType("run").some(message => !message.run.running), "turn end");
+		const result = current.webview.ofType("partAdded").map(message => message.part).find(part => part.kind === "toolResult" && part.callId === "delegate");
+		assert.ok(result?.kind === "toolResult" && result.isError);
+		const id = /Subagent (sa-[0-9a-f]{4}) keeps its conversation/.exec(result.text)?.[1];
+		assert.ok(id);
+		assert.ok(result.text.startsWith("provider exploded"));
+		assert.ok(result.text.includes(`Subagent ${id} keeps its conversation: send it a follow-up with subagent { subagentId: "${id}", prompt } to continue, or ask it to stop and report what it has done. It closes by itself after 3 turns without a follow-up.`));
+		const sessionId = current.state.get<string>(ACTIVE_SESSION_KEY);
+		assert.ok(sessionId);
+		const stored = await current.store.loadSubagents(sessionId);
+		assert.deepStrictEqual(stored.map(entry => ({ id: entry.id, state: entry.state, autoKept: entry.autoKept, idleTurns: entry.idleTurns, report: entry.report, task: entry.task, lastActivity: entry.lastActivity })), [{
+			id, state: "failed", autoKept: true, idleTurns: 0, report: "provider exploded", task: "Inspect a file", lastActivity: "provider exploded second line",
+		}]);
+		assert.strictEqual(stored[0].history.length, 2);
+		assert.ok(logs.some(entry => entry.event === "chat.subagent.kept" && entry.data.id === id && entry.data.state === "failed" && entry.data.background === false));
+		const view = current.webview.ofType("subagents").flatMap(message => message.subagents).find(agent => agent.id === id);
+		assert.strictEqual(view?.status, "failed");
+		assert.strictEqual(view?.report, "provider exploded");
+	});
+
+	test("kept subagent: a run that fails before the task reaches the model keeps nothing", async () => {
+		const options = {
+			models: () => [{ id: "claude::smart", label: "Smart (Claude)", useWhen: "tests" }],
+			unavailable: () => [{ id: "codex::fast", label: "Fast (Codex)", reason: "Fast limit reached" }],
+		};
+		const source = createChatToolSource({ enabledTools: () => [createSubagentTool(options)], groups: () => [], setEnabled: async () => undefined });
+		const backend = new FakeBackend([
+			progress => {
+				progress.report(new vscode.LanguageModelToolCallPart("limited", SUBAGENT_TOOL_NAME, { description: "Check", prompt: "Inspect", model: "Fast (Codex)" }));
+				progress.report(new vscode.LanguageModelToolCallPart("unknown", SUBAGENT_TOOL_NAME, { description: "Check", prompt: "Inspect", model: "Missing (X)" }));
+			},
+			progress => progress.report(new vscode.LanguageModelTextPart("Done")),
+		]);
+		const logs: string[] = [];
+		const current = createHarness(root, backend, source, undefined, { log: event => logs.push(event) });
+		harness = current;
+		current.webview.receive({ type: "send", text: "Delegate" });
+		await waitFor(() => current.webview.ofType("run").some(message => !message.run.running), "turn end");
+		assert.strictEqual(backend.requests.length, 2, "no subagent reached the model");
+		const results = current.webview.ofType("partAdded").map(message => message.part).filter(part => part.kind === "toolResult");
+		const limited = results.find(part => part.kind === "toolResult" && part.callId === "limited");
+		const unknown = results.find(part => part.kind === "toolResult" && part.callId === "unknown");
+		assert.ok(limited?.kind === "toolResult" && limited.isError && limited.text.includes("No subagent was started"));
+		assert.ok(unknown?.kind === "toolResult" && unknown.isError && unknown.text.includes("Unknown subagent model"));
+		assert.ok(!results.some(part => part.kind === "toolResult" && part.text.includes("keeps its conversation")));
+		const sessionId = current.state.get<string>(ACTIVE_SESSION_KEY);
+		assert.ok(sessionId);
+		assert.deepStrictEqual(await current.store.loadSubagents(sessionId), []);
+		assert.ok(!logs.includes("chat.subagent.kept"));
+	});
+
+	test("kept subagent: auto-closes after four idle turns and stays listed after three", async () => {
+		const options = { models: () => [{ id: "claude::smart", label: "Smart (Claude)", useWhen: "tests" }] };
+		const source = createChatToolSource({ enabledTools: () => [createSubagentTool(options)], groups: () => [], setEnabled: async () => undefined });
+		const backend = new FakeBackend([
+			progress => progress.report(new vscode.LanguageModelToolCallPart("delegate", SUBAGENT_TOOL_NAME, { description: "Check", prompt: "Failing task", model: "Smart (Claude)" })),
+			() => { throw new Error("boom"); },
+			progress => progress.report(new vscode.LanguageModelTextPart("First done")),
+			...Array.from({ length: 4 }, (_, index) => (progress: vscode.Progress<vscode.LanguageModelResponsePart>) => progress.report(new vscode.LanguageModelTextPart(`Turn ${index + 2} done`))),
+		]);
+		const closed: string[] = [];
+		const logs: Array<{ event: string; data: Record<string, unknown> }> = [];
+		const current = createHarness(root, backend, source, undefined, { terminals: { closeOwner: owner => { closed.push(owner); return 0; } }, log: (event, data) => logs.push({ event, data }) });
+		harness = current;
+		current.webview.receive({ type: "send", text: "Delegate" });
+		await waitFor(() => current.webview.ofType("run").some(message => !message.run.running), "first turn");
+		const sessionId = current.state.get<string>(ACTIVE_SESSION_KEY);
+		assert.ok(sessionId);
+		const id = (await current.store.loadSubagents(sessionId))[0].id;
+		assert.match(id, /^sa-[0-9a-f]{4}$/);
+		for (let turn = 2; turn <= 4; turn++) {
+			current.webview.receive({ type: "send", text: `Idle ${turn}` });
+			await waitFor(() => current.webview.ofType("run").filter(message => !message.run.running).length === turn, `turn ${turn}`);
+			const stored = await current.store.loadSubagents(sessionId);
+			assert.strictEqual(stored.length, 1, `kept after ${turn - 1} idle turns`);
+			assert.strictEqual(stored[0].idleTurns, turn - 1);
+			const contextText = backend.requests[2 + (turn - 1)].messages.map(messageText).join("\n");
+			assert.ok(contextText.includes(`closes by itself after ${3 - (turn - 1) + 1} more turn(s) without a follow-up`), `turn ${turn} shows the remaining turns`);
+		}
+		current.webview.receive({ type: "send", text: "Idle 5" });
+		await waitFor(() => current.webview.ofType("run").filter(message => !message.run.running).length === 5, "turn 5");
+		assert.deepStrictEqual(await current.store.loadSubagents(sessionId), []);
+		assert.ok(current.webview.ofType("subagents").some(message => message.subagents.length === 0));
+		assert.ok(closed.includes(`subagent:${sessionId}/${id}`));
+		assert.ok(logs.some(entry => entry.event === "chat.subagent.auto_closed" && entry.data.id === id && entry.data.reason === "idle"));
+	});
+
+	test("kept subagent: a follow-up with keepOpen turns it into a normal open subagent", async () => {
+		const options = { models: () => [{ id: "claude::smart", label: "Smart (Claude)", useWhen: "tests" }] };
+		const source = createChatToolSource({ enabledTools: () => [createSubagentTool(options)], groups: () => [], setEnabled: async () => undefined });
+		let id = "";
+		const backend = new FakeBackend([
+			progress => progress.report(new vscode.LanguageModelToolCallPart("delegate", SUBAGENT_TOOL_NAME, { description: "Check", prompt: "Failing task", model: "Smart (Claude)" })),
+			() => { throw new Error("boom"); },
+			progress => progress.report(new vscode.LanguageModelTextPart("First done")),
+			progress => progress.report(new vscode.LanguageModelToolCallPart("follow", SUBAGENT_TOOL_NAME, { subagentId: id, prompt: "Keep working", keepOpen: true })),
+			progress => progress.report(new vscode.LanguageModelTextPart("Fixed")),
+			progress => progress.report(new vscode.LanguageModelTextPart("Second done")),
+			...Array.from({ length: 4 }, (_, index) => (progress: vscode.Progress<vscode.LanguageModelResponsePart>) => progress.report(new vscode.LanguageModelTextPart(`Idle ${index + 3} done`))),
+		]);
+		const current = createHarness(root, backend, source);
+		harness = current;
+		current.webview.receive({ type: "send", text: "Delegate" });
+		await waitFor(() => current.webview.ofType("run").some(message => !message.run.running), "first turn");
+		const sessionId = current.state.get<string>(ACTIVE_SESSION_KEY);
+		assert.ok(sessionId);
+		id = (await current.store.loadSubagents(sessionId))[0].id;
+		current.webview.receive({ type: "send", text: "Continue" });
+		await waitFor(() => current.webview.ofType("run").filter(message => !message.run.running).length === 2, "follow-up turn");
+		const [saved] = await current.store.loadSubagents(sessionId);
+		assert.strictEqual(saved.id, id);
+		assert.strictEqual(saved.autoKept, false);
+		assert.strictEqual(saved.state, undefined);
+		assert.strictEqual(saved.idleTurns, 0);
+		assert.strictEqual(saved.report, "Fixed");
+		assert.strictEqual(saved.history.length, 4);
+		const result = current.webview.ofType("partAdded").map(message => message.part).find(part => part.kind === "toolResult" && part.callId === "follow");
+		assert.ok(result?.kind === "toolResult" && result.text.includes(`Subagent ${id} is still open with its context`));
+		assert.ok(!result.text.includes("finished and was closed"));
+		for (let turn = 3; turn <= 6; turn++) {
+			current.webview.receive({ type: "send", text: `Idle ${turn}` });
+			await waitFor(() => current.webview.ofType("run").filter(message => !message.run.running).length === turn, `idle turn ${turn}`);
+		}
+		assert.strictEqual((await current.store.loadSubagents(sessionId)).length, 1, "an open subagent does not auto-close");
+	});
+
+	test("kept subagent: six open subagents leave no room and the failure says it was not kept", async () => {
+		const options = { models: () => [{ id: "claude::smart", label: "Smart (Claude)", useWhen: "tests" }] };
+		const source = createChatToolSource({ enabledTools: () => [createSubagentTool(options)], groups: () => [], setEnabled: async () => undefined });
+		const rounds: Round[] = [];
+		for (let index = 0; index < 6; index++) {
+			rounds.push(
+				progress => progress.report(new vscode.LanguageModelToolCallPart(`open-${index}`, SUBAGENT_TOOL_NAME, { description: `Open ${index}`, prompt: `Task ${index}`, model: "Smart (Claude)", keepOpen: true })),
+				progress => progress.report(new vscode.LanguageModelTextPart(`Report ${index}`)),
+			);
+		}
+		rounds.push(
+			progress => progress.report(new vscode.LanguageModelToolCallPart("failing", SUBAGENT_TOOL_NAME, { description: "Failing", prompt: "Fails", model: "Smart (Claude)" })),
+			() => { throw new Error("kaboom"); },
+			progress => progress.report(new vscode.LanguageModelTextPart("Done")),
+		);
+		const current = createHarness(root, new FakeBackend(rounds), source);
+		harness = current;
+		current.webview.receive({ type: "send", text: "Delegate" });
+		await waitFor(() => current.webview.ofType("run").some(message => !message.run.running), "turn end");
+		const result = current.webview.ofType("partAdded").map(message => message.part).find(part => part.kind === "toolResult" && part.callId === "failing");
+		assert.ok(result?.kind === "toolResult" && result.isError);
+		assert.ok(result.text.startsWith("kaboom"));
+		assert.ok(result.text.includes("The subagent's conversation was not kept: this chat already keeps 6 subagents open. Close one with close_subagent first."));
+		assert.ok(!result.text.includes("keeps its conversation"));
+		const sessionId = current.state.get<string>(ACTIVE_SESSION_KEY);
+		assert.ok(sessionId);
+		const stored = await current.store.loadSubagents(sessionId);
+		assert.strictEqual(stored.length, 6);
+		assert.ok(stored.every(entry => entry.autoKept === undefined && entry.state === undefined));
+	});
+
+	test("kept subagent: a failing one-off evicts the oldest auto-kept subagent when the chat is full", async () => {
+		const options = { models: () => [{ id: "claude::smart", label: "Smart (Claude)", useWhen: "tests" }] };
+		const source = createChatToolSource({ enabledTools: () => [createSubagentTool(options)], groups: () => [], setEnabled: async () => undefined });
+		const rounds: Round[] = [
+			progress => progress.report(new vscode.LanguageModelToolCallPart("first", SUBAGENT_TOOL_NAME, { description: "First", prompt: "Old failing task", model: "Smart (Claude)" })),
+			() => { throw new Error("old failure"); },
+		];
+		for (let index = 0; index < 5; index++) {
+			rounds.push(
+				progress => progress.report(new vscode.LanguageModelToolCallPart(`open-${index}`, SUBAGENT_TOOL_NAME, { description: `Open ${index}`, prompt: `Task ${index}`, model: "Smart (Claude)", keepOpen: true })),
+				progress => progress.report(new vscode.LanguageModelTextPart(`Report ${index}`)),
+			);
+		}
+		rounds.push(
+			progress => progress.report(new vscode.LanguageModelToolCallPart("second", SUBAGENT_TOOL_NAME, { description: "Second", prompt: "New failing task", model: "Smart (Claude)" })),
+			() => { throw new Error("new failure"); },
+			progress => progress.report(new vscode.LanguageModelTextPart("Done")),
+		);
+		const closed: string[] = [];
+		const logs: Array<{ event: string; data: Record<string, unknown> }> = [];
+		const current = createHarness(root, new FakeBackend(rounds), source, undefined, { terminals: { closeOwner: owner => { closed.push(owner); return 0; } }, log: (event, data) => logs.push({ event, data }) });
+		harness = current;
+		current.webview.receive({ type: "send", text: "Delegate" });
+		await waitFor(() => current.webview.ofType("run").some(message => !message.run.running), "turn end");
+		const sessionId = current.state.get<string>(ACTIVE_SESSION_KEY);
+		assert.ok(sessionId);
+		const stored = await current.store.loadSubagents(sessionId);
+		assert.strictEqual(stored.length, 6);
+		assert.strictEqual(stored.find(entry => entry.description === "First"), undefined, "the oldest auto-kept subagent was evicted");
+		const fresh = stored.find(entry => entry.description === "Second");
+		assert.ok(fresh);
+		assert.strictEqual(fresh.state, "failed");
+		assert.strictEqual(fresh.autoKept, true);
+		const evicted = logs.find(entry => entry.event === "chat.subagent.auto_closed" && entry.data.reason === "limit");
+		assert.ok(evicted);
+		assert.ok(closed.includes(`subagent:${sessionId}/${String(evicted.data.id)}`));
+	});
+
+	test("kept subagent: a background report that finished before Stop arrives once on the next turn", async () => {
+		const options = { models: () => [{ id: "claude::smart", label: "Smart (Claude)", useWhen: "tests" }] };
+		const source = createChatToolSource({ enabledTools: () => [createSubagentTool(options)], groups: () => [], setEnabled: async () => undefined });
+		const backend = new FakeBackend([
+			progress => progress.report(new vscode.LanguageModelToolCallPart("bg", SUBAGENT_TOOL_NAME, { description: "Early", prompt: "Finish early", model: "Smart (Claude)", background: true })),
+			progress => progress.report(new vscode.LanguageModelTextPart("Early background report")),
+			async (_progress, token) => new Promise<void>(resolve => { token.onCancellationRequested(() => resolve()); }),
+			progress => progress.report(new vscode.LanguageModelTextPart("Next done")),
+			progress => progress.report(new vscode.LanguageModelTextPart("Later done")),
+		]);
+		const current = createHarness(root, backend, source);
+		harness = current;
+		current.webview.receive({ type: "send", text: "Delegate" });
+		await waitFor(() => current.webview.ofType("partAdded").some(message => message.part.kind === "subagent" && message.part.status === "done"), "background finished");
+		await waitFor(() => backend.requests.length === 3, "main waits");
+		current.webview.receive({ type: "stop" });
+		await waitFor(() => current.webview.ofType("run").some(message => !message.run.running), "turn stops");
+		current.webview.receive({ type: "send", text: "Next" });
+		await waitFor(() => current.webview.ofType("run").filter(message => !message.run.running).length === 2, "next turn");
+		const nextText = backend.requests[3].messages.filter(message => message.role === vscode.LanguageModelChatMessageRole.User).map(messageText).at(-1) ?? "";
+		assert.ok(nextText.includes("<subagent_reports>"));
+		assert.ok(nextText.includes("Background subagents finished before the Stop; their reports were not collected:"));
+		assert.ok(nextText.includes("Early background report"));
+		assert.match(nextText, /## bg-[0-9a-f]{8} — Early \(ok\)/);
+		current.webview.receive({ type: "send", text: "Later" });
+		await waitFor(() => current.webview.ofType("run").filter(message => !message.run.running).length === 3, "third turn");
+		const laterText = backend.requests[4].messages.filter(message => message.role === vscode.LanguageModelChatMessageRole.User).map(messageText).at(-1) ?? "";
+		assert.ok(!laterText.includes("<subagent_reports>"));
+		assert.ok(!laterText.includes("Early background report"));
+	});
+
+	test("messages a running background subagent and it continues to its report", async () => {
+		const options = { models: () => [{ id: "claude::smart", label: "Smart (Claude)", useWhen: "tests" }] };
+		const gate = deferred();
+		const probe: ChatTool = {
+			name: "probe",
+			description: "Probe.",
+			group: "files",
+			inputSchema: { type: "object", properties: {} },
+			readOnly: true,
+			invoke: async () => {
+				await gate.promise;
+				return "probed";
+			},
+		};
+		const source = createChatToolSource({
+			enabledTools: () => [createSubagentTool(options), createWaitSubagentsTool(options), probe],
+			groups: () => [],
+			setEnabled: async () => undefined,
+		});
+		let bgId = "";
+		const holder: { current?: Harness } = {};
+		const backend = new FakeBackend([
+			progress => progress.report(new vscode.LanguageModelToolCallPart("bg", SUBAGENT_TOOL_NAME, { description: "Background check", prompt: "Do the work", model: "Smart (Claude)", background: true })),
+			progress => progress.report(new vscode.LanguageModelToolCallPart("bg-probe", "probe", {})),
+			async progress => {
+				await waitFor(() => holder.current?.webview.ofType("partAdded").some(message => message.part.kind === "toolResult" && message.part.callId === "bg") === true, "background start result");
+				const active = holder.current;
+				const started = active?.webview.ofType("partAdded").map(message => message.part).find(part => part.kind === "toolResult" && part.callId === "bg");
+				const found = started?.kind === "toolResult" ? /bg-[0-9a-f]{8}/.exec(started.text)?.[0] : undefined;
+				if (!active || !found) {
+					throw new Error("the background subagent did not start");
+				}
+				bgId = found;
+				progress.report(new vscode.LanguageModelToolCallPart("send", SUBAGENT_TOOL_NAME, { subagentId: bgId, prompt: "Wrap up and report" }));
+			},
+			progress => progress.report(new vscode.LanguageModelToolCallPart("wait", WAIT_SUBAGENTS_TOOL_NAME, {})),
+			progress => progress.report(new vscode.LanguageModelTextPart("Background report")),
+			progress => progress.report(new vscode.LanguageModelTextPart("Main done")),
+		]);
+		const current = createHarness(root, backend, source);
+		holder.current = current;
+		harness = current;
+		current.webview.receive({ type: "send", text: "Delegate" });
+		try {
+			await waitFor(() => current.webview.ofType("partAdded").some(message => message.part.kind === "toolResult" && message.part.callId === "send"), "send result");
+		} finally {
+			gate.resolve();
+		}
+		await waitFor(() => current.webview.ofType("run").some(message => !message.run.running), "turn end");
+		assert.ok(bgId);
+		const results = current.webview.ofType("partAdded").map(message => message.part).filter(part => part.kind === "toolResult");
+		const sendResult = results.find(part => part.kind === "toolResult" && part.callId === "send");
+		assert.ok(sendResult?.kind === "toolResult" && !sendResult.isError);
+		assert.strictEqual(sendResult.text, `Sent to ${bgId}. It reads the message after its current step and keeps working; its report arrives as usual (wait_subagents).`);
+		const waitResult = results.find(part => part.kind === "toolResult" && part.callId === "wait");
+		assert.ok(waitResult?.kind === "toolResult" && !waitResult.isError);
+		assert.ok(waitResult.text.includes(`## ${bgId} — Background check (ok)`));
+		assert.ok(waitResult.text.includes("Background report"));
+		const messageRequest = backend.requests.find(request => request.messages.some(message => messageText(message).includes("Message from the agent that started you")));
+		assert.ok(messageRequest);
+		assert.ok(messageRequest.messages.some(message => messageText(message).includes("Message from the agent that started you:\n\nWrap up and report")));
+		const card = current.webview.ofType("partAdded").map(message => message.part).find(part => part.kind === "subagent" && part.callId === "bg");
+		assert.ok(card?.kind === "subagent" && card.status === "done");
+		assert.ok(card.steps.some(step => step.kind === "notice" && step.text === "Message from the parent agent: Wrap up and report"));
+		assert.strictEqual(card.totalSteps, card.steps.length);
+		assert.ok(current.webview.ofType("textDelta").map(message => message.text).join("").includes("Main done"));
+	});
+
+	test("stopSubagent stops only one running subagent and the parent keeps working", async () => {
+		const options = { models: () => [{ id: "claude::smart", label: "Smart (Claude)", useWhen: "tests" }] };
+		const source = createChatToolSource({ enabledTools: () => [createSubagentTool(options)], groups: () => [], setEnabled: async () => undefined });
+		const keepGate = deferred();
+		const logs: Array<{ event: string; data: Record<string, unknown> }> = [];
+		const backend = new FakeBackend([
+			progress => {
+				progress.report(new vscode.LanguageModelToolCallPart("stop-me", SUBAGENT_TOOL_NAME, { description: "One", prompt: "Work one", model: "Smart (Claude)" }));
+				progress.report(new vscode.LanguageModelToolCallPart("keep-going", SUBAGENT_TOOL_NAME, { description: "Two", prompt: "Work two", model: "Smart (Claude)" }));
+			},
+			async (_progress, token) => new Promise<void>(resolve => { token.onCancellationRequested(() => resolve()); }),
+			async progress => { await keepGate.promise; progress.report(new vscode.LanguageModelTextPart("Kept report")); },
+			progress => progress.report(new vscode.LanguageModelTextPart("Main done")),
+		]);
+		const current = createHarness(root, backend, source, undefined, { log: (event, data) => logs.push({ event, data }) });
+		harness = current;
+		current.webview.receive({ type: "send", text: "Delegate" });
+		await waitFor(() => backend.requests.length === 3, "both subagents start");
+		const sessionId = current.state.get<string>(ACTIVE_SESSION_KEY);
+		assert.ok(sessionId);
+		let keptId: string;
+		try {
+			current.webview.receive({ type: "stopSubagent", sessionId, callId: "stop-me" });
+			await waitFor(() => current.webview.ofType("partAdded").some(message => message.part.kind === "toolResult" && message.part.callId === "stop-me"), "stopped subagent result");
+			const stopped = current.webview.ofType("partAdded").map(message => message.part).find(part => part.kind === "toolResult" && part.callId === "stop-me");
+			assert.ok(stopped?.kind === "toolResult" && stopped.isError);
+			assert.ok(stopped.text.startsWith("The user stopped this subagent."));
+			const kept = /Subagent (sa-[0-9a-f]{4}) keeps its conversation/.exec(stopped.text)?.[1];
+			assert.ok(kept);
+			keptId = kept;
+			assert.ok(stopped.text.includes(`Subagent ${keptId} keeps its conversation`));
+			assert.ok(!current.webview.ofType("partAdded").some(message => message.part.kind === "toolResult" && message.part.callId === "keep-going"), "the other subagent keeps running");
+		} finally {
+			keepGate.resolve();
+		}
+		await waitFor(() => current.webview.ofType("run").some(message => !message.run.running), "turn end");
+		const keptResult = current.webview.ofType("partAdded").map(message => message.part).find(part => part.kind === "toolResult" && part.callId === "keep-going");
+		assert.ok(keptResult?.kind === "toolResult" && !keptResult.isError);
+		assert.ok(keptResult.text.includes("Kept report"));
+		assert.ok(current.webview.ofType("textDelta").map(message => message.text).join("").includes("Main done"));
+		assert.ok(logs.some(entry => entry.event === "chat.subagent.user_stopped" && entry.data.callId === "stop-me"));
+		const stored = await current.store.loadSubagents(sessionId);
+		const entry = stored.find(candidate => candidate.id === keptId);
+		assert.ok(entry);
+		assert.strictEqual(entry.state, "stopped");
+		assert.strictEqual(entry.autoKept, true);
+		assert.strictEqual(entry.report, "Stopped by the user.");
+		assert.ok(current.webview.ofType("subagents").flatMap(message => message.subagents).some(agent => agent.id === keptId && agent.status === "stopped"));
+	});
+
+	test("stopSubagent on a background subagent reports an error with the kept id", async () => {
+		const options = { models: () => [{ id: "claude::smart", label: "Smart (Claude)", useWhen: "tests" }] };
+		const source = createChatToolSource({ enabledTools: () => [createSubagentTool(options), createWaitSubagentsTool(options)], groups: () => [], setEnabled: async () => undefined });
+		const logs: Array<{ event: string; data: Record<string, unknown> }> = [];
+		const backend = new FakeBackend([
+			progress => progress.report(new vscode.LanguageModelToolCallPart("bg", SUBAGENT_TOOL_NAME, { description: "Background check", prompt: "Do the background work", model: "Smart (Claude)", background: true })),
+			async (_progress, token) => new Promise<void>(resolve => { token.onCancellationRequested(() => resolve()); }),
+			progress => progress.report(new vscode.LanguageModelToolCallPart("wait", WAIT_SUBAGENTS_TOOL_NAME, {})),
+			progress => progress.report(new vscode.LanguageModelTextPart("Main done")),
+		]);
+		const current = createHarness(root, backend, source, undefined, { log: (event, data) => logs.push({ event, data }) });
+		harness = current;
+		current.webview.receive({ type: "send", text: "Delegate" });
+		await waitFor(() => current.webview.ofType("partAdded").some(message => message.part.kind === "toolResult" && message.part.callId === "bg"), "background started");
+		const started = current.webview.ofType("partAdded").map(message => message.part).find(part => part.kind === "toolResult" && part.callId === "bg");
+		const bgId = started?.kind === "toolResult" ? /bg-[0-9a-f]{8}/.exec(started.text)?.[0] : undefined;
+		assert.ok(bgId);
+		const sessionId = current.state.get<string>(ACTIVE_SESSION_KEY);
+		assert.ok(sessionId);
+		current.webview.receive({ type: "stopSubagent", sessionId, callId: "bg" });
+		await waitFor(() => current.webview.ofType("run").some(message => !message.run.running), "turn end");
+		const waitResult = current.webview.ofType("partAdded").map(message => message.part).find(part => part.kind === "toolResult" && part.callId === "wait");
+		assert.ok(waitResult?.kind === "toolResult" && !waitResult.isError);
+		assert.ok(waitResult.text.startsWith(`## ${bgId} — Background check (error)\nThe user stopped this subagent. Subagent ${bgId} keeps its conversation`));
+		assert.ok(current.webview.ofType("textDelta").map(message => message.text).join("").includes("Main done"));
+		assert.ok(logs.some(entry => entry.event === "chat.subagent.user_stopped" && entry.data.callId === "bg" && entry.data.subagentId === bgId));
+		const stored = await current.store.loadSubagents(sessionId);
+		const entry = stored.find(candidate => candidate.id === bgId);
+		assert.ok(entry);
+		assert.strictEqual(entry.state, "stopped");
+		assert.strictEqual(entry.autoKept, true);
+		assert.strictEqual(entry.report, "Stopped by the user.");
+		assert.ok(current.webview.ofType("subagents").flatMap(message => message.subagents).some(agent => agent.id === bgId && agent.status === "stopped"));
+	});
+
+	test("stopSubagent by subagentId stops a running open subagent and keeps it open", async () => {
+		const options = { models: () => [{ id: "claude::smart", label: "Smart (Claude)", useWhen: "tests" }] };
+		const source = createChatToolSource({ enabledTools: () => [createSubagentTool(options)], groups: () => [], setEnabled: async () => undefined });
+		const logs: Array<{ event: string; data: Record<string, unknown> }> = [];
+		const backend = new FakeBackend([
+			progress => progress.report(new vscode.LanguageModelToolCallPart("open", SUBAGENT_TOOL_NAME, { description: "Check", prompt: "First task", model: "Smart (Claude)", keepOpen: true })),
+			async (_progress, token) => new Promise<void>(resolve => { token.onCancellationRequested(() => resolve()); }),
+			progress => progress.report(new vscode.LanguageModelTextPart("Main done")),
+		]);
+		const current = createHarness(root, backend, source, undefined, { log: (event, data) => logs.push({ event, data }) });
+		harness = current;
+		current.webview.receive({ type: "send", text: "Delegate" });
+		await waitFor(() => backend.requests.length === 2, "subagent request");
+		await waitFor(() => current.webview.ofType("subagents").some(message => message.subagents.some(agent => agent.status === "running")), "running subagent view");
+		const running = current.webview.ofType("subagents").flatMap(message => message.subagents).find(agent => agent.status === "running");
+		assert.ok(running);
+		const sessionId = current.state.get<string>(ACTIVE_SESSION_KEY);
+		assert.ok(sessionId);
+		current.webview.receive({ type: "stopSubagent", sessionId, subagentId: running.id });
+		await waitFor(() => current.webview.ofType("run").some(message => !message.run.running), "turn end");
+		const openResult = current.webview.ofType("partAdded").map(message => message.part).find(part => part.kind === "toolResult" && part.callId === "open");
+		assert.ok(openResult?.kind === "toolResult" && openResult.isError);
+		assert.ok(openResult.text.startsWith("The user stopped this subagent."));
+		assert.ok(openResult.text.includes(`Subagent ${running.id} is still open; send it a follow-up or close it with close_subagent.`));
+		assert.ok(!openResult.text.includes("keeps its conversation"));
+		assert.ok(current.webview.ofType("textDelta").map(message => message.text).join("").includes("Main done"));
+		assert.ok(logs.some(entry => entry.event === "chat.subagent.user_stopped" && entry.data.callId === "open" && entry.data.subagentId === running.id));
+		const stored = await current.store.loadSubagents(sessionId);
+		assert.strictEqual(stored.length, 1);
+		assert.strictEqual(stored[0].id, running.id);
+		assert.strictEqual(stored[0].state, "stopped");
+		assert.strictEqual(stored[0].autoKept, undefined);
+		assert.strictEqual(stored[0].report, "Stopped by the user.");
+		assert.ok(current.webview.ofType("subagents").flatMap(message => message.subagents).some(agent => agent.id === running.id && agent.status === "stopped"));
 	});
 
 	test("runs a subagent and gives the parent only its report", async () => {
@@ -5545,19 +6033,24 @@ suite("chat controller remote viewers", () => {
 		const backend = new FakeBackend([
 			progress => progress.report(new vscode.LanguageModelToolCallPart("remote-task", SUBAGENT_TOOL_NAME, { description: "Fix B", prompt: "Fix it in B", project: "B", model: "Model One", keepOpen: true })),
 			progress => progress.report(new vscode.LanguageModelToolCallPart("close", CLOSE_SUBAGENT_TOOL_NAME, { subagentId: "remote:pk:chat-9" })),
+			progress => progress.report(new vscode.LanguageModelToolCallPart("remote-follow", SUBAGENT_TOOL_NAME, { subagentId: "remote:pk:chat-9", prompt: "Check again" })),
 			textRound("All done"),
 		]);
 		const current = start(backend, source, { remoteTasks });
 		current.webview.receive({ type: "send", text: "Delegate to B" });
 		await waitFor(() => current.webview.ofType("run").some(message => !message.run.running), "turn ends");
-		assert.strictEqual(calls.length, 1);
+		assert.strictEqual(calls.length, 2);
 		assert.strictEqual(calls[0].callId, "remote-task");
 		assert.strictEqual(calls[0].request.project, "B");
 		assert.strictEqual(calls[0].request.remoteModel, "Model One");
 		assert.strictEqual(calls[0].request.keepOpen, true);
+		assert.strictEqual(calls[1].callId, "remote-follow");
+		assert.strictEqual(calls[1].request.subagentId, "remote:pk:chat-9");
+		assert.strictEqual(calls[1].request.prompt, "Check again");
 		const results = current.webview.ofType("partAdded").map(message => message.part);
 		assert.ok(results.some(part => part.kind === "toolResult" && part.callId === "remote-task" && part.text.includes("Fixed in B")));
 		assert.ok(results.some(part => part.kind === "toolResult" && part.callId === "close" && part.text.includes("Closed remote:pk:chat-9")));
+		assert.ok(results.some(part => part.kind === "toolResult" && part.callId === "remote-follow" && part.text.includes("Fixed in B")));
 		assert.deepStrictEqual(closed, ["remote:pk:chat-9"]);
 		const card = results.find(part => part.kind === "subagent");
 		assert.ok(card && card.kind === "subagent" && card.status === "done" && card.modelName === "Model One · B" && card.subagentId === "remote:pk:chat-9");

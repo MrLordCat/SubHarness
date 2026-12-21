@@ -12,6 +12,21 @@ export interface AgentTurnSink {
 	usage(usage: ChatUsage, totals: ChatUsageTotals): void;
 	/** Cache counters of a provider prompt that reports them apart from context usage. */
 	promptCache?(cache: ChatPromptCache, totals: ChatUsageTotals): void;
+	/** Runs right before each request, e.g. to snapshot what a failed request may add. */
+	roundStart?(): void;
+	/** Runs before a request is sent again after a transient network error, once its partial parts are removed. */
+	roundRetry?(info: AgentTurnRetryInfo): void;
+}
+
+/** One repeated request after a transient network error. */
+export interface AgentTurnRetryInfo {
+	/** 1-based retry attempt. */
+	attempt: number;
+	/** How many retries this request allows. */
+	of: number;
+	delayMs: number;
+	/** The error's message. */
+	message: string;
 }
 
 export interface ChatToolExecutor {
@@ -46,13 +61,80 @@ export interface AgentTurnRequest {
 	 * so from then on the requests render it instead of the loop's own copy, which leaves out the subagent cards.
 	 */
 	message?: () => ChatMessage;
+	/** Extra attempts of one request after a transient network error; 0 (default) keeps a failed request failed. */
+	transientRetries?: number;
+	/** Delays before the retries, in ms; TRANSIENT_RETRY_DELAYS_MS when absent. */
+	retryDelays?: readonly number[];
 }
 
 export const MAX_TOOL_RESULT_CHARS = 200_000;
 
+/** Delays before each repeated request after a transient network error. */
+export const TRANSIENT_RETRY_DELAYS_MS: readonly number[] = [2_000, 8_000, 20_000];
+
 /** A chat turn runs until the model stops calling tools or the user presses Stop. */
 const DEFAULT_MAX_ROUNDS = Number.POSITIVE_INFINITY;
 const TRUNCATION_NOTE = "\n\n[Tool result truncated.]";
+const TRANSIENT_NETWORK_ERROR = /\bterminated\b|ECONNRESET|ECONNREFUSED|ETIMEDOUT|EPIPE|EAI_AGAIN|ENOTFOUND|socket hang up|fetch failed|other side closed|UND_ERR_|network error|\b50[234]\b|overloaded/i;
+/** Auth, payment, limit and context-length errors fail fast: repeating them only hides the real error. */
+const PERMANENT_FAILURE = /limit|quota|balance|payment|\b40[123]\b|unauthori[sz]ed|forbidden|context length|too long/i;
+
+function errorTexts(error: unknown, depth = 0): string[] {
+	if (error === undefined || error === null || depth > 5) {
+		return [];
+	}
+	if (typeof error === "string") {
+		return [error];
+	}
+	if (typeof error !== "object") {
+		return [String(error)];
+	}
+	const record = error as { message?: unknown; code?: unknown; cause?: unknown };
+	const texts: string[] = [];
+	if (typeof record.message === "string" && record.message) {
+		texts.push(record.message);
+	}
+	if (typeof record.code === "string" && record.code) {
+		texts.push(record.code);
+	}
+	if (record.cause !== undefined) {
+		texts.push(...errorTexts(record.cause, depth + 1));
+	}
+	return texts.length > 0 ? texts : [String(error)];
+}
+
+/** True for a dropped connection, a reset or an overloaded server; false for cancellation, limits and auth errors. */
+export function isTransientNetworkError(error: unknown): boolean {
+	const text = errorTexts(error).join(" | ");
+	return TRANSIENT_NETWORK_ERROR.test(text) && !PERMANENT_FAILURE.test(text);
+}
+
+function isCancellation(error: unknown): boolean {
+	return error instanceof vscode.CancellationError || (error instanceof Error && error.name === "CancellationError");
+}
+
+function waitForRetry(delayMs: number, token: vscode.CancellationToken): Promise<void> {
+	if (token.isCancellationRequested) {
+		return Promise.reject(new vscode.CancellationError());
+	}
+	if (!(delayMs > 0)) {
+		return Promise.resolve();
+	}
+	return new Promise<void>((resolve, reject) => {
+		let subscription: vscode.Disposable | undefined;
+		const timer = setTimeout(() => {
+			subscription?.dispose();
+			subscription = undefined;
+			resolve();
+		}, delayMs);
+		subscription = token.onCancellationRequested(() => {
+			clearTimeout(timer);
+			subscription?.dispose();
+			subscription = undefined;
+			reject(new vscode.CancellationError());
+		});
+	});
+}
 const THINKING_PART = (vscode as unknown as Record<string, unknown>)["LanguageModelThinkingPart"] as
 	(new (value: string | string[], id?: string) => vscode.LanguageModelResponsePart) | undefined;
 
@@ -146,6 +228,8 @@ export async function runAgentTurn(request: AgentTurnRequest): Promise<{ rounds:
 	const completed: ChatUsageTotals = { requests: 0, promptTokens: 0, cachedTokens: 0, completionTokens: 0, cacheReported: 0, cachedPromptTokens: 0 };
 	let roundUsage: ChatUsage | undefined;
 	let stored = false;
+	const maxRetries = Math.max(0, Math.floor(request.transientRetries ?? 0));
+	const retryDelays = request.retryDelays && request.retryDelays.length > 0 ? request.retryDelays : TRANSIENT_RETRY_DELAYS_MS;
 	for (let round = 1; round <= maxRounds; round++) {
 		if (request.token.isCancellationRequested) {
 			throw new vscode.CancellationError();
@@ -226,14 +310,38 @@ export async function runAgentTurn(request: AgentTurnRequest): Promise<{ rounds:
 				}
 			},
 		};
-		const conversation = [...request.history, stored && request.message ? request.message() : assistant];
-		// Until a model answers after the newest compaction, its native session still holds the history from before.
-		const reset = historyResetPending(conversation) ? { [HISTORY_RESET_OPTION]: true } : {};
-		await request.backend.provideLanguageModelChatResponse(request.model, toLanguageModelMessages(conversation, { system: request.system, imageInput: request.model.capabilities?.imageInput === true }), {
-			toolMode: vscode.LanguageModelChatToolMode.Auto,
-			tools: request.tools.tools,
-			modelOptions: { ...request.modelOptions, ...reset, _conversationId: request.conversationId, _turnIndex: request.turn, [LIMIT_SIGNAL_OPTION]: true, [PROMPT_CACHE_OPTION]: true },
-		}, progress, request.token);
+		for (let attempt = 0; ; attempt++) {
+			if (request.token.isCancellationRequested) {
+				throw new vscode.CancellationError();
+			}
+			request.sink.roundStart?.();
+			const partsBefore = parts.length;
+			const conversation = [...request.history, stored && request.message ? request.message() : assistant];
+			// Until a model answers after the newest compaction, its native session still holds the history from before.
+			const reset = historyResetPending(conversation) ? { [HISTORY_RESET_OPTION]: true } : {};
+			try {
+				await request.backend.provideLanguageModelChatResponse(request.model, toLanguageModelMessages(conversation, { system: request.system, imageInput: request.model.capabilities?.imageInput === true }), {
+					toolMode: vscode.LanguageModelChatToolMode.Auto,
+					tools: request.tools.tools,
+					modelOptions: { ...request.modelOptions, ...reset, _conversationId: request.conversationId, _turnIndex: request.turn, [LIMIT_SIGNAL_OPTION]: true, [PROMPT_CACHE_OPTION]: true },
+				}, progress, request.token);
+				break;
+			} catch (error) {
+				if (request.token.isCancellationRequested || isCancellation(error) || attempt >= maxRetries || !isTransientNetworkError(error)) {
+					throw error;
+				}
+				const retry = attempt + 1;
+				const delayMs = retryDelays[Math.min(retry - 1, retryDelays.length - 1)] ?? 0;
+				// The failed attempt's stream is replayed in full: its partial parts must not reach the next request.
+				parts.length = partsBefore;
+				calls.length = 0;
+				roundCache.length = 0;
+				roundUsage = undefined;
+				signalledText = "";
+				request.sink.roundRetry?.({ attempt: retry, of: maxRetries, delayMs, message: error instanceof Error ? error.message : String(error) });
+				await waitForRetry(delayMs, request.token);
+			}
+		}
 		if (roundUsage) {
 			addUsage(completed, roundUsage);
 		}

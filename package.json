@@ -24,7 +24,7 @@
 		"type": "git",
 		"url": "https://github.com/MrLordCat/SubHarness.git"
 	},
-	"version": "2.3.1",
+	"version": "2.3.2",
 	"engines": {
 		"vscode": "^1.131.0",
 		"node": ">=20"
@@ -589,7 +589,7 @@
 				},
 				"llamacpp.claudeResumeFallbackMaxUsagePercent": {
 					"type": "number",
-					"default": 80,
+					"default": 95,
 					"minimum": 0,
 					"maximum": 100,
 					"description": "Maximum fresh Claude five-hour usage percentage below which safe mode may automatically cold-replay after resume failure."
@@ -871,7 +871,7 @@
 					"default": 1200000,
 					"minimum": 0,
 					"maximum": 1200000,
-					"description": "Maximum time a chat request can wait for the local llama.cpp request slot. Set to 0 to wait indefinitely."
+					"description": "Maximum time a chat request can wait for a request slot: a local llama.cpp server takes one request at a time, DeepSeek, OpenCode and API profiles four at once. Set to 0 to wait indefinitely."
 				},
 				"llamacpp.transientRetryMaxAttempts": {
 					"type": "number",

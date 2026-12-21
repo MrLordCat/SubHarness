@@ -44,4 +44,28 @@ suite("Background subagents", () => {
 		assert.strictEqual(background.takeNotes(), "[Background subagent bg-2 finished; collect its report with wait_subagents.]");
 		assert.strictEqual(background.takeNotes(), "");
 	});
+
+	test("kept subagents: undeliveredFinished returns only ok and error reports once", async () => {
+		const finishReport = startTask("bg-ok", "subagent:ok");
+		let failError!: (error: Error) => void;
+		background.start(() => ({ id: "bg-error", description: "review", owner: "subagent:error", run: () => new Promise<string>((_resolve, reject) => { failError = reject; }) }), source.token);
+		let failCancelled!: (error: Error) => void;
+		background.start(() => ({ id: "bg-cancelled", description: "review", owner: "subagent:cancelled", run: () => new Promise<string>((_resolve, reject) => { failCancelled = reject; }) }), source.token);
+		finishReport("ok report");
+		failError(new Error("error report"));
+		failCancelled(new vscode.CancellationError());
+		await background.settled();
+
+		const reports = background.undeliveredFinished();
+		assert.strictEqual(reports.length, 2);
+		assert.ok(reports.some(report => report === "## bg-ok — review (ok)\nok report"));
+		assert.ok(reports.some(report => report === "## bg-error — review (error)\nerror report"));
+		assert.ok(!reports.some(report => report.includes("bg-cancelled")));
+		assert.deepStrictEqual(background.undeliveredFinished(), [], "reports are marked delivered");
+
+		const finishLater = startTask("bg-later", "subagent:later");
+		finishLater("later report");
+		await background.settled();
+		assert.deepStrictEqual(background.undeliveredFinished(), ["## bg-later — review (ok)\nlater report"]);
+	});
 });

@@ -1,5 +1,61 @@
 # Changelog
 
+## 2.3.2 - 2026-12-21
+
+- Fixed: parallel subagents on DeepSeek, OpenCode and API profiles waited for
+  each other and for the chat: every HTTP request went through the single
+  request slot meant for a local llama.cpp server. Each source now has its own
+  lane: a local server still takes one request at a time, a remote API up to
+  four at once. Queue log events name the lane.
+- Added: a subagent that is stopped or fails keeps its conversation under its
+  id (`sa-…`, or the `bg-…` id of a background run). The next requests list it
+  in `<open_subagents>` as stopped or failed with its last step, so the main
+  agent can tell it to continue, or to stop and report what it has done,
+  instead of starting the work again. One nobody addresses closes after three
+  turns; at the limit of six open subagents the oldest kept one gives way.
+  Background reports that finished before a **Stop** arrive with the next
+  message instead of being dropped.
+- Added: the main agent can send a running subagent a message (`subagent`
+  with its id); the subagent reads it after its current step and keeps
+  working. **Stop** on a running subagent's card or in **Open subagents** stops
+  only that subagent; the main agent keeps working and is told which id to
+  continue.
+- Fixed: agent commands in PowerShell failed with a stray `с` in front
+  (`сecho`, `сrg`) on a Russian keyboard layout: VS Code clears a non-empty
+  prompt with Ctrl+C, which PSReadLine typed as `с`. The terminal's first
+  command now binds Ctrl+Shift+F12 to clear the prompt line, and the tool
+  presses it before every command; the localized Ctrl+C cancels the line too.
+  A result names characters the shell still received in front of a command.
+- Fixed: a terminal kept busy by a command the tool did not start (the rest of
+  a broken multi-line command) blocked a subagent until "All 4 … terminals are
+  busy". After a quiet minute it counts as hung and is replaced, and at the
+  limit the oldest idle terminal gives way.
+- Changed: agent terminals no longer jump to the front on every command; they
+  open in the terminal list. Only a terminal whose shell integration does not
+  start while hidden is shown, once.
+- Fixed: a long subagent run grew to 250–430K tokens, the provider compacted
+  every request and the prompt cache broke. A running subagent now replaces
+  its own older tool results with stubs once its request passes half its
+  model's input window, or the chat budget when that is lower.
+- Fixed: with `llamacpp.deepSeekCompactionSummary` on and an empty DeepSeek
+  balance, every compaction called the DeepSeek API and got 402. After a 401,
+  402 or 403 the summary pauses for 30 minutes
+  (`chat.compaction.deepseek_summary.paused`).
+- Fixed: a dropped connection (`terminated`, `ECONNRESET`, 502–504) ended a
+  subagent run. The request is repeated up to three times, after 2, 8 and 20
+  seconds; limit, payment and auth errors still fail at once.
+- Fixed: a subagent card stopped at "200 steps" in a long run; it now counts
+  every step and shows the newest 200.
+- Fixed: a Codex CLI update deleted the version the running app-server still
+  used (its `codex-code-mode-host.exe`), and Codex subagents had no tools until
+  a reload. The update now keeps the version in use; the next update removes
+  it.
+- Changed: `llamacpp.claudeResumeFallbackMaxUsagePercent` now defaults to 95
+  (was 80). When a Claude durable session could not be resumed (`safe` mode),
+  the replay guard blocked even a one-message recovery once five-hour usage
+  reached 80%, and the chat stopped with 20% of its window left. The remaining
+  quota now stays usable; the setting still accepts 0–100.
+
 ## 2.3.1 (stable release) - 2026-12-16
 
 - Changed: Codex and Claude no longer have an "active account". Every

@@ -44,6 +44,9 @@ function terminalMaxChars(value: number | undefined, fallback: number, resultCha
 export function formatTerminalSnapshot(snapshot: CocoTerminalSnapshot, limit: number): string {
 	const state = snapshot.exitCode === undefined ? snapshot.state : `${snapshot.state}, exit code ${snapshot.exitCode}`;
 	const lines = [`Terminal: ${snapshot.terminalName} (terminalId: ${snapshot.terminalId})`, `State: ${state}`];
+	if (snapshot.strayInput) {
+		lines.push(`Note: the shell received "${snapshot.strayInput}" in front of this command (input left in the terminal), so its first statement probably failed. Check the output; run the command again if needed — the input line is cleared before every command.`);
+	}
 	if (snapshot.state === "waiting for input") { lines.push("The command is waiting for input. Answer with send_to_terminal, or interrupt it with send_to_terminal { interrupt: true }."); }
 	if (snapshot.state === "running" && snapshot.notStarted) {
 		lines.push("The shell has not started the command. It probably waits for the rest of it (a `>>` prompt after unbalanced quotes or brackets). "

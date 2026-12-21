@@ -365,7 +365,7 @@ suite("Claude subscription provider", () => {
 			maxCumulativeInputTokens: 10_000_000,
 			resumeFallbackPolicy: "safe",
 			resumeFallbackMaxInputTokens: 256_000,
-			resumeFallbackMaxUsagePercent: 80,
+			resumeFallbackMaxUsagePercent: 95,
 		});
 		assert.deepStrictEqual(resolveClaudeSafetySettings({
 			maxAgentTurns: 0,
@@ -398,6 +398,15 @@ suite("Claude subscription provider", () => {
 		assert.strictEqual(resolveClaudeResumeFallbackDecision({
 			policy: "safe", estimatedInputTokens: 32_000, maxInputTokens: 64_000,
 			usagePercent: 80, usageSnapshotAgeMs: 1_000, maxUsagePercent: 80,
+		}).reason, "usage_limit");
+		// The default guard lets a chat keep going on its remaining quota and stops replay at 95%.
+		assert.strictEqual(resolveClaudeResumeFallbackDecision({
+			policy: "safe", estimatedInputTokens: 32_000, maxInputTokens: 64_000,
+			usagePercent: 94, usageSnapshotAgeMs: 1_000, maxUsagePercent: 95,
+		}).allowed, true);
+		assert.strictEqual(resolveClaudeResumeFallbackDecision({
+			policy: "safe", estimatedInputTokens: 32_000, maxInputTokens: 64_000,
+			usagePercent: 95, usageSnapshotAgeMs: 1_000, maxUsagePercent: 95,
 		}).reason, "usage_limit");
 		assert.deepStrictEqual(resolveClaudeResumeFallbackDecision({
 			policy: "safe", estimatedInputTokens: 32_000, maxInputTokens: 64_000,

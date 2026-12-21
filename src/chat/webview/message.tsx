@@ -844,20 +844,38 @@ function SubagentCard({ input, result, part, liveRun, running, messageId, store 
 	const description = run?.description || parsed.description;
 	const model = run?.modelName || parsed.model;
 	const elapsed = run ? run.durationMs ?? Math.max(0, now - run.startedAt) : 0;
-	const steps = run ? `${run.steps.length} ${run.steps.length === 1 ? "step" : "steps"}` : "0 steps";
+	const totalSteps = run ? run.totalSteps ?? run.steps.length : 0;
+	const steps = run
+		? `${totalSteps} ${totalSteps === 1 ? "step" : "steps"}${totalSteps > run.steps.length ? ` (last ${run.steps.length} shown)` : ""}`
+		: "0 steps";
 	const meta = run ? `${steps} · ${formatDuration(elapsed)}` : running ? "Starting…" : "No run yet";
 	const progress = subagentProgress(run, result);
 	return (
 		<div class={`subagent-card subagent-${status}`}>
-			<button type="button" class="subagent-toggle" aria-expanded={open} onClick={() => setOpen(value => !value)}>
-				<span class="subagent-glyph" aria-hidden="true">{subagentGlyph(status)}</span>
-				<span class="subagent-label">Subagent</span>
-				{run?.subagentId ? <span class="subagent-model" title="Open subagent: send it follow-ups with this id">{run.subagentId}</span> : null}
-				{model ? <span class="subagent-model">{model}</span> : null}
-				{description ? <span class="subagent-desc" title={description}>{description}</span> : null}
-				<span class="subagent-meta">{meta}</span>
-				<span class="subagent-chevron" aria-hidden="true">{open ? "▾" : "▸"}</span>
-			</button>
+			<div class="subagent-head">
+				<button type="button" class="subagent-toggle" aria-expanded={open} onClick={() => setOpen(value => !value)}>
+					<span class="subagent-glyph" aria-hidden="true">{subagentGlyph(status)}</span>
+					<span class="subagent-label">Subagent</span>
+					{run?.subagentId ? <span class="subagent-model" title="Open subagent: send it follow-ups with this id">{run.subagentId}</span> : null}
+					{model ? <span class="subagent-model">{model}</span> : null}
+					{description ? <span class="subagent-desc" title={description}>{description}</span> : null}
+					<span class="subagent-meta">{meta}</span>
+					<span class="subagent-chevron" aria-hidden="true">{open ? "▾" : "▸"}</span>
+				</button>
+				{status === "running" && run && !run.remote ? (
+					<button
+						type="button"
+						class="subagent-stop"
+						title="Stop this subagent; the main agent keeps working"
+						aria-label={`Stop this subagent; the main agent keeps working: ${description || "Subagent"}`}
+						onClick={() => {
+							if (store.session) {
+								postMessage({ type: "stopSubagent", sessionId: store.session.id, callId: run.callId });
+							}
+						}}
+					>Stop</button>
+				) : null}
+			</div>
 			<div class="subagent-sub" title={progress}>{progress}</div>
 			{open ? (
 				<div class="subagent-body">

@@ -12,6 +12,13 @@ export interface ChatRequestSlotLease {
 	release(): void;
 }
 
+export interface SerialRequestQueueOptions {
+	/** Concurrent slots granted before requests queue; defaults to 1. */
+	maxActive?: number;
+	/** Queue name carried by every event and named in the timeout error. */
+	lane?: string;
+}
+
 export type SerialRequestQueueEvent =
 	| {
 		  type: "wait";
@@ -19,17 +26,20 @@ export type SerialRequestQueueEvent =
 		  activeRequests: number;
 		  queueLength: number;
 		  queueTimeoutMs: number;
+		  lane?: string;
 	  }
 	| {
 		  type: "acquired";
 		  requestId: string;
 		  waitMs: number;
 		  queueLength: number;
+		  lane?: string;
 	  }
 	| {
 		  type: "released";
 		  requestId: string;
 		  queueLength: number;
+		  lane?: string;
 	  };
 
 interface QueueWaiter {
@@ -43,10 +53,19 @@ interface QueueWaiter {
 }
 
 export class SerialRequestQueue {
-	private activeRequestId: string | undefined;
+	private readonly maxActive: number;
+	private readonly lane: string | undefined;
+	private readonly activeRequestIds = new Set<string>();
 	private readonly waiters: QueueWaiter[] = [];
 
-	constructor(private readonly onEvent?: (event: SerialRequestQueueEvent) => void) {}
+	constructor(
+		private readonly onEvent?: (event: SerialRequestQueueEvent) => void,
+		options?: SerialRequestQueueOptions
+	) {
+		const maxActive = options?.maxActive ?? 1;
+		this.maxActive = Number.isFinite(maxActive) ? Math.max(1, Math.floor(maxActive)) : 1;
+		this.lane = options?.lane;
+	}
 
 	acquire(
 		requestId: string,
@@ -58,15 +77,15 @@ export class SerialRequestQueue {
 			return Promise.reject(createCancellationError());
 		}
 
-		if (this.activeRequestId === undefined) {
+		if (this.activeRequestIds.size < this.maxActive) {
 			return Promise.resolve(this.createLease(requestId, 0));
 		}
 
 		const queuedAt = Date.now();
-		this.onEvent?.({
+		this.emit({
 			type: "wait",
 			requestId,
-			activeRequests: 1,
+			activeRequests: this.activeRequestIds.size,
 			queueLength: this.waiters.length + 1,
 			queueTimeoutMs,
 		});
@@ -97,7 +116,11 @@ export class SerialRequestQueue {
 
 			if (queueTimeoutMs > 0) {
 				waiter.timeoutHandle = setTimeout(() => {
-					rejectWaiter(new Error(`Timed out waiting ${queueTimeoutMs}ms for local llama.cpp request slot`));
+					rejectWaiter(
+						new Error(
+							`Timed out waiting ${queueTimeoutMs}ms for a request slot of ${this.lane ?? "the local server"}`
+						)
+					);
 				}, queueTimeoutMs);
 			}
 
@@ -108,10 +131,10 @@ export class SerialRequestQueue {
 	}
 
 	private createLease(requestId: string, waitMs: number): ChatRequestSlotLease {
-		this.activeRequestId = requestId;
+		this.activeRequestIds.add(requestId);
 		let released = false;
 
-		this.onEvent?.({
+		this.emit({
 			type: "acquired",
 			requestId,
 			waitMs,
@@ -131,12 +154,11 @@ export class SerialRequestQueue {
 	}
 
 	private release(requestId: string): void {
-		if (this.activeRequestId !== requestId) {
+		if (!this.activeRequestIds.delete(requestId)) {
 			return;
 		}
 
-		this.activeRequestId = undefined;
-		this.onEvent?.({
+		this.emit({
 			type: "released",
 			requestId,
 			queueLength: this.waiters.length,
@@ -145,22 +167,28 @@ export class SerialRequestQueue {
 	}
 
 	private drain(): void {
-		if (this.activeRequestId !== undefined) {
-			return;
-		}
-
-		const waiter = this.waiters.shift();
-		if (!waiter || waiter.settled) {
-			if (waiter) {
-				this.drain();
+		while (this.activeRequestIds.size < this.maxActive) {
+			const waiter = this.waiters.shift();
+			if (!waiter) {
+				return;
 			}
+			if (waiter.settled) {
+				continue;
+			}
+
+			waiter.settled = true;
+			this.cleanupWaiter(waiter);
+			const lease = this.createLease(waiter.requestId, Date.now() - waiter.queuedAt);
+			waiter.resolve(lease);
+		}
+	}
+
+	private emit(event: SerialRequestQueueEvent): void {
+		if (!this.onEvent) {
 			return;
 		}
-
-		waiter.settled = true;
-		this.cleanupWaiter(waiter);
-		const lease = this.createLease(waiter.requestId, Date.now() - waiter.queuedAt);
-		waiter.resolve(lease);
+		const lane = this.lane;
+		this.onEvent(lane === undefined ? event : { ...event, lane });
 	}
 
 	private removeWaiter(waiter: QueueWaiter): void {

@@ -153,6 +153,14 @@ suite("Codex CLI installer", () => {
 		assert.strictEqual(await fs.readFile(installedCodexCliPath(root) ?? "", "utf8"), "new");
 	});
 
+	test("keeps the version a running app-server still uses", async () => {
+		await installCodexCli({ root, target: TARGET, fetch: fakeRegistry(tarball(packageEntries("old"))).fetch, verify });
+		await installCodexCli({ root, target: TARGET, fetch: fakeRegistry(tarball(packageEntries("new")), { version: "0.172.0" }).fetch, verify, keepVersions: ["0.171.0"] });
+		assert.deepStrictEqual((await fs.readdir(root)).sort(), ["0.171.0", "0.172.0", "current.json"]);
+		assert.strictEqual(await fs.readFile(path.join(root, "0.171.0", "bin", "codex-code-mode-host.exe"), "utf8"), "host");
+		assert.strictEqual(await fs.readFile(installedCodexCliPath(root) ?? "", "utf8"), "new");
+	});
+
 	test("refuses a download address on another host", async () => {
 		const registry = fakeRegistry(tarball(packageEntries()), { tarballHost: "evil.example.com" });
 		await assert.rejects(installCodexCli({ root, target: TARGET, fetch: registry.fetch, verify }), /not on registry\.npmjs\.org/);

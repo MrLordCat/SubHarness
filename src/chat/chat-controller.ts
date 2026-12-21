@@ -252,6 +252,8 @@ const AUTO_CONTINUE_STALE_MS = 24 * 3_600_000;
 const MAX_TIMER_MS = 2_147_483_647;
 /** Open subagents one chat may keep; each holds its own context and terminals. */
 const MAX_OPEN_SUBAGENTS = 6;
+/** Turns a kept stopped or failed subagent stays listed without a follow-up before it closes. */
+const AUTO_KEPT_SUBAGENT_TURNS = 3;
 const SUBAGENT_LABEL_MAX_CHARS = 30;
 const SUBAGENT_TASK_MAX_CHARS = 200;
 const SUBAGENT_REPORT_MAX_CHARS = 300;
@@ -304,6 +306,22 @@ interface SessionRuntime {
 	/** Subagents kept open for follow-up tasks, by id; saved beside the chat log. */
 	subagents: Map<string, OpenSubagent>;
 	subagentPersistence?: Promise<void>;
+	/** Subagents running now, by their tool call id. */
+	runningSubagents: Map<string, RunningSubagent>;
+	/** Background reports that finished before a Stop and were not collected; shown on the next turn. */
+	pendingReports?: string[];
+}
+
+/** A subagent run that is in progress, for messages and a Stop that reaches only it. */
+interface RunningSubagent {
+	/** Open subagent id, or background task id; absent for a foreground one-off. */
+	id?: string;
+	callId: string;
+	/** Messages the main agent sent while this subagent runs; it reads them after its current step. */
+	inbox: string[];
+	cts: vscode.CancellationTokenSource;
+	/** The user stopped this subagent alone; the parent turn keeps running. */
+	userStopped?: boolean;
 }
 
 interface OpenSubagent extends StoredSubagent {
@@ -311,6 +329,16 @@ interface OpenSubagent extends StoredSubagent {
 	running?: boolean;
 	/** Its current step while it runs. */
 	activity?: string;
+}
+
+/** What _runSubagent needs of a task prepared before a background run starts. */
+interface PreparedSubagent {
+	entry?: OpenSubagent;
+	model: vscode.LanguageModelChatInformation;
+	/** Background task id, kept when a one-off stops or fails so it stays reachable. */
+	id?: string;
+	/** It runs as a background subagent. */
+	background?: boolean;
 }
 
 /** One line of at most max characters. */
@@ -340,6 +368,14 @@ function subagentActivity(run: ChatSubagentRun): string | undefined {
 /** Lists the open subagents for the model with each new request, so it does not lose them after compaction. */
 function openSubagentsContext(subagents: Iterable<OpenSubagent>, remote: readonly RemoteSubagentView[] = []): string | undefined {
 	const lines = [...subagents].map(entry => {
+		if (entry.state) {
+			const state = entry.state === "failed"
+				? `failed: ${entry.report || "unknown error"}`
+				: "stopped by the user";
+			const last = entry.lastActivity ? `; last step: ${entry.lastActivity}` : "";
+			const turns = AUTO_KEPT_SUBAGENT_TURNS - (entry.idleTurns ?? 0) + 1;
+			return oneLine(`- ${entry.id} (${entry.modelName}): ${entry.description}; ${state}${last}; ask it to continue, or to stop and report what it did; closes by itself after ${turns} more turn(s) without a follow-up`, 600);
+		}
 		const report = entry.report ? `; last report: ${oneLine(entry.report, 160)}` : "";
 		return `- ${entry.id} (${entry.modelName}): ${entry.description}; last task: ${entry.task}${report}`;
 	});
@@ -356,10 +392,20 @@ function openSubagentsContext(subagents: Iterable<OpenSubagent>, remote: readonl
 	}
 	return [
 		"<open_subagents>",
-		"Subagents you kept open in this chat. Send one a follow-up with subagent { subagentId, prompt }; close it with close_subagent once its work is accepted.",
+		"Open subagents of this chat: kept open, or stopped or failed and kept so you can continue them. Send one a follow-up with subagent { subagentId, prompt }; close it with close_subagent once its work is accepted.",
 		...lines,
 		"</open_subagents>",
 	].join("\n");
+}
+
+/** What a stopped or failed one-off subagent's error says when its conversation was kept. */
+function autoKeptNote(id: string): string {
+	return ` Subagent ${id} keeps its conversation: send it a follow-up with subagent { subagentId: "${id}", prompt } to continue, or ask it to stop and report what it has done. It closes by itself after ${AUTO_KEPT_SUBAGENT_TURNS} turns without a follow-up.`;
+}
+
+/** What a stopped or failed one-off subagent's error says when the chat had no room to keep it. */
+function subagentNotKeptNote(): string {
+	return ` The subagent's conversation was not kept: this chat already keeps ${MAX_OPEN_SUBAGENTS} subagents open. Close one with close_subagent first.`;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -619,6 +665,17 @@ export function parseWebviewMessage(value: unknown): WebviewMessage | undefined 
 		case "closeSubagent":
 			return typeof value.sessionId === "string" && typeof value.subagentId === "string"
 				? { type: "closeSubagent", sessionId: value.sessionId, subagentId: value.subagentId }
+				: undefined;
+		case "stopSubagent":
+			return typeof value.sessionId === "string"
+				&& (value.callId === undefined || typeof value.callId === "string")
+				&& (value.subagentId === undefined || typeof value.subagentId === "string")
+				? {
+					type: "stopSubagent",
+					sessionId: value.sessionId,
+					...(typeof value.callId === "string" ? { callId: value.callId } : {}),
+					...(typeof value.subagentId === "string" ? { subagentId: value.subagentId } : {}),
+				}
 				: undefined;
 		case "setAutoContinue":
 			return typeof value.sessionId === "string" && SESSION_ID.test(value.sessionId)
@@ -1851,6 +1908,13 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 				}
 				return;
 			}
+			case "stopSubagent": {
+				const runtime = this._runtimes.get(message.sessionId);
+				if (runtime) {
+					this._stopSubagent(runtime, message.callId, message.subagentId);
+				}
+				return;
+			}
 			case "keepChanges":
 			case "undoChanges":
 				await this._resolveChanges(await target(), message.type === "keepChanges" ? "keep" : "undo", message.ids);
@@ -2247,6 +2311,7 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 			await this._appendErrorNotice(runtime);
 			return;
 		}
+		await this._expireIdleSubagents(runtime);
 		const cts = new vscode.CancellationTokenSource();
 		runtime.preparing = cts;
 		this._emit(runtime, { type: "run", run: { running: true } });
@@ -2254,7 +2319,10 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 		let started = false;
 		try {
 			const turn = maxTurn(messages) + 1;
-			const hostContext = [this._turnContext(), openSubagentsContext(runtime.subagents.values(), this._deps.remoteTasks?.openFor?.(runtime.meta.id))].filter(Boolean).join("\n\n") || undefined;
+			const reports = runtime.pendingReports && runtime.pendingReports.length > 0
+				? `<subagent_reports>\nBackground subagents finished before the Stop; their reports were not collected:\n\n${runtime.pendingReports.join("\n\n")}\n</subagent_reports>`
+				: undefined;
+			const hostContext = [this._turnContext(), reports, openSubagentsContext(runtime.subagents.values(), this._deps.remoteTasks?.openFor?.(runtime.meta.id))].filter(Boolean).join("\n\n") || undefined;
 			let display: ChatAttachment[] | undefined;
 			let attachmentContext = "";
 			let images: ChatToolImage[] = [];
@@ -2302,6 +2370,7 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 				...(continuation ? { continuation: { ...continuation } } : {}),
 			};
 			await this._appendMessage(runtime, user);
+			runtime.pendingReports = undefined;
 			await this._refreshSessionMeta(runtime);
 			this._recordRemotePreview(runtime);
 			const history = messages.slice();
@@ -2472,18 +2541,27 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 									run: () => this._runRemoteSubagent(running, remoteCallId, request, running.cts.token, waiting => background.setWaiting(owner, waiting)),
 								}), running.cts.token));
 							}
+							if (request.subagentId) {
+								const target = [...runtime.runningSubagents.values()].find(control => control.id === request.subagentId);
+								if (target) {
+									target.inbox.push(request.prompt);
+									return Promise.resolve(`Sent to ${request.subagentId}. It reads the message after its current step and keeps working; its report arrives as usual (wait_subagents).`);
+								}
+							}
 							if (!request.background) {
 								return this._runSubagent(running, callId ?? randomUUID(), request, subagentTools, subagentToken);
 							}
+							const subagentCallId = callId ?? randomUUID();
+							const backgroundId = `bg-${randomUUID().slice(0, 8)}`;
 							const result = background.start(() => {
 								const prepared = this._subagentFor(runtime, request);
-								const subagentCallId = callId ?? randomUUID();
+								const id = prepared.entry?.id ?? backgroundId;
 								return {
-									id: prepared.entry?.id,
+									id,
 									description: prepared.entry?.description ?? request.description,
 									// The terminal owner _runSubagent gives its tool calls; approvals name it.
 									owner: prepared.entry ? this._subagentOwner(runtime.meta.id, prepared.entry.id) : `subagent:${subagentCallId}`,
-									run: () => this._runSubagent(running, subagentCallId, request, subagentTools, running.cts.token, prepared),
+									run: () => this._runSubagent(running, subagentCallId, request, subagentTools, running.cts.token, { ...prepared, id, background: true }),
 								};
 							}, running.cts.token);
 							return Promise.resolve(result);
@@ -2601,6 +2679,11 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 					runtime.queued.push({ id: randomUUID(), text: `Background subagent reports:\n\n${reports}` });
 					this._emit(runtime, { type: "queued", queued: [...runtime.queued] });
 				}
+			} else {
+				const reports = background.undeliveredFinished();
+				if (reports.length > 0) {
+					runtime.pendingReports = [...(runtime.pendingReports ?? []), ...reports];
+				}
 			}
 			background.dispose();
 			this._flushDelta(running);
@@ -2666,20 +2749,25 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 		request: SubagentRequest,
 		toolsFor: (owner: { id: string; label: string }, modelId: string) => ChatToolExecutor,
 		token: vscode.CancellationToken,
-		prepared?: { entry?: OpenSubagent; model: vscode.LanguageModelChatInformation },
+		prepared?: PreparedSubagent,
 	): Promise<string> {
 		const runtime = running.runtime;
-		const { entry, model } = prepared ?? this._subagentFor(runtime, request);
+		const { entry: openEntry, model, id: preparedId, background: preparedBackground } = prepared ?? this._subagentFor(runtime, request);
+		let entry = openEntry;
 		const description = entry?.description ?? request.description;
 		const owner = {
 			id: entry ? this._subagentOwner(runtime.meta.id, entry.id) : `subagent:${callId}`,
 			label: `Subagent: ${oneLine(description, SUBAGENT_LABEL_MAX_CHARS)}`,
 		};
 		let history: ChatMessage[] | undefined;
+		let lastActivity: string | undefined;
 		if (entry) {
 			entry.running = true;
 			entry.task = oneLine(request.prompt, SUBAGENT_TASK_MAX_CHARS);
 			entry.activity = undefined;
+			entry.lastActivity = undefined;
+			entry.state = undefined;
+			entry.idleTurns = 0;
 			entry.updatedAt = Date.now();
 			this._emitSubagents(runtime);
 		}
@@ -2698,6 +2786,14 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 			},
 		};
 		const fileReport = () => files.report(vscode.workspace.workspaceFolders?.map(folder => folder.uri.fsPath) ?? []);
+		const cts = new vscode.CancellationTokenSource();
+		const link = token.onCancellationRequested(() => cts.cancel());
+		if (token.isCancellationRequested) {
+			cts.cancel();
+		}
+		const subagentId = entry?.id ?? preparedId;
+		const control: RunningSubagent = { ...(subagentId ? { id: subagentId } : {}), callId, inbox: [], cts };
+		runtime.runningSubagents.set(callId, control);
 		try {
 			const memory = await this._memoryContext(request.prompt, entry?.history ?? []);
 			const result = await runChatSubagent({
@@ -2707,7 +2803,8 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 				callId,
 				conversationId: running.sessionId,
 				tools: wrapped,
-				token,
+				token: cts.token,
+				inbox: () => control.inbox.splice(0),
 				system: await this._systemPrompt(),
 				hostContext: this._turnContext(),
 				...(memory ? { memory } : {}),
@@ -2718,31 +2815,131 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 				},
 				onUpdate: run => {
 					this._emit(runtime, { type: "subagent", messageId: running.message.id, run: withId(run) });
+					const activity = subagentActivity(run);
+					if (activity !== undefined) {
+						lastActivity = activity;
+					}
 					if (entry) {
-						entry.activity = subagentActivity(run);
+						entry.activity = activity;
 						this._emitSubagents(runtime);
 					}
 				},
 				onFinish: run => {
-					this._log("chat.subagent.finished", { model: model.id, status: run.status, steps: run.steps.length, durationMs: run.durationMs, open: entry !== undefined });
+					this._log("chat.subagent.finished", { model: model.id, status: run.status, steps: run.totalSteps ?? run.steps.length, durationMs: run.durationMs, open: entry !== undefined });
+					const activity = subagentActivity(run);
+					if (activity !== undefined) {
+						lastActivity = activity;
+					}
 					this._addPart(running, { kind: "subagent", ...withId(run) });
 				},
 			});
-			const report = result.report + await fileReport();
+			// From here a message can no longer reach the run; one that came while it finished is named, not lost.
+			runtime.runningSubagents.delete(callId);
+			const unread = control.inbox.splice(0);
+			const unreadNote = unread.length > 0
+				? `\n\n[It finished before it read ${unread.length === 1 ? "your message" : `your ${unread.length} messages`}: ${oneLine(unread.join(" / "), 300)}]`
+				: "";
+			const report = result.report + unreadNote + await fileReport();
 			if (!entry) {
 				return report;
 			}
 			entry.report = report.slice(0, SUBAGENT_REPORT_MAX_CHARS);
+			if (entry.autoKept) {
+				if (!request.keepOpen) {
+					runtime.subagents.delete(entry.id);
+					this._closeTerminals(this._subagentOwner(runtime.meta.id, entry.id));
+					this._log("chat.subagent.auto_closed", { id: entry.id, reason: "finished" });
+					return `${report}\n\n[Subagent ${entry.id} finished and was closed.]`;
+				}
+				entry.autoKept = false;
+				entry.idleTurns = 0;
+			}
 			return `${report}\n\n[Subagent ${entry.id} is still open with its context. Send it a follow-up with subagent { subagentId: "${entry.id}", prompt }, or close it with close_subagent once its work is accepted.]`;
 		} catch (error) {
+			runtime.runningSubagents.delete(callId);
 			const report = await fileReport();
-			if (error instanceof vscode.CancellationError || token.isCancellationRequested) {
-				if (error instanceof Error) { error.message += report; }
+			const parentCancelled = token.isCancellationRequested;
+			const userStopped = control.userStopped === true && !parentCancelled;
+			const stopped = error instanceof vscode.CancellationError || cts.token.isCancellationRequested || parentCancelled || userStopped;
+			const state = stopped ? "stopped" : "failed";
+			const failure = stopped
+				? "Stopped by the user."
+				: oneLine(errorMessage(error).split(/\r?\n/, 1)[0] ?? "", SUBAGENT_REPORT_MAX_CHARS) || "Failed.";
+			let autoKeptId: string | undefined;
+			let blockedByLimit = false;
+			if (history && history.length > 0) {
+				if (entry) {
+					entry.state = state;
+					entry.report = failure;
+					entry.lastActivity = lastActivity;
+					entry.updatedAt = Date.now();
+					if (entry.autoKept) {
+						autoKeptId = entry.id;
+					}
+					this._log("chat.subagent.kept", { id: entry.id, state, background: preparedBackground === true });
+				} else {
+					const evicted = runtime.subagents.size >= MAX_OPEN_SUBAGENTS ? this._oldestAutoKept(runtime) : undefined;
+					if (runtime.subagents.size >= MAX_OPEN_SUBAGENTS && !evicted) {
+						blockedByLimit = true;
+					} else {
+						if (evicted) {
+							runtime.subagents.delete(evicted.id);
+							this._closeTerminals(this._subagentOwner(runtime.meta.id, evicted.id));
+							this._log("chat.subagent.auto_closed", { id: evicted.id, reason: "limit" });
+						}
+						const id = preparedId ?? this._newSubagentId(runtime);
+						const now = Date.now();
+						const created: OpenSubagent = {
+							id,
+							description,
+							modelId: model.id,
+							modelName: model.name,
+							createdAt: now,
+							updatedAt: now,
+							task: oneLine(request.prompt, SUBAGENT_TASK_MAX_CHARS),
+							report: failure,
+							history,
+							state,
+							autoKept: true,
+							idleTurns: 0,
+							...(lastActivity ? { lastActivity } : {}),
+						};
+						runtime.subagents.set(id, created);
+						entry = created;
+						autoKeptId = id;
+						this._log("chat.subagent.kept", { id, state, background: preparedBackground === true });
+					}
+				}
+			}
+			if (stopped) {
+				if (userStopped) {
+					const suffix = autoKeptId
+						? autoKeptNote(autoKeptId)
+						: openEntry
+							? ` Subagent ${openEntry.id} is still open; send it a follow-up or close it with close_subagent.`
+							: blockedByLimit
+								? subagentNotKeptNote()
+								: "";
+					throw new Error(`The user stopped this subagent.${suffix}${report}`, { cause: error });
+				}
+				const note = autoKeptId ? autoKeptNote(autoKeptId) : blockedByLimit ? subagentNotKeptNote() : "";
+				if (error instanceof Error) {
+					error.message += `${note}${report}`;
+				}
 				throw error;
 			}
-			const suffix = entry ? ` Subagent ${entry.id} is still open; send it a follow-up or close it with close_subagent.` : "";
+			const suffix = autoKeptId
+				? autoKeptNote(autoKeptId)
+				: openEntry
+					? ` Subagent ${openEntry.id} is still open; send it a follow-up or close it with close_subagent.`
+					: blockedByLimit
+						? subagentNotKeptNote()
+						: "";
 			throw new Error(`${errorMessage(error)}${suffix}${report}`, { cause: error });
 		} finally {
+			runtime.runningSubagents.delete(callId);
+			link.dispose();
+			cts.dispose();
 			if (entry) {
 				entry.running = false;
 				entry.activity = undefined;
@@ -2752,7 +2949,8 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 				}
 				await this._persistSubagents(runtime);
 				this._emitSubagents(runtime);
-			} else {
+			}
+			if (!openEntry) {
 				// Its running commands (servers, builds) stay; idle and hung terminals go with the run.
 				this._closeTerminals(owner.id);
 			}
@@ -2760,7 +2958,7 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 	}
 
 	/** The open subagent a request continues or opens, and the model it runs on; throws what the model should fix. */
-	private _subagentFor(runtime: SessionRuntime, request: SubagentRequest): { entry?: OpenSubagent; model: vscode.LanguageModelChatInformation } {
+	private _subagentFor(runtime: SessionRuntime, request: SubagentRequest): PreparedSubagent {
 		if (request.subagentId) {
 			const entry = runtime.subagents.get(request.subagentId);
 			if (!entry) {
@@ -2801,10 +2999,7 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 			const open = [...runtime.subagents.values()].map(entry => `${entry.id} (${entry.description})`).join(", ");
 			throw new Error(`This chat already keeps ${MAX_OPEN_SUBAGENTS} subagents open: ${open}. Close one with close_subagent first.`);
 		}
-		let id: string;
-		do {
-			id = `sa-${randomUUID().slice(0, 4)}`;
-		} while (runtime.subagents.has(id));
+		const id = this._newSubagentId(runtime);
 		const now = Date.now();
 		const entry: OpenSubagent = { id, description: request.description, modelId: model.id, modelName: model.name, createdAt: now, updatedAt: now, task: "", history: [] };
 		runtime.subagents.set(id, entry);
@@ -2815,6 +3010,56 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 	/** Terminal owner of an open subagent; chat ids keep the short subagent ids of different chats apart. */
 	private _subagentOwner(sessionId: string, subagentId: string): string {
 		return `subagent:${sessionId}/${subagentId}`;
+	}
+
+	private _newSubagentId(runtime: SessionRuntime): string {
+		let id: string;
+		do {
+			id = `sa-${randomUUID().slice(0, 4)}`;
+		} while (runtime.subagents.has(id));
+		return id;
+	}
+
+	/** The auto-kept subagent that waited longest since it was kept, so a full chat makes room for a new one. */
+	private _oldestAutoKept(runtime: SessionRuntime): OpenSubagent | undefined {
+		let oldest: OpenSubagent | undefined;
+		for (const entry of runtime.subagents.values()) {
+			if (!entry.autoKept || entry.running) {
+				continue;
+			}
+			if (!oldest || entry.createdAt < oldest.createdAt) {
+				oldest = entry;
+			}
+		}
+		return oldest;
+	}
+
+	/** Counts a turn without a follow-up for every idle auto-kept subagent and closes the ones kept too long. */
+	private async _expireIdleSubagents(runtime: SessionRuntime): Promise<void> {
+		let changed = false;
+		const expired: OpenSubagent[] = [];
+		for (const entry of runtime.subagents.values()) {
+			if (!entry.autoKept || entry.running) {
+				continue;
+			}
+			entry.idleTurns = (entry.idleTurns ?? 0) + 1;
+			changed = true;
+			if (entry.idleTurns > AUTO_KEPT_SUBAGENT_TURNS) {
+				expired.push(entry);
+			}
+		}
+		if (!changed) {
+			return;
+		}
+		for (const entry of expired) {
+			runtime.subagents.delete(entry.id);
+			this._closeTerminals(this._subagentOwner(runtime.meta.id, entry.id));
+			this._log("chat.subagent.auto_closed", { id: entry.id, reason: "idle" });
+		}
+		await this._persistSubagents(runtime);
+		if (expired.length > 0) {
+			this._emitSubagents(runtime);
+		}
 	}
 
 	/** A subagent task in another project's window; its card shows that chat's tool calls and text. */
@@ -2833,13 +3078,25 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 			sessionId: runtime.meta.id,
 			onUpdate: run => this._emit(runtime, { type: "subagent", messageId: running.message.id, run }),
 			onFinish: run => {
-				this._log("chat.subagent.finished", { model: "remote", status: run.status, steps: run.steps.length, durationMs: run.durationMs, open: run.subagentId !== undefined });
+				this._log("chat.subagent.finished", { model: "remote", status: run.status, steps: run.totalSteps ?? run.steps.length, durationMs: run.durationMs, open: run.subagentId !== undefined });
 				this._addPart(running, { kind: "subagent", ...run });
 			},
 			...(onWaiting ? { onWaiting } : {}),
 			// A chat that runs a task may hand one back to the window that sent it, and to no other.
 			...(from ? { replyTo: { project: from.project, machine: from.machine, ...(from.ref ? { ref: from.ref } : {}), depth: (from.depth ?? 1) + 1 } } : {}),
 		}, token);
+	}
+
+	/** Stops one running subagent; the parent turn and its other subagents keep going. */
+	private _stopSubagent(runtime: SessionRuntime, callId: string | undefined, subagentId: string | undefined): void {
+		const control = [...runtime.runningSubagents.values()].find(candidate =>
+			(callId !== undefined && candidate.callId === callId) || (subagentId !== undefined && candidate.id === subagentId));
+		if (!control) {
+			return;
+		}
+		control.userStopped = true;
+		control.cts.cancel();
+		this._log("chat.subagent.user_stopped", { callId: control.callId, ...(control.id ? { subagentId: control.id } : {}) });
 	}
 
 	/** Closes an open subagent of a chat: its context and idle terminals go. Throws when it cannot be closed. */
@@ -2888,16 +3145,20 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 	}
 
 	private _subagentViews(runtime: SessionRuntime): ChatOpenSubagent[] {
-		return [...runtime.subagents.values()].map(entry => ({
-			id: entry.id,
-			description: entry.description,
-			modelName: entry.modelName,
-			status: entry.running ? "running" : "idle",
-			task: entry.task,
-			...(entry.activity ? { activity: entry.activity } : {}),
-			...(entry.report ? { report: oneLine(entry.report, SUBAGENT_ACTIVITY_MAX_CHARS) } : {}),
-			updatedAt: entry.updatedAt,
-		}));
+		return [...runtime.subagents.values()].map(entry => {
+			const status = entry.running ? "running" : entry.state ?? "idle";
+			const activity = entry.running ? entry.activity : entry.state ? entry.lastActivity : undefined;
+			return {
+				id: entry.id,
+				description: entry.description,
+				modelName: entry.modelName,
+				status,
+				task: entry.task,
+				...(activity ? { activity } : {}),
+				...(entry.report ? { report: oneLine(entry.report, SUBAGENT_ACTIVITY_MAX_CHARS) } : {}),
+				updatedAt: entry.updatedAt,
+			};
+		});
 	}
 
 	private _emitSubagents(runtime: SessionRuntime): void {
@@ -4077,6 +4338,7 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 			queued: [],
 			tasks: [],
 			subagents: new Map((await this._loadSubagents(meta.id)).map(entry => [entry.id, entry])),
+			runningSubagents: new Map(),
 		};
 		this._runtimes.set(meta.id, runtime);
 		return runtime;

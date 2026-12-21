@@ -152,6 +152,8 @@ const MAX_CONTEXT_LENGTH = 1048576;
 const UNREACHABLE_SOURCE_RETRY_MS = 15_000;
 const UNREACHABLE_SOURCE_MAX_RETRY_MS = 60_000;
 const RUNTIME_CONTEXT_MISS_RETRY_MS = 30_000;
+// Parallel subagents and the chat on one API must not wait for each other; a local llama.cpp server has one slot.
+const REMOTE_PARALLEL_REQUESTS = 4;
 
 /** A catalog source failed moments ago; its stale catalog is served without a request. */
 class SourceRetryDeferredError extends Error {}
@@ -596,6 +598,9 @@ export function stripCacheControlArtifacts(text: string): string {
     return result.replace(CACHE_CONTROL_TEXT_MARKER, "");
 }
 
+/** A 401, 402 or 403 from the DeepSeek summary pauses it for this long; the fallback compaction runs meanwhile. */
+export const DEEPSEEK_SUMMARY_BACKOFF_MS = 30 * 60_000;
+
 /**
  * Chat model provider for Llama.cpp servers.
  * Implements the VS Code language model chat provider interface for Llama.cpp compatible APIs.
@@ -658,7 +663,7 @@ export class LlamaCppChatModelProvider extends BaseChatModelProvider {
     private readonly ephemeralScopes = new Set<string>();
     private static readonly MAX_EPHEMERAL_SCOPES = 8;
     private static readonly EPHEMERAL_SCOPE_TAG = "\0subagent\0";
-    private readonly chatRequestQueue: SerialRequestQueue;
+    private readonly chatRequestQueues = new Map<string, SerialRequestQueue>();
     private reasoningMapLoaded = false;
     private readonly httpTransport = new OpenAIHttpTransport();
     private readonly serverTokenCounter = new ServerTokenCounter(
@@ -739,10 +744,6 @@ export class LlamaCppChatModelProvider extends BaseChatModelProvider {
         this.cursorSdk.onDidRecordUsage(usage => this.cursorUsage.fire(usage));
         this.cursorSdk.onDidUpdateLiveTurn(update => this.cursorLive.fire(update));
         this.sourceRouter = new ApiSourceRouter([new CursorSourceAdapter(new CursorProfileTransport(undefined, this.cursorSdk))]);
-        this.chatRequestQueue = new SerialRequestQueue(event => {
-            const { type, ...data } = event;
-            this.log(`chat.queue.${type}`, data);
-        });
         this.scheduleSessionStateMaintenance();
     }
 
@@ -4310,6 +4311,9 @@ export class LlamaCppChatModelProvider extends BaseChatModelProvider {
         );
     }
 
+    /** A 401, 402 or 403 from the paid summary pauses it until this time (epoch ms). */
+    private deepSeekSummaryPausedUntil: number | undefined;
+
     private async compactOpenAiMessagesWithSemanticSummary(
         messages: OpenAIChatMessage[],
         tokenBudget: number,
@@ -4344,6 +4348,14 @@ export class LlamaCppChatModelProvider extends BaseChatModelProvider {
         const useDeepSeekSummary = this.getConfig().get<boolean>("deepSeekCompactionSummary", false) === true;
         if (!useDeepSeekSummary || !fallback.didCompact) {
             return fallback.messages;
+        }
+        // An auth or payment failure pauses the paid summary: every request would fail the same way, and the
+        // fallback compaction needs no API call.
+        if (this.deepSeekSummaryPausedUntil !== undefined) {
+            if (Date.now() < this.deepSeekSummaryPausedUntil) {
+                return fallback.messages;
+            }
+            this.deepSeekSummaryPausedUntil = undefined;
         }
 
         // At aggressive targets a fixed 16K-character summary can consume most
@@ -4423,11 +4435,26 @@ export class LlamaCppChatModelProvider extends BaseChatModelProvider {
             });
             return semantic.messages;
         } catch (error) {
+            const reason = error instanceof Error ? error.message : String(error);
+            const failed = /\bDeepSeek compaction request failed \((401|402|403)\b/.exec(reason);
+            if (failed) {
+                const now = Date.now();
+                if (this.deepSeekSummaryPausedUntil === undefined || now >= this.deepSeekSummaryPausedUntil) {
+                    const until = now + DEEPSEEK_SUMMARY_BACKOFF_MS;
+                    this.deepSeekSummaryPausedUntil = until;
+                    this.log("chat.compaction.deepseek_summary.paused", {
+                        requestId,
+                        cause,
+                        status: Number(failed[1]),
+                        until: new Date(until).toISOString(),
+                    });
+                }
+            }
             this.log("chat.compaction.deepseek_summary.fallback", {
                 requestId,
                 cause,
                 durationMs: Date.now() - startedAt,
-                reason: error instanceof Error ? error.message : String(error),
+                reason,
             });
             return fallback.messages;
         }
@@ -4542,12 +4569,25 @@ export class LlamaCppChatModelProvider extends BaseChatModelProvider {
         return this.httpTransport.postChatCompletion(serverUrl, headers, requestBody, timeoutMs, token);
     }
 
+    private chatRequestQueue(laneKey: string, maxActive: number): SerialRequestQueue {
+        let queue = this.chatRequestQueues.get(laneKey);
+        if (!queue) {
+            queue = new SerialRequestQueue(event => {
+                const { type, ...data } = event;
+                this.log(`chat.queue.${type}`, data);
+            }, { maxActive, lane: laneKey });
+            this.chatRequestQueues.set(laneKey, queue);
+        }
+        return queue;
+    }
+
     private acquireChatRequestSlot(
         requestId: string,
         queueTimeoutMs: number,
-        token: CancellationToken
+        token: CancellationToken,
+        lane?: { key: string; maxActive: number }
     ): Promise<ChatRequestSlotLease> {
-        return this.chatRequestQueue.acquire(
+        return this.chatRequestQueue(lane?.key ?? "local", lane?.maxActive ?? 1).acquire(
             requestId,
             queueTimeoutMs,
             token,
@@ -6666,7 +6706,10 @@ export class LlamaCppChatModelProvider extends BaseChatModelProvider {
 
         let chatSlot: ChatRequestSlotLease | undefined;
         try {
-            chatSlot = await this.acquireChatRequestSlot(requestId, requestQueueTimeoutMs, token);
+            chatSlot = await this.acquireChatRequestSlot(requestId, requestQueueTimeoutMs, token, {
+                key: source.key,
+                maxActive: subagentProviderForSource(source) === "local" ? 1 : REMOTE_PARALLEL_REQUESTS,
+            });
         } catch (error) {
             const cancelled = token.isCancellationRequested || error instanceof vscode.CancellationError;
             if (cancelled) {

@@ -1,7 +1,7 @@
 import * as path from "node:path";
 import * as os from "node:os";
 import * as vscode from "vscode";
-import { CocoTerminalManager, shellPrepareCommand, writeTerminalRipgrepConfig } from "../coco/terminal-manager";
+import { CocoTerminalManager, shellClearInputSequence, shellPrepareCommand, writeTerminalRipgrepConfig } from "../coco/terminal-manager";
 import { RemoteEventTail } from "../remote/diagnostics";
 import { RemoteService } from "../remote/service";
 import { createRemoteSetting } from "../remote/settings";
@@ -234,6 +234,7 @@ export function registerChatWindow(context: vscode.ExtensionContext, deps: ChatW
 	const terminals = new CocoTerminalManager(vscode.window, undefined, deps.log, "Chat", {
 		// The detected shell, else the default profile's: a new terminal runs that one.
 		prepareCommand: terminal => shellPrepareCommand(terminal.state?.shell ?? vscode.env.shell),
+		clearInput: terminal => shellClearInputSequence(terminal.state?.shell ?? vscode.env.shell),
 		...(ripgrepConfig ? { env: { RIPGREP_CONFIG_PATH: ripgrepConfig } } : {}),
 	});
 	const reportInvalidRule = (pattern: string, error: string) => deps.log?.("chat.dangerous_rule_invalid", { pattern, error });

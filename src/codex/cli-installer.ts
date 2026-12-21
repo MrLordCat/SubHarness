@@ -84,6 +84,11 @@ export interface CodexCliInstallOptions {
 	verify?: (executable: string) => Promise<string>;
 	log?: (event: string, data: Record<string, unknown>) => void;
 	target?: CodexCliTarget;
+	/**
+	 * Versions a running app-server still uses. Deleting one under it removed its helper binaries
+	 * (codex-code-mode-host.exe) while the locked codex.exe stayed, and its tools failed until a reload.
+	 */
+	keepVersions?: readonly string[];
 }
 
 export interface CodexCliInstallResult {
@@ -200,7 +205,7 @@ export async function installCodexCli(options: CodexCliInstallOptions): Promise<
 		const temporary = path.join(root, `${CURRENT_FILE}.${uniqueSuffix()}.tmp`);
 		await fs.writeFile(temporary, record, "utf8");
 		await fs.rename(temporary, path.join(root, CURRENT_FILE));
-		await removeInstallLeftovers(root, version, { log: options.log });
+		await removeInstallLeftovers(root, version, { log: options.log, keepVersions: options.keepVersions });
 		options.log?.("codex.cli_install.done", { version, reportedVersion });
 		return { version, executable, reportedVersion };
 	} finally {

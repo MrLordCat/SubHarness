@@ -289,6 +289,7 @@ export class RemoteTaskRunner implements RemoteSubagentRunner, vscode.Disposable
 			modelName: `${model.label} · ${project.project}`,
 			status: "running",
 			steps: [],
+			remote: true,
 			startedAt,
 			...(followUp && request.subagentId ? { subagentId: request.subagentId } : {}),
 		};

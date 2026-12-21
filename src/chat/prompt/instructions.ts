@@ -50,7 +50,8 @@ export const SUBAGENT_INSTRUCTIONS = `Subagents: the subagent tool hands one bou
 - Several subagent calls in one response run in parallel (up to 3); give parallel subagents steps with different files. Your other tool calls in that response run right away. Track the steps in the todo list.
 - Run builds, lint and tests with run_checks instead of a terminal: it returns pass/fail counts and the failures, with the full log on disk.
 - If a model is unavailable (limit, balance, error), use another model of similar size from the list; use premium or paid models only when the user asks or nothing cheaper fits. If none is available, do the step yourself and say so.
-- For a large task, agree on the plan with the user before you start.`;
+- For a large task, agree on the plan with the user before you start.
+- A subagent that was stopped or failed keeps its conversation under its id (listed in <open_subagents>): continue it, or ask it to stop and report what it did, instead of starting the work again.`;
 
 export interface SystemPromptOptions {
 	/** The subagent tool is offered in this turn: adds the delegation guide. */

@@ -1,6 +1,6 @@
 import * as assert from "node:assert";
 import * as vscode from "vscode";
-import { MAX_TOOL_RESULT_CHARS, runAgentTurn, type AgentTurnSink, type ChatToolExecutor } from "../chat/agent-loop";
+import { MAX_TOOL_RESULT_CHARS, isTransientNetworkError, runAgentTurn, TRANSIENT_RETRY_DELAYS_MS, type AgentTurnSink, type ChatToolExecutor } from "../chat/agent-loop";
 import { toLanguageModelMessages } from "../chat/lm-messages";
 import { groupModels } from "../chat/shared/model-groups";
 import type { ChatMessage, ChatPart, ChatPromptCache, ChatStructuredPart, ChatUsage, ChatUsageTotals } from "../chat/shared/protocol";
@@ -745,6 +745,170 @@ suite("chat agent loop", () => {
 		});
 		assert.deepStrictEqual(result, { rounds: 1, stopReason: "done" });
 		assert.deepStrictEqual(events, ["text:thinking:step one", "text:text:Answer"]);
+	});
+
+	test("retries a request after a transient network error and removes the failed attempt's parts", async () => {
+		const fake = fakeBackend([
+			progress => {
+				progress.report(new vscode.LanguageModelTextPart("partial "));
+				throw new TypeError("terminated");
+			},
+			progress => progress.report(new vscode.LanguageModelToolCallPart("call-1", "read", { path: "a.txt" })),
+			progress => progress.report(new vscode.LanguageModelTextPart("Done.")),
+		]);
+		const recorded = recorder();
+		const starts: number[] = [];
+		const retries: Array<{ attempt: number; of: number; delayMs: number; message: string }> = [];
+		const result = await runAgentTurn({
+			backend: fake.provider,
+			model,
+			history: [chatMessage("user", [{ kind: "text", text: "Go" }])],
+			conversationId: "chat-retry",
+			turn: 1,
+			tools: tools(async () => ({ text: "body", isError: false })),
+			sink: {
+				...recorded.sink,
+				roundStart: () => starts.push(fake.requests.length),
+				roundRetry: info => retries.push(info),
+			},
+			token: none,
+			transientRetries: 3,
+			retryDelays: [5, 5, 5],
+		});
+		assert.deepStrictEqual(result, { rounds: 2, stopReason: "done" });
+		assert.strictEqual(fake.requests.length, 3);
+		assert.deepStrictEqual(starts, [0, 1, 2], "roundStart runs right before each request");
+		assert.deepStrictEqual(retries, [{ attempt: 1, of: 3, delayMs: 5, message: "terminated" }]);
+		assert.strictEqual(fake.requests[0].messages.length, 1);
+		assert.strictEqual(fake.requests[1].messages.length, 1, "the retried request carries no partial answer");
+		assert.ok(!JSON.stringify(fake.requests[1].messages).includes("partial"));
+		const next = JSON.stringify(fake.requests[2].messages);
+		assert.ok(!next.includes("partial"), "the partial text is not in later requests");
+		assert.ok(next.includes("body"));
+		assert.deepStrictEqual(recorded.events, [
+			"text:text:partial ",
+			"part:toolCall",
+			"part:toolResult:call-1:ok",
+			"text:text:Done.",
+		]);
+	});
+
+	test("a payment, limit or context-length error is not retried", async () => {
+		for (const message of ["402 Payment Required", "rate limit exceeded", "context length exceeded", "403 Forbidden"]) {
+			const fake = fakeBackend([() => { throw new Error(message); }, () => { throw new Error("unexpected retry"); }]);
+			const retries: unknown[] = [];
+			const recorded = recorder();
+			await assert.rejects(runAgentTurn({
+				backend: fake.provider,
+				model,
+				history: [chatMessage("user", [{ kind: "text", text: "Go" }])],
+				conversationId: "chat-no-retry",
+				turn: 1,
+				tools: tools(async () => ({ text: "", isError: false })),
+				sink: { ...recorded.sink, roundRetry: info => retries.push(info) },
+				token: none,
+				transientRetries: 3,
+				retryDelays: [1, 1, 1],
+			}), error => error instanceof Error && error.message === message);
+			assert.strictEqual(fake.requests.length, 1, message);
+			assert.deepStrictEqual(retries, []);
+		}
+	});
+
+	test("Stop ends the retry wait at once with CancellationError", async () => {
+		const cts = new vscode.CancellationTokenSource();
+		const fake = fakeBackend([() => { throw new TypeError("terminated"); }, () => { throw new Error("unexpected retry"); }]);
+		const recorded = recorder();
+		const turn = runAgentTurn({
+			backend: fake.provider,
+			model,
+			history: [chatMessage("user", [{ kind: "text", text: "Go" }])],
+			conversationId: "chat-retry-cancel",
+			turn: 1,
+			tools: tools(async () => ({ text: "", isError: false })),
+			sink: { ...recorded.sink, roundRetry: () => { setTimeout(() => cts.cancel(), 10); } },
+			token: cts.token,
+			transientRetries: 3,
+			retryDelays: [60_000, 60_000, 60_000],
+		});
+		const started = Date.now();
+		await assert.rejects(turn, vscode.CancellationError);
+		assert.ok(Date.now() - started < 1_000, "the wait ends with the cancellation");
+		assert.strictEqual(fake.requests.length, 1);
+		cts.dispose();
+	});
+
+	test("gives up after the allowed transient retries with the last error", async () => {
+		const fake = fakeBackend([
+			() => { throw new TypeError("terminated"); },
+			() => { throw new Error("503 Service Unavailable"); },
+			() => { throw new TypeError("socket hang up"); },
+			() => { throw new Error("unexpected retry"); },
+		]);
+		const retries: Array<{ attempt: number; of: number; delayMs: number; message: string }> = [];
+		const recorded = recorder();
+		await assert.rejects(runAgentTurn({
+			backend: fake.provider,
+			model,
+			history: [chatMessage("user", [{ kind: "text", text: "Go" }])],
+			conversationId: "chat-retry-exhausted",
+			turn: 1,
+			tools: tools(async () => ({ text: "", isError: false })),
+			sink: { ...recorded.sink, roundRetry: info => retries.push(info) },
+			token: none,
+			transientRetries: 2,
+			retryDelays: [1, 2, 3],
+		}), /socket hang up/);
+		assert.strictEqual(fake.requests.length, 3);
+		assert.deepStrictEqual(retries, [
+			{ attempt: 1, of: 2, delayMs: 1, message: "terminated" },
+			{ attempt: 2, of: 2, delayMs: 2, message: "503 Service Unavailable" },
+		]);
+	});
+
+	test("transientRetries 0 keeps the failed request failed", async () => {
+		const fake = fakeBackend([() => { throw new TypeError("terminated"); }]);
+		let starts = 0;
+		const retries: unknown[] = [];
+		const recorded = recorder();
+		assert.deepStrictEqual([...TRANSIENT_RETRY_DELAYS_MS], [2_000, 8_000, 20_000]);
+		await assert.rejects(runAgentTurn({
+			backend: fake.provider,
+			model,
+			history: [chatMessage("user", [{ kind: "text", text: "Go" }])],
+			conversationId: "chat-no-transient-retry",
+			turn: 1,
+			tools: tools(async () => ({ text: "", isError: false })),
+			sink: { ...recorded.sink, roundStart: () => { starts += 1; }, roundRetry: info => retries.push(info) },
+			token: none,
+		}), /terminated/);
+		assert.strictEqual(fake.requests.length, 1);
+		assert.strictEqual(starts, 1);
+		assert.deepStrictEqual(retries, []);
+	});
+
+	test("classifies transient network errors and keeps limits and auth out", () => {
+		assert.strictEqual(isTransientNetworkError(new TypeError("terminated")), true);
+		assert.strictEqual(isTransientNetworkError(new TypeError("fetch failed", {
+			cause: Object.assign(new Error("connect ECONNREFUSED 127.0.0.1:443"), { code: "ECONNREFUSED" }),
+		})), true);
+		assert.strictEqual(isTransientNetworkError(new Error("socket hang up")), true);
+		assert.strictEqual(isTransientNetworkError(new Error("503 Service Unavailable")), true);
+		assert.strictEqual(isTransientNetworkError(new Error("other side closed (UND_ERR_SOCKET)")), true);
+		assert.strictEqual(isTransientNetworkError(new Error("overloaded")), true);
+		for (const error of [
+			new Error("402 Payment Required"),
+			new Error("DeepSeek compaction request failed (401 Unauthorized)"),
+			new Error("403 Forbidden"),
+			new Error("rate limit exceeded"),
+			new Error("Insufficient Balance"),
+			new Error("This model's maximum context length is 128000 tokens"),
+			new Error("Request too long"),
+			new Error("terminated: quota exceeded"),
+			new vscode.CancellationError(),
+		]) {
+			assert.strictEqual(isTransientNetworkError(error), false, error.message);
+		}
 	});
 });
 

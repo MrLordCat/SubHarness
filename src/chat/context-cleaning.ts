@@ -60,6 +60,8 @@ interface ToolUse {
 	/** User requests after this one; 0 for the current request. */
 	age: number;
 	resultChars: number;
+	/** Tool results of the same message that follow this one. */
+	laterResults: number;
 }
 
 function record(input: unknown): Record<string, unknown> {
@@ -140,14 +142,16 @@ function toolUses(messages: readonly ChatMessage[]): ToolUse[] {
 			return;
 		}
 		const calls = new Map<string, Extract<ChatPart, { kind: "toolCall" }>>();
+		let laterResults = message.parts.filter(part => part.kind === "toolResult").length;
 		for (const part of message.parts) {
 			if (part.kind === "toolCall") {
 				calls.set(part.callId, part);
 			} else if (part.kind === "toolResult") {
+				laterResults--;
 				const call = calls.get(part.callId);
 				if (call) {
 					const images = part.images?.length ?? 0;
-					uses.push({ callId: part.callId, name: call.name, input: record(call.input), message: index, age: requestsAfter[index], resultChars: part.text.length + images * IMAGE_RESULT_CHARS });
+					uses.push({ callId: part.callId, name: call.name, input: record(call.input), message: index, age: requestsAfter[index], resultChars: part.text.length + images * IMAGE_RESULT_CHARS, laterResults });
 				}
 			}
 		}
@@ -156,23 +160,33 @@ function toolUses(messages: readonly ChatMessage[]): ToolUse[] {
 }
 
 /**
- * Tool results of earlier requests that no longer help: a file read that a later call rewrote or read again in
- * full, a command or check that ran again later, a lookup from an earlier request, or a large result
- * LARGE_RESULT_MIN_AGE requests old. Results of the current request, subagent reports, answers, the todo plan and
- * memory are kept. An image counts IMAGE_RESULT_CHARS, so a view_image result goes stale one request later and an
- * image-bearing result of any other tool counts as a large result.
+ * Tool results that no longer help: a file read that a later call rewrote or read again in full, a command or check
+ * that ran again later, a lookup from an earlier request, or a large result LARGE_RESULT_MIN_AGE requests old. With
+ * runAge, a result of the running answer (age 0) becomes eligible like one of an earlier request once at least runAge
+ * tool results follow it in the same message, and a large one once 2 * runAge follow. Other results of the current
+ * request, subagent reports, answers, the todo plan and memory are kept. An image counts IMAGE_RESULT_CHARS, so a
+ * view_image result goes stale one request later and an image-bearing result of any other tool counts as a large one.
  */
-export function findStaleToolResults(messages: readonly ChatMessage[]): Set<string> {
+export function findStaleToolResults(messages: readonly ChatMessage[], runAge?: number): Set<string> {
 	const uses = toolUses(messages);
 	const writes = uses.map(writtenPaths);
 	const reads = uses.map(readRange);
 	const keys = uses.map(rerunKey);
 	const stale = new Set<string>();
 	uses.forEach((use, index) => {
-		if (use.age === 0 || use.resultChars < STALE_RESULT_MIN_CHARS || keptTool(use.name)) {
+		if (use.resultChars < STALE_RESULT_MIN_CHARS || keptTool(use.name)) {
 			return;
 		}
-		if (LOOKUP_TOOLS.has(use.name) || (use.resultChars >= LARGE_RESULT_CHARS && use.age >= LARGE_RESULT_MIN_AGE)) {
+		const running = use.age === 0;
+		if (running && (runAge === undefined || use.laterResults < runAge)) {
+			return;
+		}
+		if (LOOKUP_TOOLS.has(use.name)) {
+			stale.add(use.callId);
+			return;
+		}
+		const large = running ? use.laterResults >= 2 * (runAge ?? 0) : use.age >= LARGE_RESULT_MIN_AGE;
+		if (use.resultChars >= LARGE_RESULT_CHARS && large) {
 			stale.add(use.callId);
 			return;
 		}
@@ -286,6 +300,11 @@ export interface ContextCleaningOptions {
 	duringTurn?: boolean;
 	/** Provider tokens per estimated token measured during the turn; from the last reported request of earlier turns when absent. */
 	scale?: number;
+	/**
+	 * For a subagent's single long request: a result of the running answer goes stale once at least this many tool
+	 * results follow it in the same message. Absent keeps every result of the current request.
+	 */
+	runAge?: number;
 }
 
 export interface ContextCleaningPlan {
@@ -340,7 +359,7 @@ export function planContextCleaning(history: readonly ChatMessage[], options: Co
 	const start = active?.start ?? 0;
 	const window = compactionWindow(history).messages;
 	const earlier = new Set(active?.part.staleResults ?? []);
-	const found = findStaleToolResults(window);
+	const found = findStaleToolResults(window, options.runAge);
 	const fresh = new Set([...found].filter(callId => !earlier.has(callId)));
 	const earlierIndex = new Set(active?.part.staleMemoryIndex ?? []);
 	const foundIndex = findStaleMemoryIndexes(window);

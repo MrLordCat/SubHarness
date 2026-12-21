@@ -80,7 +80,8 @@ under the `llamacpp` namespace.
   source construction, and model-family routing.
 - `src/transport/openai-http.ts` owns endpoint resolution, timeouts,
   cancellation, and serialized HTTP requests.
-- `src/transport/request-queue.ts` owns serial request admission, FIFO waiting,
+- `src/transport/request-queue.ts` owns request admission per source lane (one
+  slot for a local llama.cpp server, four per remote API), FIFO waiting,
   cancellation, queue timeouts, and idempotent slot release.
 - `src/ui/quick-access.ts` composes Quick Access sections from a captured provider
   snapshot. `quick-access-items.ts` owns tree identity and shared metric rows;
@@ -234,7 +235,8 @@ off by default (`llamacpp.remote.enabled`, user setting only); while off,
    immediately before the latest user turn, preserving the stable cached prefix.
 7. Tool results are sanitized/summarized and the complete local prompt is
    counted with the active server template and tokenizer when available.
-8. The serial transport queue grants the request slot.
+8. The source's request lane grants a slot: one at a time for a local
+   llama.cpp server, up to four at once for DeepSeek, OpenCode and API profiles.
 9. The pure request builder applies local or DeepSeek fields, then the request
    is sent to the source-specific chat completion endpoint.
 10. SSE chunks are coalesced; tool calls are repaired conservatively and

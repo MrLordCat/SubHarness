@@ -145,9 +145,13 @@ approval first.
 { "checks": [ { "name": "compile", "command": "npm run compile", "timeoutMs": 300000 } ] }
 ```
 
-Each chat and each subagent has its own terminals, and reuses an idle one. A
-terminal whose sync command timed out and printed nothing for a minute is
-closed before a new one opens; each chat or subagent can have at most four.
+Each chat and each subagent has its own terminals, and reuses an idle one.
+Agent terminals open in the terminal list without being brought forward; open
+one from the list to watch it. A terminal whose sync command timed out and
+printed nothing for a minute, or that a command the tool did not start has
+kept busy for a minute (the rest of a broken multi-line command, for example),
+is closed before a new one opens. Each chat or subagent can have at most four;
+when a new one is requested at the limit, the oldest idle one gives way.
 A subagent's idle terminals close when it finishes, or for an open subagent
 when it is closed. A command that stops at a prompt such as `(y/n)`,
 `password:` or `Press Enter` returns early with the state
@@ -169,6 +173,14 @@ followed through the execution that started in its terminal. A command the
 shell has not started after five seconds, usually a `>>` prompt after
 unbalanced quotes, is reported as such; `send_to_terminal` with `interrupt`
 then frees the terminal.
+
+The same first command binds Ctrl+Shift+F12 to clear PowerShell's prompt line,
+and the tool presses it before every command, so text left at the prompt
+cannot end up in front of the command. Before this, VS Code cleared a
+non-empty prompt with Ctrl+C, and with a Russian keyboard layout PowerShell
+typed `с` instead: commands ran as `сecho …` or `сrg …` and failed. The
+localized Ctrl+C now cancels the line as well. If the shell still receives
+characters in front of a command, the result names them.
 
 Providers cut a long tool result in the middle: Claude at 16,000 characters,
 Codex at `llamacpp.codexMaxToolResultChars` (12,000) and HTTP models at
@@ -376,7 +388,20 @@ agent can continue; at most three background runs can work at once. Use
 `wait_subagents` to wait for and collect their reports. The turn remains
 running until all its background runs finish, and **Stop** cancels them along
 with the turn. Any reports not collected are sent together as an automatic
-follow-up message after the turn.
+follow-up message after the turn; reports that finished before a **Stop**
+arrive with your next message instead.
+
+A subagent that is stopped or fails (**Stop**, a provider error, a connection
+that stays lost after three retries) keeps its conversation under its id. The
+next requests list it as stopped or failed, so the main agent can tell it to
+continue, or to stop and report what it has done, instead of starting the work
+again. One nobody addresses closes after three turns. A subagent that is still
+running takes a message the same way, `subagent` with its id: it reads the
+message after its current step and keeps working. **Stop** on a running
+subagent's card, or in **Open subagents**, stops only that subagent; the main
+agent keeps working and is told. After a dropped connection a subagent repeats
+the request up to three times, after 2, 8 and 20 seconds. Its card counts every
+step and shows the newest 200.
 
 While the tool is offered, the main agent's system prompt carries a short
 delegation guide: plan the task, delegate routine steps to the cheapest model
@@ -532,8 +557,14 @@ An open subagent (`keepOpen`) is cleaned the same way before its next task,
 when its history is over the chat budget or half its model's context: its
 earlier tasks are its earlier requests. Its panel then shows **Earlier tasks
 cleaned**, and the provider starts its session again from the cleaned history.
-Within one task nothing is stale yet; a very long task relies on the
-provider's own compaction.
+
+A running subagent also cleans its current task once its request passes half
+its model's input window, or the chat budget when that is lower. Within the
+task, a result counts as stale once 20 later results follow it (a file read
+again or changed, a command run again, a lookup), and a large result once 40
+follow. The card then shows **Context cleaned during the run**. Without this, a
+long run reached the provider's own compaction, which rewrote the history on
+every request and broke the prompt cache.
 
 The card **Context cleaned** shows how many results were stubbed, how many
 arguments were shortened, how many messages were summarized, the size before

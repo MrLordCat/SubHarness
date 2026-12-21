@@ -1001,6 +1001,41 @@ body.vscode-light {
 	outline-offset: -1px;
 }
 
+.subagent-head {
+	display: flex;
+	align-items: center;
+	gap: 4px;
+	min-width: 0;
+}
+
+.subagent-head .subagent-toggle {
+	flex: 1 1 auto;
+	width: auto;
+}
+
+.subagent-stop {
+	flex: 0 0 auto;
+	margin-right: 6px;
+	padding: 0 6px;
+	border: 1px solid var(--vscode-widget-border, var(--vscode-input-border, transparent));
+	border-radius: 3px;
+	background: transparent;
+	color: var(--vscode-descriptionForeground);
+	font: inherit;
+	font-size: 11px;
+	cursor: pointer;
+}
+
+.subagent-stop:hover {
+	border-color: var(--vscode-focusBorder);
+	color: var(--vscode-foreground);
+}
+
+.subagent-stop:focus-visible {
+	outline: 1px solid var(--vscode-focusBorder);
+	outline-offset: -1px;
+}
+
 .subagent-glyph {
 	flex: 0 0 12px;
 	width: 12px;
@@ -2532,7 +2567,8 @@ body.vscode-light {
 	font-size: 11px;
 }
 
-.open-subagent-close {
+.open-subagent-close,
+.open-subagent-stop {
 	flex: 0 0 auto;
 	padding: 0 3px;
 	border: 0;
@@ -2548,7 +2584,8 @@ body.vscode-light {
 }
 
 .open-subagents-toggle:focus-visible,
-.open-subagent-close:focus-visible {
+.open-subagent-close:focus-visible,
+.open-subagent-stop:focus-visible {
 	outline: 1px solid var(--vscode-focusBorder);
 	outline-offset: -1px;
 }

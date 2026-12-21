@@ -87,7 +87,7 @@ the others in list order; a used-up account steps aside.
 | `llamacpp.claudeCacheKeepAliveIgnoreUsageLimit` | `false` | Continue keep-alive past the 90% usage-limit auto-pause. |
 | `llamacpp.claudeResumeFallbackPolicy` | `safe` | Automatic full-input replay after a failed durable resume: `safe`, `never` or `always`. |
 | `llamacpp.claudeResumeFallbackMaxInputTokens` | `256000` | Largest estimated input `safe` mode may replay. |
-| `llamacpp.claudeResumeFallbackMaxUsagePercent` | `80` | Highest fresh five-hour usage percentage allowed for a safe cold replay. |
+| `llamacpp.claudeResumeFallbackMaxUsagePercent` | `95` | Highest fresh five-hour usage percentage allowed for a safe cold replay. |
 | `llamacpp.claudeMaxAgentTurns` | `0` | Cap on Agent SDK model segments per outer turn; `0` disables the cap. |
 | `llamacpp.claudeMaxCumulativeInputTokens` | `10000000` | Cumulative input-token circuit breaker per outer turn. |
 

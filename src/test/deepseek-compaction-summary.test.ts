@@ -1,4 +1,5 @@
 import * as assert from "node:assert";
+import * as vscode from "vscode";
 
 import {
 	buildDeepSeekCompactionRequest,
@@ -9,6 +10,8 @@ import {
 	requestDeepSeekCompactionSummary,
 	validateCompactionSummary,
 } from "../context/deepseek-compaction-summary";
+import { DEEPSEEK_SUMMARY_BACKOFF_MS, LlamaCppChatModelProvider } from "../llama-provider";
+import type { LlamaLogSink } from "../logger";
 import type { OpenAIChatMessage } from "../types";
 
 suite("DeepSeek compaction summary", () => {
@@ -205,5 +208,104 @@ suite("DeepSeek compaction summary", () => {
 		assert.strictEqual(result.inputDiagnostics?.totalTurns, 1);
 		assert.strictEqual(result.inputDiagnostics?.selectedTurns, 1);
 		assert.strictEqual(result.inputDiagnostics?.omittedTurns, 0);
+	});
+
+	test("the provider pauses the DeepSeek summary for 30 minutes after a 402 and resumes afterwards", async () => {
+		const logs: Array<{ event: string; data?: unknown }> = [];
+		const logger: LlamaLogSink = {
+			log: (event, data) => { logs.push({ event, data }); },
+			logError: () => undefined,
+			shouldLogStreamChunks: () => false,
+		};
+		const secrets: vscode.SecretStorage = {
+			get: async () => undefined,
+			store: async () => undefined,
+			delete: async () => undefined,
+			keys: async () => [],
+			onDidChange: () => new vscode.Disposable(() => undefined),
+		};
+		const provider = new LlamaCppChatModelProvider(secrets, "test-agent", logger);
+		const internals = provider as unknown as {
+			getConfig: () => vscode.WorkspaceConfiguration;
+			getCompactionDeepSeekApiKey: () => Promise<string | undefined>;
+			compactOpenAiMessagesWithSemanticSummary: (
+				messages: OpenAIChatMessage[], tokenBudget: number, keepLastCount: number, label: string,
+				maxToolResultChars: number | undefined, maxReasoningChars: number | undefined,
+				requestId: string, cause: "auto-compact", token: vscode.CancellationToken, forceKeepLastTurnOnly?: boolean,
+			) => Promise<OpenAIChatMessage[]>;
+			deepSeekSummaryPausedUntil?: number;
+		};
+		internals.getConfig = () => ({
+			get: (key: string, fallback?: unknown) => key === "deepSeekCompactionSummary" ? true : fallback,
+		}) as unknown as vscode.WorkspaceConfiguration;
+		internals.getCompactionDeepSeekApiKey = async () => "sk-test";
+		const messages: OpenAIChatMessage[] = [
+			{ role: "user", content: "First request: fix the parser. " + "x".repeat(2_000) },
+			{ role: "assistant", content: "First answer: changed src/parser.ts. " + "y".repeat(2_000) },
+			{ role: "user", content: "Second request: run the tests. " + "z".repeat(2_000) },
+			{ role: "assistant", content: "Second answer: all tests pass. " + "w".repeat(2_000) },
+			{ role: "user", content: "Latest work: finish the polish." },
+		];
+		const summary = [
+			"## Objective", "Keep the parser fix.", "## Completed", "- Fixed the parser.", "## Decisions", "(none)",
+			"## Files and symbols", "- src/parser.ts", "## Verification", "- Tests pass.", "## Failed approaches", "(none)",
+			"## Constraints", "(none)", "## Open work", "- Finish the polish.",
+		].join("\n");
+		const originalFetch = globalThis.fetch;
+		const source = new vscode.CancellationTokenSource();
+		const compact = (requestId: string) => internals.compactOpenAiMessagesWithSemanticSummary(
+			messages, 400, 1, "DeepSeek", undefined, undefined, requestId, "auto-compact", source.token, false,
+		);
+		try {
+			let calls = 0;
+			globalThis.fetch = (async () => {
+				calls += 1;
+				if (calls === 1) {
+					return new Response("{}", { status: 402, statusText: "Payment Required" });
+				}
+				return new Response(JSON.stringify({
+					choices: [{ finish_reason: "stop", message: { content: summary } }],
+					usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 },
+				}), { status: 200 });
+			}) as typeof fetch;
+
+			const started = Date.now();
+			const first = await compact("req-1");
+			assert.strictEqual(calls, 1);
+			const paused = logs.filter(entry => entry.event === "chat.compaction.deepseek_summary.paused");
+			assert.strictEqual(paused.length, 1);
+			const pausedData = paused[0].data as { status: number; until: string; requestId: string; cause: string };
+			assert.strictEqual(pausedData.status, 402);
+			assert.strictEqual(pausedData.requestId, "req-1");
+			assert.strictEqual(pausedData.cause, "auto-compact");
+			const until = Date.parse(pausedData.until);
+			assert.ok(until >= started + DEEPSEEK_SUMMARY_BACKOFF_MS - 1_000 && until <= Date.now() + DEEPSEEK_SUMMARY_BACKOFF_MS + 1_000);
+			assert.ok(logs.some(entry => entry.event === "chat.compaction.deepseek_summary.fallback"
+				&& (entry.data as { reason?: string }).reason === "DeepSeek compaction request failed (402 Payment Required)"));
+
+			const second = await compact("req-2");
+			assert.strictEqual(calls, 1, "the summary is not requested again within the back-off");
+			assert.deepStrictEqual(second, first);
+			assert.ok(!logs.some(entry => (entry.data as { requestId?: string } | undefined)?.requestId === "req-2"), "the paused compaction uses the fallback silently");
+
+			internals.deepSeekSummaryPausedUntil = Date.now() - 1;
+			const third = await compact("req-3");
+			assert.strictEqual(calls, 2, "the summary is requested again after the back-off");
+			assert.ok(JSON.stringify(third).includes("Keep the parser fix."), "the DeepSeek summary reaches the compacted messages");
+
+			let failures = 0;
+			globalThis.fetch = (async () => {
+				failures += 1;
+				return new Response("{}", { status: 500, statusText: "Internal Server Error" });
+			}) as typeof fetch;
+			const retryLogs = logs.length;
+			await compact("req-4");
+			await compact("req-5");
+			assert.strictEqual(failures, 2, "a 500 does not pause the DeepSeek summary");
+			assert.ok(!logs.slice(retryLogs).some(entry => entry.event === "chat.compaction.deepseek_summary.paused"));
+		} finally {
+			globalThis.fetch = originalFetch;
+			source.dispose();
+		}
 	});
 });

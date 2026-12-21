@@ -98,7 +98,7 @@ async function withTimeout<T>(promise: Promise<T>, timeoutMs: number, message: s
 export const DEFAULT_CLAUDE_MAX_AGENT_TURNS = 0;
 export const DEFAULT_CLAUDE_MAX_CUMULATIVE_INPUT_TOKENS = 10_000_000;
 export const DEFAULT_CLAUDE_RESUME_FALLBACK_MAX_INPUT_TOKENS = 256_000;
-export const DEFAULT_CLAUDE_RESUME_FALLBACK_MAX_USAGE_PERCENT = 80;
+export const DEFAULT_CLAUDE_RESUME_FALLBACK_MAX_USAGE_PERCENT = 95;
 const CLAUDE_RESUME_FALLBACK_USAGE_MAX_AGE_MS = 2 * CLAUDE_USAGE_REFRESH_TTL_MS;
 
 export function resolveClaudeContextLength(configuredLimit: unknown, observedRawLimit?: number): number {
