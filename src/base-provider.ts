@@ -1,4 +1,5 @@
 
+import { AsyncLocalStorage } from "node:async_hooks";
 import * as vscode from "vscode";
 import {
     CancellationToken,
@@ -29,52 +30,176 @@ const STREAM_TEXT_LONG_THRESHOLD_CHARS = 4000;
 const STREAM_TEXT_FLUSH_CHARS = 1024;
 
 /**
+ * One model request's streaming state. Remote request lanes allow several requests to run through the
+ * same provider at once; sharing these buffers mixed their tool-call deltas and broke both requests.
+ */
+interface ResponseContext {
+    toolCallBuffers: Map<number, { id?: string; name?: string; args: string }>;
+    completedToolCallIndices: Set<number>;
+    hasEmittedAssistantText: boolean;
+    emittedBeginToolCallsHint: boolean;
+    emittedLengthFinishHint: boolean;
+    outputLimitHintSetting: string;
+    textToolParserBuffer: string;
+    textToolActive: { name?: string; index?: number; argBuffer: string; emitted?: boolean } | undefined;
+    emittedTextToolCallKeys: Set<string>;
+    emittedTextToolCallIds: Set<string>;
+    thinkingTagBuffer: string;
+    thinkingMarker: { open: string; close: string } | "";
+    emittedThinkingParts: WeakMap<object, string>;
+    currentTurnReasoningContent: string;
+    thinkingTextInspector: ((text: string) => void) | undefined;
+    reasoningScope: string;
+    toolCallReliability: ToolCallReliabilityGuard;
+}
+
+function createResponseContext(): ResponseContext {
+    return {
+        toolCallBuffers: new Map(),
+        completedToolCallIndices: new Set(),
+        hasEmittedAssistantText: false,
+        emittedBeginToolCallsHint: false,
+        emittedLengthFinishHint: false,
+        outputLimitHintSetting: "llamacpp.maxOutputTokensCap",
+        textToolParserBuffer: "",
+        textToolActive: undefined,
+        emittedTextToolCallKeys: new Set(),
+        emittedTextToolCallIds: new Set(),
+        thinkingTagBuffer: "",
+        thinkingMarker: "",
+        emittedThinkingParts: new WeakMap(),
+        currentTurnReasoningContent: "",
+        thinkingTextInspector: undefined,
+        reasoningScope: "",
+        toolCallReliability: new ToolCallReliabilityGuard(),
+    };
+}
+
+/**
  * Base class for OpenAI-compatible chat providers.
  * Provides common functionality for handling streaming responses, tool calls, and token estimation.
  * Subclasses must implement the abstract methods to integrate with specific APIs.
  *
  */
 export abstract class BaseChatModelProvider implements LanguageModelChatProvider {
+    private readonly _responseContexts = new AsyncLocalStorage<ResponseContext>();
+    /** Direct calls outside a request (unit tests) keep the previous shared-instance behaviour. */
+    private _fallbackResponseContext: ResponseContext | undefined;
+
+    private get _responseContext(): ResponseContext {
+        return this._responseContexts.getStore() ?? (this._fallbackResponseContext ??= createResponseContext());
+    }
+
+    /** Runs one model request with its own stream buffers, tool-call guard and reasoning scope. */
+    protected runWithResponseContext<T>(run: () => Promise<T>): Promise<T> {
+        return this._responseContexts.run(createResponseContext(), run);
+    }
+
     /** Buffer for assembling streamed tool calls by index. */
-    private _toolCallBuffers: Map<number, { id?: string; name?: string; args: string }> = new Map<
-        number,
-        { id?: string; name?: string; args: string }
-    >();
+    private get _toolCallBuffers(): Map<number, { id?: string; name?: string; args: string }> {
+        return this._responseContext.toolCallBuffers;
+    }
 
     /** Indices for which a tool call has been fully emitted. */
-    private _completedToolCallIndices = new Set<number>();
+    private get _completedToolCallIndices(): Set<number> {
+        return this._responseContext.completedToolCallIndices;
+    }
 
     /** Track if we emitted any assistant text before seeing tool calls (SSE-like begin-tool-calls hint). */
-    private _hasEmittedAssistantText = false;
+    private get _hasEmittedAssistantText(): boolean {
+        return this._responseContext.hasEmittedAssistantText;
+    }
+    private set _hasEmittedAssistantText(value: boolean) {
+        this._responseContext.hasEmittedAssistantText = value;
+    }
 
     /** Track if we emitted the begin-tool-calls whitespace flush. */
-    private _emittedBeginToolCallsHint = false;
+    private get _emittedBeginToolCallsHint(): boolean {
+        return this._responseContext.emittedBeginToolCallsHint;
+    }
+    private set _emittedBeginToolCallsHint(value: boolean) {
+        this._responseContext.emittedBeginToolCallsHint = value;
+    }
 
     /** Track whether we already emitted a max-length hint in the current response stream. */
-    private _emittedLengthFinishHint = false;
+    private get _emittedLengthFinishHint(): boolean {
+        return this._responseContext.emittedLengthFinishHint;
+    }
+    private set _emittedLengthFinishHint(value: boolean) {
+        this._responseContext.emittedLengthFinishHint = value;
+    }
 
     /** Which setting actually raises the sent max_tokens; DeepSeek differs from the local default. */
-    protected outputLimitHintSetting = "llamacpp.maxOutputTokensCap";
+    protected get outputLimitHintSetting(): string {
+        return this._responseContext.outputLimitHintSetting;
+    }
+    protected set outputLimitHintSetting(value: string) {
+        this._responseContext.outputLimitHintSetting = value;
+    }
 
     // Lightweight tokenizer state for tool calls embedded in text
-    private _textToolParserBuffer = "";
-    private _textToolActive:
+    private get _textToolParserBuffer(): string {
+        return this._responseContext.textToolParserBuffer;
+    }
+    private set _textToolParserBuffer(value: string) {
+        this._responseContext.textToolParserBuffer = value;
+    }
+    private get _textToolActive():
         | undefined
         | {
               name?: string;
               index?: number;
               argBuffer: string;
               emitted?: boolean;
-          };
-    private _emittedTextToolCallKeys = new Set<string>();
-    private _emittedTextToolCallIds = new Set<string>();
-    private _thinkingTagBuffer = "";
+          } {
+        return this._responseContext.textToolActive;
+    }
+    private set _textToolActive(value: { name?: string; index?: number; argBuffer: string; emitted?: boolean } | undefined) {
+        this._responseContext.textToolActive = value;
+    }
+    private get _emittedTextToolCallKeys(): Set<string> {
+        return this._responseContext.emittedTextToolCallKeys;
+    }
+    private get _emittedTextToolCallIds(): Set<string> {
+        return this._responseContext.emittedTextToolCallIds;
+    }
+    private get _thinkingTagBuffer(): string {
+        return this._responseContext.thinkingTagBuffer;
+    }
+    private set _thinkingTagBuffer(value: string) {
+        this._responseContext.thinkingTagBuffer = value;
+    }
     /** Open thinking marker family ("<think>", "|thinking|>", "thinking>") or "" when outside a section. */
-    private _thinkingMarker: { open: string; close: string } | "" = "";
-    private _emittedThinkingParts = new WeakMap<object, string>();
-    private _currentTurnReasoningContent = "";
-    private _thinkingTextInspector: ((text: string) => void) | undefined;
-    private _reasoningScope = "";
+    private get _thinkingMarker(): { open: string; close: string } | "" {
+        return this._responseContext.thinkingMarker;
+    }
+    private set _thinkingMarker(value: { open: string; close: string } | "") {
+        this._responseContext.thinkingMarker = value;
+    }
+    private get _emittedThinkingParts(): WeakMap<object, string> {
+        return this._responseContext.emittedThinkingParts;
+    }
+    private set _emittedThinkingParts(value: WeakMap<object, string>) {
+        this._responseContext.emittedThinkingParts = value;
+    }
+    private get _currentTurnReasoningContent(): string {
+        return this._responseContext.currentTurnReasoningContent;
+    }
+    private set _currentTurnReasoningContent(value: string) {
+        this._responseContext.currentTurnReasoningContent = value;
+    }
+    private get _thinkingTextInspector(): ((text: string) => void) | undefined {
+        return this._responseContext.thinkingTextInspector;
+    }
+    private set _thinkingTextInspector(value: ((text: string) => void) | undefined) {
+        this._responseContext.thinkingTextInspector = value;
+    }
+    private get _reasoningScope(): string {
+        return this._responseContext.reasoningScope;
+    }
+    private set _reasoningScope(value: string) {
+        this._responseContext.reasoningScope = value;
+    }
     private readonly _reasoningByScope = new Map<string, Map<string, string>>();
 
     /** Number of recent conversations that keep their reasoning entries. */
@@ -135,7 +260,9 @@ export abstract class BaseChatModelProvider implements LanguageModelChatProvider
         }
         this.reasoningMapFor(scope, true)?.set(callId, reasoning);
     }
-    private readonly _toolCallReliability = new ToolCallReliabilityGuard();
+    private get _toolCallReliability(): ToolCallReliabilityGuard {
+        return this._responseContext.toolCallReliability;
+    }
 
     protected configureToolCallReliability(
         tools: readonly OpenAIFunctionToolDef[] | undefined,

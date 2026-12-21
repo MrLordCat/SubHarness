@@ -1,5 +1,14 @@
 # Changelog
 
+## 2.3.3 - 2026-12-21
+
+- Fixed: parallel requests on DeepSeek, OpenCode and API profiles corrupted
+  each other's streamed tool calls (`arguments are not a valid JSON object`,
+  `unknown tool: <missing>`), failing the subagent run. 2.3.2 let several
+  requests run at once, but the provider kept a single set of stream buffers,
+  tool-call guard and reasoning scope for all of them; each request now has
+  its own state.
+
 ## 2.3.2 - 2026-12-21
 
 - Fixed: parallel subagents on DeepSeek, OpenCode and API profiles waited for

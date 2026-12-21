@@ -3881,6 +3881,145 @@ suite("Llama.cpp Chat Provider Extension", () => {
             );
         });
 
+        test("keeps parallel streaming requests apart on one provider", async () => {
+            const concurrent = new LlamaCppChatModelProvider(new MockSecretStorage(), "test-user-agent");
+            const api = concurrent as unknown as Record<string, unknown>;
+            const names = ["getModelSources", "getRuntimeContextLengthWithCache", "acquireChatRequestSlot", "sendChatCompletion"];
+            const originals = Object.fromEntries(names.map(name => [name, api[name]]));
+            const encoder = new TextEncoder();
+            const controllers: Array<ReadableStreamDefaultController<Uint8Array> | undefined> = [];
+            const messageText = (content: unknown): string => typeof content === "string"
+                ? content
+                : Array.isArray(content)
+                    ? content.map(part => typeof (part as { text?: unknown }).text === "string" ? (part as { text: string }).text : "").join("")
+                    : "";
+            try {
+                api.getModelSources = async () => [{
+                    key: "local",
+                    label: "Local",
+                    serverUrl: "http://localhost:8000",
+                    familyOverride: "qwen",
+                    contextLengthFallback: 65536,
+                }];
+                api.getRuntimeContextLengthWithCache = async () => 65536;
+                api.acquireChatRequestSlot = async () => ({ release: () => undefined, waitMs: 0 });
+                api.sendChatCompletion = async (_serverUrl: unknown, _headers: unknown, requestBody: unknown) => {
+                    const messages = ((requestBody as { messages?: Array<{ role?: string; content?: unknown }> }).messages ?? []);
+                    const userText = messages.filter(message => message.role === "user").map(message => messageText(message.content)).join("\n");
+                    const slot = userText.includes("read README") ? 0 : userText.includes("list src") ? 1 : -1;
+                    if (slot < 0 || controllers[slot]) {
+                        return new Response(new ReadableStream<Uint8Array>({
+                            start(controller) { controller.close(); },
+                        }), { status: 200 });
+                    }
+                    const stream = new ReadableStream<Uint8Array>({
+                        start(controller) {
+                            controllers[slot] = controller;
+                        },
+                    });
+                    return new Response(stream, { status: 200 });
+                };
+                const model = {
+                    id: "local::test-model",
+                    name: "test-model (Local)",
+                    family: "qwen",
+                    version: "1",
+                    maxInputTokens: 60000,
+                    maxOutputTokens: 4096,
+                    capabilities: { toolCalling: true },
+                } as unknown as vscode.LanguageModelChatInformation;
+                const tool = (name: string): vscode.LanguageModelChatTool => ({
+                    name,
+                    description: `Call ${name}`,
+                    inputSchema: { type: "object", properties: { path: { type: "string" } }, required: ["path"], additionalProperties: false },
+                });
+                const options = (conversationId: string, toolName: string): vscode.ProvideLanguageModelChatResponseOptions => ({
+                    modelOptions: { _conversationId: conversationId },
+                    tools: [tool(toolName)],
+                    toolMode: vscode.LanguageModelChatToolMode.Auto,
+                } as unknown as vscode.ProvideLanguageModelChatResponseOptions);
+                const partsA: vscode.LanguageModelResponsePart[] = [];
+                const partsB: vscode.LanguageModelResponsePart[] = [];
+                const runA = concurrent.provideLanguageModelChatResponse(
+                    model, [vscode.LanguageModelChatMessage.User("read README")], options("conv-a", "read_file"),
+                    { report: part => partsA.push(part) }, new vscode.CancellationTokenSource().token
+                );
+                const runB = concurrent.provideLanguageModelChatResponse(
+                    model, [vscode.LanguageModelChatMessage.User("list src")], options("conv-b", "list_dir"),
+                    { report: part => partsB.push(part) }, new vscode.CancellationTokenSource().token
+                );
+                const pause = () => new Promise<void>(resolve => setTimeout(resolve, 20));
+                for (let attempt = 0; attempt < 250 && (!controllers[0] || !controllers[1]); attempt += 1) {
+                    await pause();
+                }
+                assert.ok(controllers[0] && controllers[1], "both requests should open a stream");
+                const send = (index: number, payload: Record<string, unknown> | "[DONE]") =>
+                    controllers[index]!.enqueue(encoder.encode(`data: ${typeof payload === "string" ? payload : JSON.stringify(payload)}\n\n`));
+                // A is mid tool call when B's stream starts (its parser used to reset the shared state).
+                send(0, { choices: [{ delta: { tool_calls: [{ index: 0, id: "call_a", function: { name: "read_file", arguments: "{\"path\":\"REA" } }] } }] });
+                await pause();
+                send(1, { choices: [{ delta: { tool_calls: [{ index: 0, id: "call_b", function: { name: "list_dir", arguments: "{\"path\":\"SR" } }] } }] });
+                await pause();
+                send(0, { choices: [{ delta: { tool_calls: [{ index: 0, function: { arguments: "DME.md\"}" } }] }, finish_reason: "tool_calls" }] });
+                send(0, "[DONE]");
+                await pause();
+                send(1, { choices: [{ delta: { tool_calls: [{ index: 0, function: { arguments: "C\"}" } }] }, finish_reason: "tool_calls" }] });
+                send(1, "[DONE]");
+                for (const controller of controllers) {
+                    try {
+                        controller?.close();
+                    } catch {
+                        // The provider cancels the stream of a request that failed; surface the request error below.
+                    }
+                }
+
+                const settled = await Promise.allSettled([runA, runB]);
+                for (const outcome of settled) {
+                    if (outcome.status === "rejected") {
+                        assert.fail(`request failed: ${outcome.reason instanceof Error ? outcome.reason.message : String(outcome.reason)}`);
+                    }
+                }
+
+                const toolCalls = (parts: vscode.LanguageModelResponsePart[]) => parts
+                    .filter((part): part is vscode.LanguageModelToolCallPart => part instanceof vscode.LanguageModelToolCallPart)
+                    .map(call => ({ name: call.name, input: call.input }));
+                assert.deepStrictEqual(toolCalls(partsA), [{ name: "read_file", input: { path: "README.md" } }]);
+                assert.deepStrictEqual(toolCalls(partsB), [{ name: "list_dir", input: { path: "SRC" } }]);
+            } finally {
+                for (const name of names) {
+                    api[name] = originals[name];
+                }
+            }
+        });
+
+        test("keeps reasoning scopes separate between concurrent requests", async () => {
+            const isolated = new LlamaCppChatModelProvider(new MockSecretStorage(), "test-user-agent");
+            const api = isolated as unknown as {
+                runWithResponseContext: <T>(run: () => Promise<T>) => Promise<T>;
+                setReasoningScope: (scope: string | undefined) => void;
+                rememberReasoningValueForToolCall: (callId: string, reasoning: string) => void;
+                exportReasoningScopes: () => Array<[string, Array<[string, string]>]>;
+            };
+            const pause = () => new Promise<void>(resolve => setTimeout(resolve, 10));
+            await Promise.all([
+                api.runWithResponseContext(async () => {
+                    api.setReasoningScope("scope-a");
+                    await pause();
+                    api.rememberReasoningValueForToolCall("call-a", "reason-a");
+                }),
+                api.runWithResponseContext(async () => {
+                    api.setReasoningScope("scope-b");
+                    await pause();
+                    api.rememberReasoningValueForToolCall("call-b", "reason-b");
+                }),
+            ]);
+            const scopes = new Map(api.exportReasoningScopes().map(([scope, entries]) => [scope, new Map(entries)]));
+            assert.strictEqual(scopes.get("scope-a")?.get("call-a"), "reason-a");
+            assert.strictEqual(scopes.get("scope-a")?.has("call-b"), false);
+            assert.strictEqual(scopes.get("scope-b")?.get("call-b"), "reason-b");
+            assert.strictEqual(scopes.get("scope-b")?.has("call-a"), false);
+        });
+
         test("repairs and validates streamed tool calls before emitting them", async () => {
             const providerAny = provider as unknown as {
                 configureToolCallReliability: (

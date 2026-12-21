@@ -26,7 +26,9 @@ under the `llamacpp` namespace.
 - `src/llama-provider.ts` coordinates model discovery, request attempts,
   compatibility retries, streaming, and metrics.
 - `src/base-provider.ts` owns OpenAI-compatible token estimation and SSE
-  streaming/tool-call parsing.
+  streaming/tool-call parsing; each request runs with its own stream buffers,
+  tool-call guard and reasoning scope (`AsyncLocalStorage`), so parallel
+  requests on one provider cannot mix their tool calls.
 - `src/utils.ts` converts VS Code messages and tools to OpenAI-compatible
   payloads and validates tool-call history.
 - `src/logger.ts` writes structured JSONL diagnostics without message bodies or

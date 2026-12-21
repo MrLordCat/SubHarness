@@ -5255,9 +5255,12 @@ export class LlamaCppChatModelProvider extends BaseChatModelProvider {
         progress: Progress<LanguageModelResponsePart>,
         token: CancellationToken
     ): Promise<void> {
-        const { source, modelId: requestModelId } = await this.resolveSourceForModel(model);
-        return this.sourceRouter.respond(source, { modelId: requestModelId, model, messages, options, progress, token },
-            () => this.respondHttp(source, requestModelId, model, messages, options, progress, token));
+        // One provider serves the chat and parallel subagents at once; each request needs its own stream state.
+        return this.runWithResponseContext(async () => {
+            const { source, modelId: requestModelId } = await this.resolveSourceForModel(model);
+            return this.sourceRouter.respond(source, { modelId: requestModelId, model, messages, options, progress, token },
+                () => this.respondHttp(source, requestModelId, model, messages, options, progress, token));
+        });
     }
 
     private async respondHttp(source: ChatModelSource, requestModelId: string, model: LanguageModelChatInformation,
