@@ -731,3 +731,20 @@
 		transition: none;
 	}
 }
+
+/* The embedding host owns the list. Service screens still occupy the whole frame. */
+.remote-root .remote-split-external > .remote-split-list,
+.remote-root .remote-split-external > .remote-split-chat {
+	display: none;
+}
+
+.remote-root .remote-split-external.remote-split-service > .remote-split-list,
+.remote-root .remote-split-external.remote-split-chat-open:not(.remote-split-service) > .remote-split-chat {
+	display: flex;
+	flex: 1 1 auto;
+	width: 100%;
+	min-width: 0;
+	max-width: none;
+	border: 0;
+	animation: none;
+}

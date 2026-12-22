@@ -1,0 +1,138 @@
+import * as assert from "node:assert";
+import type { RemoteMachine, RemoteProject } from "../remote/client-session";
+import type { RemoteConnectionState } from "../remote/connection";
+import {
+	chatHandle, ExternalListBridge, findChat, findNewChatProject, listSnapshot, projectHandle,
+} from "../remote-web/external-list";
+
+const online: RemoteConnectionState = { kind: "online", endpointId: "private-endpoint", deviceState: "trusted", relayProtocol: 1, serverTime: 1 };
+
+function project(ref: string, extra: Partial<RemoteProject> = {}): RemoteProject {
+	return {
+		ref, deviceId: "device", projectKey: "private-project-key", project: ref, machine: "box", app: "vscode/2",
+		protocol: 1, online: true, compatible: true, endpointId: "private-endpoint", chats: [],
+		acceptTasks: "allow", taskModels: [], taskTargets: [], features: [], updatedAt: 1, ...extra,
+	};
+}
+
+function sample(): RemoteMachine[] {
+	return [{
+		deviceId: "device", name: "Box", online: true, projects: [
+			project("a/b", { project: "Live", about: "private-about", chats: [
+				{ id: "c", title: "Older", state: "running", updatedAt: 1 },
+				{ id: "new", title: "Newer", state: "approval", updatedAt: 3, preview: { role: "user", text: "Preview" } },
+			] }),
+			project("a", { project: "Offline", online: false, chats: [
+				{ id: "b/c", title: "Archived", state: "question", updatedAt: 2 },
+			] }),
+			project("incompatible", { compatible: false, chats: [{ id: "blocked", title: "", state: "idle", updatedAt: 0 }] }),
+		],
+	}];
+}
+
+function snapshot(extra: Partial<Parameters<typeof listSnapshot>[0]> = {}) {
+	return listSnapshot({ connection: online, selfState: "trusted", catalogStatus: "ready", machines: sample(), linking: false, ...extra });
+}
+
+suite("Remote external list bridge", () => {
+	test("sends a bounded allowlisted catalog with stable unique handles and activity", () => {
+		const input = sample();
+		const before = structuredClone(input);
+		const result = snapshot({ machines: input, selection: { target: { ref: "a/b", chatId: "c", title: "Older" }, chatId: "c" } });
+		assert.deepStrictEqual(input, before);
+		assert.strictEqual(result.screen, "chat");
+		assert.strictEqual(result.catalogStatus, "ready");
+		assert.strictEqual(result.machines.length, 1, "a mixed live/offline machine is not duplicated");
+		const projects = result.machines[0].projects;
+		const live = projects.find(item => item.name === "Live")!;
+		assert.deepStrictEqual(live.chats.map(chat => chat.title), ["Newer", "Older"]);
+		assert.deepStrictEqual(live.chats[0].preview, { role: "user", text: "Preview" });
+		assert.strictEqual(live.chats[0].state, "approval");
+		assert.strictEqual(live.chats[0].updatedAt, 3);
+		assert.deepStrictEqual(result.selection, { projectId: live.id, chatId: chatHandle("a/b", "c"), creating: false });
+		assert.notStrictEqual(chatHandle("a/b", "c"), chatHandle("a", "b/c"), "composite IDs cannot collide");
+		assert.notStrictEqual(chatHandle("a", "雪"), chatHandle("a", "☃"), "Unicode IDs remain distinct");
+		assert.ok(!result.machines[0].id.includes("device"));
+		assert.strictEqual(projectHandle("a/b"), snapshot().machines[0].projects.find(item => item.name === "Live")!.id);
+		const serialized = JSON.stringify(result);
+		for (const secret of ["private-project-key", "private-endpoint", "private-about", "taskModels", "endpointId", "deviceId"]) {
+			assert.ok(!serialized.includes(secret), secret);
+		}
+	});
+
+	test("resolves only catalog IDs and enforces the same compatibility and online rules", () => {
+		const machines = sample();
+		assert.deepStrictEqual(findChat(machines, chatHandle("a", "b/c")), { ref: "a", chatId: "b/c", title: "Archived" });
+		assert.strictEqual(findChat(machines, chatHandle("incompatible", "blocked")), undefined);
+		assert.strictEqual(findChat(machines, "made-up"), undefined);
+		assert.deepStrictEqual(findNewChatProject(machines, projectHandle("a/b")), { ref: "a/b", create: true, title: "New chat" });
+		assert.strictEqual(findNewChatProject(machines, projectHandle("a")), undefined);
+		assert.strictEqual(findNewChatProject(machines, projectHandle("incompatible")), undefined);
+	});
+
+	test("distinguishes loading, empty, linking, errors and reconnect without losing selection", () => {
+		assert.strictEqual(snapshot({ selfState: undefined, catalogStatus: "loading" }).screen, "loading");
+		assert.strictEqual(snapshot({ selfState: "pending", catalogStatus: "unavailable" }).screen, "link-this-device");
+		assert.strictEqual(snapshot({ linking: true }).screen, "link-device");
+		assert.strictEqual(snapshot({ catalogStatus: "loading" }).screen, "loading");
+		assert.strictEqual(snapshot({ catalogStatus: "error" }).screen, "error");
+		assert.deepStrictEqual(snapshot({ machines: [] }).machines, []);
+		assert.strictEqual(snapshot({ machines: [] }).screen, "empty");
+		const selection = { target: { ref: "a/b", create: true as const, title: "New chat" } };
+		const waiting = snapshot({ connection: { kind: "waiting", reason: "private-reason", retryAt: 10, attempt: 1 }, catalogStatus: "stale", selection });
+		assert.strictEqual(waiting.screen, "status");
+		assert.strictEqual(waiting.catalogStatus, "stale");
+		assert.deepStrictEqual(waiting.selection, { projectId: projectHandle("a/b"), creating: true });
+		assert.ok(!JSON.stringify(waiting).includes("private-reason"));
+		for (const connection of [
+			{ kind: "signedOut" as const },
+			{ kind: "stopped" as const, reason: "forbidden" as const, message: "private-message" },
+		]) {
+			const denied = snapshot({ connection, catalogStatus: "unavailable", selection });
+			assert.strictEqual(denied.screen, "status");
+			assert.deepStrictEqual(denied.machines, []);
+			assert.ok(!JSON.stringify(denied).includes("private-message"));
+			assert.ok(denied.selection, "selection remains available for recovery");
+		}
+		assert.deepStrictEqual(snapshot({ selfState: "revoked" }).machines, []);
+	});
+
+	test("publishes startup immediately, isolates listeners and snapshots, and unsubscribes", async () => {
+		const bridge = new ExternalListBridge();
+		const seen: string[] = [];
+		bridge.subscribe(() => { throw new Error("host callback"); });
+		const unsubscribe = bridge.subscribe(value => { seen.push(value.screen); value.machines.push({ id: "bad", name: "", online: false, projects: [] }); });
+		assert.deepStrictEqual(seen, ["starting"]);
+		assert.strictEqual(bridge.openChat("x"), false);
+		assert.strictEqual(await bridge.refresh(), false);
+		bridge.update(snapshot());
+		assert.deepStrictEqual(seen, ["starting", "empty"]);
+		assert.strictEqual(bridge.getSnapshot().machines.length, 1);
+		bridge.update(snapshot());
+		assert.strictEqual(seen.length, 2, "unchanged snapshots do not fire");
+		unsubscribe();
+		bridge.failStartup();
+		assert.strictEqual(bridge.getSnapshot().screen, "error");
+		assert.strictEqual(seen.length, 2);
+	});
+
+	test("forwards every action and allows detaching the view", async () => {
+		const bridge = new ExternalListBridge();
+		const calls: string[] = [];
+		bridge.setActions({
+			openChat: id => { calls.push(id); return true; },
+			createChat: id => { calls.push(id); return true; },
+			closeChat: () => { calls.push("close"); return true; },
+			refresh: async () => { calls.push("refresh"); return true; },
+			linkDevice: () => { calls.push("link"); return true; },
+		});
+		assert.ok(bridge.openChat("chat"));
+		assert.ok(bridge.createChat("project"));
+		assert.ok(bridge.closeChat());
+		assert.ok(await bridge.refresh());
+		assert.ok(bridge.linkDevice());
+		assert.deepStrictEqual(calls, ["chat", "project", "close", "refresh", "link"]);
+		bridge.setActions(undefined);
+		assert.strictEqual(bridge.closeChat(), false);
+	});
+});

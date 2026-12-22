@@ -1,5 +1,19 @@
 # Changelog
 
+## 2.3.4 - 2026-12-22
+
+- Added: the Remote web client can hand its chat list to an embedding host.
+  A host that owns the list opts in before `app.js` starts with
+  `window.SubHarnessHost.externalChatList` and receives versioned snapshots
+  (`getSnapshot()` / `subscribe()`) with machine, project and chat IDs,
+  activity, previews, selection and connection/catalog screens, plus actions
+  to open, close, create, refresh and link a device. The standalone list and
+  existing hosts are unchanged; startup, loading, reconnect, linking, recovery
+  and errors stay in the client. See `docs/REMOTE.md` for the contract.
+- Changed: in host-list mode, unsent chat drafts are kept in memory per chat
+  when switching or closing chats; they are not exposed to the host and do not
+  survive a page reload.
+
 ## 2.3.3 - 2026-12-21
 
 - Fixed: parallel requests on DeepSeek, OpenCode and API profiles corrupted

@@ -4,6 +4,8 @@
  * `index.html?relay=http://127.0.0.1:8098&account=alice` signs in as `alice` on the dev relay.
  */
 
+import type { ExternalListApi } from "./external-list";
+
 export interface SubHarnessHost {
 	platform: "web" | "ios" | "android";
 	getCredential(): Promise<{ kind: "oidc" | "ticket"; value: string }>;
@@ -27,6 +29,8 @@ export interface SubHarnessHost {
 	 */
 	theme?: Record<string, string>;
 	onEvent?(listener: (event: { type: "resume" | "pause" | "push"; data?: string }) => void): void;
+	/** Opt in before app.js starts. The client calls onReady before starting any asynchronous work. */
+	externalChatList?: { onReady(api: ExternalListApi): void };
 }
 
 declare global {

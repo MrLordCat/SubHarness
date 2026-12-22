@@ -265,6 +265,101 @@ Remote Viewers, Reconnect Remote.
   linked can do it, each approval counts once, and **Disconnect All Remote
   Viewers**, removing a device or turning Remote off stop it at once.
 
+## Embedding with a host-owned chat list
+
+The client keeps its standalone list by default. A host that owns the list can
+opt in with `externalChatList` on `window.SubHarnessHost` **before** the
+client's `app.js` starts. The object must be installed in the client's own
+window, including when it is a same-origin iframe; setting it on the parent or
+after the script starts is too late. Keep the existing host fields and
+credential callback. A server-served bootstrap script before `app.js` can set
+the object without changing the client's content security policy.
+
+The types are exported by [external-list.ts](../src/remote-web/external-list.ts)
+and the host option by [host.ts](../src/remote-web/host.ts). For example:
+
+```ts
+import type { ExternalListApi, ExternalListSnapshot } from "./external-list";
+
+// Run in the client window before app.js. The existing host supplies
+// platform, getCredential, openExternal, locale, colorScheme, etc.
+let api: ExternalListApi | undefined;
+window.SubHarnessHost = {
+  ...existingHost,
+  externalChatList: {
+    onReady(bridge) {
+      api = bridge;
+      bridge.subscribe((snapshot: ExternalListSnapshot) => {
+        renderHostCatalog(snapshot.machines, snapshot.catalogStatus, snapshot.selection);
+        // Keep the frame visible for every service screen, including startup,
+        // errors and both linking flows; also show it for an open chat.
+        setClientFrameVisible(snapshot.screen !== "empty");
+      });
+    },
+  },
+};
+
+// Host list controls, after receiving the IDs in a snapshot:
+api?.openChat(chat.id);          // the chat can be online or an offline copy
+api?.createChat(project.id);     // only online, compatible projects
+api?.closeChat();
+await api?.refresh();           // reload the catalog
+api?.linkDevice();              // opens the client's comparison/linking screen
+```
+
+`onReady` runs synchronously before asynchronous startup. `subscribe` calls
+its listener immediately with the current snapshot and returns an unsubscribe
+function; `getSnapshot()` is available for polling. Snapshots are independent
+copies. A failing host listener does not stop the client or other listeners.
+The first snapshot has `connection: "starting"` and `screen: "starting"`;
+startup failures produce `connection: "error"` and `screen: "error"`.
+An absent or invalid option leaves the standalone client unchanged.
+
+Each snapshot has `version: 1`, `connection`, `screen`, `catalogStatus`,
+`machines`, and an optional `selection`. Machines contain projects; projects
+contain all shared chats, including empty projects and offline copies. Names,
+online and compatibility flags, project last-seen time, chat title, activity
+(`idle`, `running`, `approval`, `question`), update time and optional
+last-message preview are included. Times are Unix epoch milliseconds. A mixed
+machine occurs once with its online and offline projects. The selection has
+`projectId`, an optional `chatId`, and `creating` while a new chat has no ID.
+It survives reconnect and is updated when the chat's own Back or Close button
+is pressed.
+
+Treat the machine, project and chat IDs as opaque strings. They are
+deterministic across reloads while the underlying project/chat identity stays
+the same, unique for their scope, and do not depend on names, order or online
+state. They are handles, not authentication tokens or secrets. Their encoding
+is reversible; do not parse them, treat them as confidential, or use them as
+an access check.
+
+`catalogStatus` is `unavailable`, `loading`, `ready`, `stale`, or
+`error`. Only `ready` means an empty array is a confirmed empty list.
+`stale` and `loading` may retain the last successful catalog while it is
+refreshed; do not treat it as current. On sign-out, revocation or a stopped
+connection the catalog is cleared. `screen` is `starting`, `loading`,
+`status`, `link-this-device`, `link-device`, `error`, `empty` or `chat`.
+The frame must remain visible for all screens except `empty`: it owns
+connection recovery, errors and linking, including code comparison. Do not
+cover or recreate it during those transitions.
+
+Actions return `false` when unavailable or given an unknown/incompatible ID;
+`refresh()` resolves to `true` only after a successful reload. A `true`
+from another action means it was accepted, not that the remote window has
+finished opening or creating a chat. Observe subsequent snapshots and the
+chat's own status. Opening the already selected chat is a no-op. On mobile,
+the client's Back button closes the chat and publishes the new selection.
+A host that handles browser or app Back itself should call `closeChat()`
+and use the snapshot to update its own navigation; the bridge does not change
+the host's browser history.
+
+The existing host is trusted with catalog names, titles and previews, which
+may contain chat content. The bridge does not send credentials, key material,
+link/comparison codes, device public-key records, relay endpoint IDs, raw errors or
+full messages. The frame keeps unsent remote-chat drafts in memory when
+switching or closing chats; they are not sent to the host and do not survive a
+page reload.
+
 ## Development
 
 `node scripts/dev-relay.mjs [--port 8098]` (after `npm run compile`) runs an
@@ -274,4 +369,6 @@ account `alice` without signing in. `npm run build:remote-web` builds the
 browser client into `out/remote-web/`; served from `127.0.0.1`,
 `index.html?relay=http://127.0.0.1:8098&account=bob` opens it against the same
 relay. Each release attaches `subharness-remote-web-<version>.zip` and its
-SHA-256 for nodividin.ee.
+SHA-256 for nodividin.ee. `node src/test/remote-external-browser.mjs` runs the
+optional host-list browser smoke test with Edge or Chrome and a simulated
+client; it does not connect to a relay.

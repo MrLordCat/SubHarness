@@ -5,6 +5,7 @@ import { render } from "preact";
 
 import "../chat/webview/chat.css";
 import { RemoteClient } from "./client";
+import { ExternalListBridge } from "./external-list";
 import { resolveHost } from "./host";
 import "./remote.css";
 import { Shell } from "./shell";
@@ -32,18 +33,32 @@ async function main(): Promise<void> {
 		root.innerHTML = "<p class=\"remote-note\">Open SubHarness Remote from nodividin.ee or its app.</p>";
 		return;
 	}
+	// This explicit opt-in is decided before any asynchronous startup or first render.
+	let external: ExternalListBridge | undefined;
+	if (typeof host.externalChatList?.onReady === "function") {
+		const bridge = new ExternalListBridge();
+		try {
+			host.externalChatList.onReady(bridge);
+			external = bridge;
+		} catch {
+			// A failed opt-in leaves the standalone client usable.
+		}
+	}
 	if (!globalThis.crypto?.subtle) {
+		external?.failStartup();
 		root.innerHTML = "<p class=\"remote-note\">This browser has no WebCrypto; SubHarness Remote needs a secure (https) page.</p>";
 		return;
 	}
 	if (!await supportsKeys()) {
+		external?.failStartup();
 		root.innerHTML = "<p class=\"remote-note\">This browser lacks the encryption SubHarness Remote needs (X25519 and Ed25519 in WebCrypto). Update the browser or the system WebView.</p>";
 		return;
 	}
 	try {
 		const client = await RemoteClient.start(host);
-		render(<Shell client={client} />, root);
+		render(<Shell client={client} external={external} />, root);
 	} catch (error) {
+		external?.failStartup();
 		const note = document.createElement("p");
 		note.className = "remote-note";
 		note.textContent = `SubHarness Remote could not start: ${error instanceof Error ? error.message : String(error)}`;

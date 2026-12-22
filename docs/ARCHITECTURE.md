@@ -211,7 +211,10 @@ off by default (`llamacpp.remote.enabled`, user setting only); while off,
 - The browser client in `src/remote-web/` is built by `npm run build:remote-web`
   into `out/remote-web/` and released as `subharness-remote-web-<version>.zip`.
   It shares `protocol.ts`, `crypto.ts`, `linking.ts`, `devices.ts` and the chat
-  protocol with the extension.
+  protocol with the extension. A page embedding the client can opt in to a
+  host-owned chat list before startup with `window.SubHarnessHost.externalChatList`;
+  `external-list.ts` publishes snapshots and actions, while the standalone
+  list remains the default.
 - The relay at `remote.nodividin.ee` only routes sealed envelopes and stores
   sealed blobs. Chats and saved copies are end-to-end encrypted between
   devices; the relay sees connection metadata, sizes and ciphertext, not chat
