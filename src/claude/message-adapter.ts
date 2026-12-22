@@ -1,25 +1,16 @@
 import * as vscode from "vscode";
+import { CLAUDE_FALLBACK_MODELS } from "./model-catalog";
 
 export const CLAUDE_MODEL_ID_PREFIX = "claude::";
 export function encodeClaudeModelId(modelId: string): string { return `${CLAUDE_MODEL_ID_PREFIX}${modelId}`; }
 export function decodeClaudeModelId(modelId: string): string | undefined { return modelId.startsWith(CLAUDE_MODEL_ID_PREFIX) ? modelId.slice(CLAUDE_MODEL_ID_PREFIX.length) : undefined; }
 
 /**
- * Curated Claude subscription catalog. Claude Code accepts backend model ids
- * that are not yet present in its bundled UI catalog.
+ * Fallback Claude subscription catalog. The live catalog comes from the
+ * installed Claude runtime; this list covers the time before discovery
+ * answers and a runtime whose model query fails.
  */
-export const CLAUDE_SUBSCRIPTION_MODELS = [
-	{
-		id: "claude-opus-5-5",
-		name: "Opus 5.5 (Claude)",
-		description: "Latest high-capability Claude model for complex analysis and implementation",
-	},
-	{
-		id: "claude-opus-5",
-		name: "Opus 5 (Claude)",
-		description: "Previous Opus generation, kept for comparison and for sessions pinned to it",
-	},
-];
+export const CLAUDE_SUBSCRIPTION_MODELS = CLAUDE_FALLBACK_MODELS;
 
 export function estimateClaudeTokens(value: string | vscode.LanguageModelChatRequestMessage): number {
 	if (typeof value === "string") {

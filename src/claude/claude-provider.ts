@@ -44,9 +44,13 @@ import {
 	type ClaudeLoginEvidence,
 } from "./accounts";
 import {
-	CLAUDE_SUBSCRIPTION_MODELS,
-	estimateClaudeTokens,
-} from "./message-adapter";
+	buildClaudeCatalog,
+	CLAUDE_EFFORT_LEVELS,
+	CLAUDE_FALLBACK_MODELS,
+	claudeModelLine,
+	type ClaudeCatalogModel,
+} from "./model-catalog";
+import { estimateClaudeTokens } from "./message-adapter";
 import { resolveClaudeKeepAliveSettings } from "./keepalive-settings";
 import { describeClaudeAuth, readClaudeAuthStatus, signInWithClaudeCli, signOutClaudeCli } from "./auth";
 import { CLAUDE_RUNTIME_MISSING_MESSAGE } from "./runtime-installer";
@@ -72,6 +76,10 @@ const CLAUDE_RECOVERY_ESTIMATE_MULTIPLIER = 2;
  */
 const CLAUDE_USAGE_REFRESH_TTL_MS = 5 * 60_000;
 const CLAUDE_USAGE_REFRESH_TIMEOUT_MS = 20_000;
+/** The runtime's model list changes only on runtime updates, so re-read it rarely. */
+const CLAUDE_MODEL_CATALOG_TTL_MS = 30 * 60_000;
+/** A failed model query keeps the fallback list this long instead of probing on every listing. */
+const CLAUDE_MODEL_CATALOG_RETRY_MS = 2 * 60_000;
 /** How long the login's email read for Quick Access is kept before reading `.claude.json` again. */
 const CLAUDE_ACCOUNT_EMAIL_CACHE_MS = 30_000;
 /**
@@ -632,12 +640,18 @@ export interface ClaudeUsageLimit {
 
 export function createClaudeReasoningConfigurationSchema(
 	modelId: string,
-	configuredDefault: unknown = "high"
+	configuredDefault: unknown = "high",
+	supportedEfforts?: readonly string[]
 ): Record<string, unknown> {
+	const supported = supportedEfforts
+		? CLAUDE_EFFORT_LEVELS.filter(level => supportedEfforts.includes(level))
+		: [];
 	const advanced = modelId.includes("opus");
-	const efforts = advanced
-		? ["low", "medium", "high", "xhigh", "max"]
-		: ["low", "medium", "high"];
+	const efforts: readonly string[] = supported.length > 0
+		? supported
+		: advanced
+			? CLAUDE_EFFORT_LEVELS
+			: ["low", "medium", "high"];
 	const requested = typeof configuredDefault === "string" ? configuredDefault.toLowerCase() : "high";
 	const defaultEffort = efforts.includes(requested) ? requested : "high";
 	const descriptions: Record<string, string> = {
@@ -776,6 +790,9 @@ export class ClaudeChatModelProvider implements vscode.LanguageModelChatProvider
 	/** Last read of this login's email; shown locally in Quick Access, never logged. */
 	private accountEmailCache: { value: string | undefined; at: number } | undefined;
 	private usageRefresh: Promise<void> | undefined;
+	private modelCatalog: ClaudeCatalogModel[] | undefined;
+	private modelCatalogAt = 0;
+	private modelCatalogRefresh: Promise<void> | undefined;
 	private readonly usageRefreshTimer: NodeJS.Timeout;
 	private keepAliveInflight = false;
 	private boundedRecoveryWarned = false;
@@ -1268,7 +1285,7 @@ export class ClaudeChatModelProvider implements vscode.LanguageModelChatProvider
 		const contextTarget = resolveClaudeContextLength(resolveSharedContextLimit(config));
 		const cwd = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? process.cwd();
 		const probe = this.createSessionClient({
-			model: resolveClaudeRuntimeModel(CLAUDE_SUBSCRIPTION_MODELS[0].id),
+			model: resolveClaudeRuntimeModel(this.catalog()[0].id),
 			cwd,
 			executable,
 			extensionVersion: this.extensionVersion,
@@ -1312,6 +1329,98 @@ export class ClaudeChatModelProvider implements vscode.LanguageModelChatProvider
 		return this.usageRefresh;
 	}
 
+	private catalog(): ClaudeCatalogModel[] {
+		return this.modelCatalog ?? [...CLAUDE_FALLBACK_MODELS];
+	}
+
+	private async refreshModelCatalog(force = false): Promise<void> {
+		if (this.modelCatalogRefresh) {
+			return this.modelCatalogRefresh;
+		}
+		if (!force && this.modelCatalog && Date.now() - this.modelCatalogAt < CLAUDE_MODEL_CATALOG_TTL_MS) {
+			return;
+		}
+		const executable = this.resolveExecutable();
+		if (!this.isEnabled() || !executable) {
+			return;
+		}
+		const config = vscode.workspace.getConfiguration("llamacpp");
+		const contextTarget = resolveClaudeContextLength(resolveSharedContextLimit(config));
+		const cwd = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? process.cwd();
+		let probe: ClaudeAgentSession;
+		try {
+			probe = this.createSessionClient({
+				model: resolveClaudeRuntimeModel(this.catalog()[0].id),
+				cwd,
+				executable,
+				extensionVersion: this.extensionVersion,
+				tools: [],
+				autoCompactTokenLimit: contextTarget,
+				effort: "low",
+				logSink: this.logSink,
+				callbacks: {
+					onUsage: () => undefined,
+					onRateLimit: info => this.recordRateLimit(info),
+					onUsageSnapshot: (snapshot: ClaudeSubscriptionUsageSnapshot) => this.recordUsageSnapshot(snapshot),
+					onContextUsage: snapshot => this.recordContextUsage(snapshot),
+				},
+			});
+		} catch (error) {
+			this.logSink?.logError("claude.models.refresh_failed", error);
+			return;
+		}
+		const refresh = (async (): Promise<void> => {
+			let timeout: NodeJS.Timeout | undefined;
+			try {
+				const rows = await Promise.race([
+					probe.listSupportedModels(),
+					new Promise<never>((_resolve, reject) => {
+						timeout = setTimeout(
+							() => reject(new Error("Claude model catalog refresh timed out after 20 seconds")),
+							CLAUDE_USAGE_REFRESH_TIMEOUT_MS
+						);
+					}),
+				]);
+				if (this.disposed) {
+					return;
+				}
+				const next = buildClaudeCatalog(rows);
+				if (next.length === 0) {
+					return;
+				}
+				const changed = this.catalog().map(model => model.id).join(",")
+					!== next.map(model => model.id).join(",");
+				this.modelCatalog = next;
+				this.modelCatalogAt = Date.now();
+				this.logSink?.log("claude.models.refreshed", { count: next.length, source: "runtime" });
+				if (changed) {
+					this.refreshSubagentProfiles();
+					this.modelChanges.fire();
+				}
+			} catch (error) {
+				// Without a stamp every model listing would spawn another probe; retry after a short wait.
+				this.modelCatalogAt = Date.now() - CLAUDE_MODEL_CATALOG_TTL_MS + CLAUDE_MODEL_CATALOG_RETRY_MS;
+				this.modelCatalog ??= [...CLAUDE_FALLBACK_MODELS];
+				if (!this.disposed) {
+					this.logSink?.logError("claude.models.refresh_failed", error);
+				}
+			} finally {
+				clearTimeout(timeout);
+				try {
+					probe.dispose();
+				} catch (error) {
+					if (!this.disposed) {
+						this.logSink?.logError("claude.models.refresh_failed", error);
+					}
+				}
+			}
+		})();
+		this.modelCatalogRefresh = refresh.finally(() => {
+			this.modelCatalogRefresh = undefined;
+		});
+		return this.modelCatalogRefresh;
+	}
+
 	async provideLanguageModelChatInformation(
 		_options: { silent: boolean },
 		token: vscode.CancellationToken
@@ -1330,6 +1439,7 @@ export class ClaudeChatModelProvider implements vscode.LanguageModelChatProvider
 			return [];
 		}
 		this.toStatus("connected");
+		void this.refreshModelCatalog();
 		return this.mapKnownModels();
 	}
 
@@ -2725,7 +2835,7 @@ export class ClaudeChatModelProvider implements vscode.LanguageModelChatProvider
 	}
 
 	/**
-	 * Every signed-in account offers its models under one label, "Opus 5.5 (Claude)", like the Codex
+	 * Every signed-in account offers its models under one label, "Opus 5.6 (Claude)", like the Codex
 	 * accounts: the account with the most subscription limit left is tried first, then list order,
 	 * and an account whose limit is used up drops out until it resets.
 	 */
@@ -2737,8 +2847,17 @@ export class ClaudeChatModelProvider implements vscode.LanguageModelChatProvider
 			return;
 		}
 		const priority = this.subagentUsagePercent() * 100 + (this.account.order ?? 0);
-		setSubagentModelProfiles("claude", CLAUDE_SUBSCRIPTION_MODELS.map(model => {
-			const availability = this.getModelAvailability(model.id);
+		setSubagentModelProfiles("claude", this.catalog().map(model => {
+			// A credit-billed model answers a subagent with "requires usage credits", so it must not be
+			// picked as a stand-in for the same label on this subscription.
+			const availability = model.requiresCredits
+				? {
+					state: "unavailable" as const,
+					reason: "Billed from Claude usage credits, not from the subscription",
+					checkedAt: Date.now(),
+					unavailableUntil: undefined,
+				}
+				: this.getModelAvailability(model.id);
 			return {
 				// This account's picker model id, so the chat runs the subagent on this subscription.
 				id: encodeClaudeAccountModelId(this.account.id, model.id),
@@ -2754,7 +2873,7 @@ export class ClaudeChatModelProvider implements vscode.LanguageModelChatProvider
 		}), scope, priority);
 	}
 
-	/** "Opus 5.5 (Claude)" becomes "Opus 5.5 (Claude 2)" for the second account, so the picker groups it apart. */
+	/** "Opus 5.6 (Claude)" becomes "Opus 5.6 (Claude 2)" for the second account, so the picker groups it apart. */
 	private modelName(name: string): string {
 		return name.replace(/\(Claude\)$/, `(${this.label})`);
 	}
@@ -2845,7 +2964,7 @@ export class ClaudeChatModelProvider implements vscode.LanguageModelChatProvider
 			)
 		);
 		this.refreshSubagentProfiles();
-		return CLAUDE_SUBSCRIPTION_MODELS.map(model => {
+		return this.catalog().map(model => {
 			const observed = this.findObservedContext(model.id);
 			const availability = this.getModelAvailability(model.id);
 			const actualContextLength = resolveClaudeContextLength(contextLength, observed?.rawMaxTokens);
@@ -2860,19 +2979,22 @@ export class ClaudeChatModelProvider implements vscode.LanguageModelChatProvider
 				contextOrigin: observed ? "observed" : "fallback",
 				capabilities: {
 					toolCalling: true,
-					imageInput: model.id.includes("opus"),
+					imageInput: model.imageInput,
 				},
 				tooltip: `${model.description}\nAvailability: ${availability.state}. ${availability.reason}`,
 				detail: availability.state === "unavailable"
 					? "Claude subscription quota exhausted"
-					: "Claude subscription / native VS Code tools",
+					: model.requiresCredits
+						? "Claude usage credits, not the subscription"
+						: "Claude subscription / native VS Code tools",
 			});
 			info.isUserSelectable = true;
 			info.multiplierNumeric = 0;
 			info.model_picker_enabled = true;
 			info.configurationSchema = createClaudeReasoningConfigurationSchema(
 				model.id,
-				config.get("claudeReasoningEffort", "high")
+				config.get("claudeReasoningEffort", "high"),
+				model.effortLevels
 			);
 			return info;
 		}).sort((left, right) => left.name.localeCompare(right.name));
@@ -2883,9 +3005,9 @@ export class ClaudeChatModelProvider implements vscode.LanguageModelChatProvider
 		if (direct) {
 			return direct;
 		}
-		const family = modelId.includes("opus") ? "opus" : undefined;
-		return family
-			? [...this.contextUsageByModel.values()].find(snapshot => snapshot.model.includes(family))
+		const line = claudeModelLine(modelId);
+		return line
+			? [...this.contextUsageByModel.values()].find(snapshot => claudeModelLine(snapshot.model) === line)
 			: undefined;
 	}
 }

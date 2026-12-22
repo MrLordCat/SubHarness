@@ -27,6 +27,7 @@ import {
 	latestInstalledClaudeRuntime,
 } from "./runtime-installer";
 import { readClaudeLoginEvidence } from "./accounts";
+import type { ClaudeSupportedModel } from "./model-catalog";
 
 export const CLAUDE_ACTIVE_TURN_TIMEOUT_MS = 300_000;
 const TOOL_CARD_SETTLE_MS = 30;
@@ -752,6 +753,16 @@ export class ClaudeAgentSession implements vscode.Disposable {
 		const snapshot = await query.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET();
 		this.options.callbacks.onUsageSnapshot(snapshot);
 		return snapshot;
+	}
+
+	async listSupportedModels(): Promise<ClaudeSupportedModel[]> {
+		await this.ensureStarted();
+		const query = this.query;
+		if (!query) {
+			return [];
+		}
+		await query.initializationResult();
+		return (await query.supportedModels()) as ClaudeSupportedModel[];
 	}
 
 	async refreshContextUsage(): Promise<ClaudeContextUsageSnapshot | undefined> {

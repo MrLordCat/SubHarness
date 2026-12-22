@@ -39,7 +39,14 @@ import {
 import { buildClaudeModelAvailability, claudeReportedLimit } from "../claude/availability";
 import { encodeClaudeAccountModelId, readClaudeAccountEmail, readClaudeLoginEvidence, resolveClaudeAccounts, type ClaudeAccountIdentity, type ClaudeLoginEvidence } from "../claude/accounts";
 import { resolveClaudeKeepAliveSettings } from "../claude/keepalive-settings";
-import { availableSubagentModelProfiles, getSubagentModelProfiles, setSubagentModelProfiles } from "../subagent-guidance";
+import {
+	buildClaudeCatalog,
+	CLAUDE_FALLBACK_MODELS,
+	claudeModelDisplayName,
+	claudeModelLine,
+	type ClaudeSupportedModel,
+} from "../claude/model-catalog";
+import { availableSubagentModelProfiles, getSubagentModelProfiles, setSubagentModelProfiles, unavailableSubagentModelProfiles } from "../subagent-guidance";
 import {
 	CLAUDE_ACTIVE_TURN_TIMEOUT_MS,
 	ClaudeAgentSession,
@@ -70,6 +77,39 @@ function usageSnapshot(rateLimits: Record<string, unknown>): UsageSnapshot {
 	} as unknown as UsageSnapshot;
 }
 
+const LIVE_CLAUDE_MODEL_ROWS: ClaudeSupportedModel[] = [
+	{ value: "default", resolvedModel: "claude-opus-5-6", displayName: "Default (recommended)", description: "", supportsEffort: true, supportedEffortLevels: ["low", "medium", "high", "xhigh", "max"] },
+	{ value: "opus", resolvedModel: "claude-opus-5-6", displayName: "Opus", description: "Most capable for complex work", supportsEffort: true, supportedEffortLevels: ["low", "medium", "high", "xhigh", "max"] },
+	// The runtime marks a credit-billed model in its own description; verified live on Claude Code 2.1.355.
+	{ value: "claude-fable-5[1m]", resolvedModel: "claude-fable-5", displayName: "Fable", description: "Fable 5 · Most capable for your hardest and longest-running tasks · Requires usage credits", supportsEffort: true, supportedEffortLevels: ["low", "medium", "high", "xhigh", "max"] },
+	{ value: "sonnet", resolvedModel: "claude-sonnet-5-6", displayName: "Sonnet", description: "Fast for routine work", supportsEffort: true, supportedEffortLevels: ["low", "medium", "high", "xhigh", "max"] },
+	{ value: "haiku", resolvedModel: "claude-haiku-5-5", displayName: "Haiku", description: "", supportsEffort: true, supportedEffortLevels: ["low", "medium", "high", "xhigh", "max"] },
+];
+
+class FakeClaudeCatalogSession {
+	readonly options: ClaudeAgentSessionOptions;
+	readonly done: Promise<void>;
+	isDisposed = false;
+	private resolveDone!: () => void;
+
+	constructor(options: ClaudeAgentSessionOptions, private readonly result: readonly ClaudeSupportedModel[] | Error) {
+		this.options = options;
+		this.done = new Promise(resolve => { this.resolveDone = resolve; });
+	}
+
+	async listSupportedModels(): Promise<ClaudeSupportedModel[]> {
+		if (this.result instanceof Error) {
+			throw this.result;
+		}
+		return [...this.result];
+	}
+
+	dispose(): void {
+		this.isDisposed = true;
+		this.resolveDone();
+	}
+}
+
 suite("Claude account evidence", () => {
 	test("uses the official Claude Code runtime before the older SDK runtime", () => {
 		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "claude-runtime-"));
@@ -88,7 +128,7 @@ suite("Claude account evidence", () => {
 	});
 
 	test("preserves the API explanation when the SDK reports an unknown error category", () => {
-		const session = new ClaudeAgentSession({ model: "claude-opus-5-5", cwd: process.cwd(), executable: "claude",
+		const session = new ClaudeAgentSession({ model: "claude-opus-5-6", cwd: process.cwd(), executable: "claude",
 			extensionVersion: "test", tools: [], callbacks: { onUsage: () => undefined, onRateLimit: () => undefined } });
 		const internals = session as unknown as { handleMessage(message: unknown): void; failActiveTurn(error: Error): void };
 		let failure: Error | undefined;
@@ -235,6 +275,7 @@ suite("Claude account evidence", () => {
 			resolveExecutable: () => "claude-test",
 			loginEvidence: () => reads.shift() ?? { signedIn: false, reason: "credentials:missing,state:missing" },
 			loginRecheckDelayMs: 1,
+			createSessionClient: options => new FakeClaudeCatalogSession(options, []) as unknown as ClaudeAgentSession,
 		}, { id: "second", label: "second", configDir: "unused" });
 		const source = new vscode.CancellationTokenSource();
 		const models = () => provider.provideLanguageModelChatInformation({ silent: true }, source.token);
@@ -261,6 +302,79 @@ suite("Claude account evidence", () => {
 			source.dispose();
 			provider.dispose();
 		}
+	});
+});
+
+suite("Claude model catalog", () => {
+	test("builds the discovered catalog from the live runtime rows", () => {
+		const catalog = buildClaudeCatalog(LIVE_CLAUDE_MODEL_ROWS);
+		assert.deepStrictEqual(
+			catalog.map(model => model.id),
+			["claude-opus-5-6", "claude-fable-5", "claude-sonnet-5-6", "claude-haiku-5-5"]
+		);
+		assert.deepStrictEqual(
+			catalog.map(model => model.name),
+			["Opus 5.6 (Claude)", "Fable 5 (Claude)", "Sonnet 5.6 (Claude)", "Haiku 5.5 (Claude)"]
+		);
+		assert.strictEqual(catalog[0].description, "Most capable for complex work", "a later duplicate fills an empty description");
+		assert.deepStrictEqual(catalog[0].effortLevels, ["low", "medium", "high", "xhigh", "max"]);
+		assert.ok(catalog.every(model => model.imageInput));
+		assert.deepStrictEqual(
+			catalog.filter(model => model.requiresCredits).map(model => model.id),
+			["claude-fable-5"],
+			"only the credit-billed model is marked"
+		);
+	});
+
+	test("drops bare aliases, strips 1m tags and falls back to safe effort levels", () => {
+		assert.deepStrictEqual(buildClaudeCatalog([]), []);
+		assert.deepStrictEqual(buildClaudeCatalog([
+			{ value: "default", displayName: "Default (recommended)" },
+			{ value: "best" },
+			{ value: "opus" },
+			{ value: "sonnet[1m]" },
+			{ value: "haiku" },
+			{ value: "fable" },
+			{ value: "opusplan" },
+		]), []);
+
+		const catalog = buildClaudeCatalog([
+			{ value: "opus[1m]", resolvedModel: "claude-opus-5[1m]", displayName: "Opus" },
+			{ value: "sonnet", resolvedModel: "claude-sonnet-5", displayName: "Sonnet", description: "  Fast model  " },
+			{ value: "haiku", resolvedModel: "claude-haiku-4-5-20251001", displayName: "Haiku" },
+		]);
+		assert.deepStrictEqual(
+			catalog.map(model => model.id),
+			["claude-opus-5", "claude-sonnet-5", "claude-haiku-4-5-20251001"]
+		);
+		assert.strictEqual(catalog[1].description, "Fast model");
+		assert.strictEqual(catalog[2].description, "Haiku 4.5 Claude subscription model");
+		assert.deepStrictEqual(catalog[2].effortLevels, ["low", "medium", "high"]);
+	});
+
+	test("orders newer versions first within a line and filters effort levels", () => {
+		const catalog = buildClaudeCatalog([
+			{ value: "opus", resolvedModel: "claude-opus-5-5", supportedEffortLevels: ["max", "bogus", "high"] },
+			{ value: "opus", resolvedModel: "claude-opus-5-6", supportedEffortLevels: ["bogus"] },
+		]);
+		assert.deepStrictEqual(catalog.map(model => model.id), ["claude-opus-5-6", "claude-opus-5-5"]);
+		assert.deepStrictEqual(catalog[0].effortLevels, ["low", "medium", "high"]);
+		assert.deepStrictEqual(catalog[1].effortLevels, ["high", "max"]);
+	});
+
+	test("formats model display names and identifies model lines", () => {
+		assert.strictEqual(claudeModelDisplayName("claude-opus-5-6"), "Opus 5.6");
+		assert.strictEqual(claudeModelDisplayName("claude-sonnet-5"), "Sonnet 5");
+		assert.strictEqual(claudeModelDisplayName("claude-haiku-4-5-20251001"), "Haiku 4.5");
+		assert.strictEqual(claudeModelDisplayName("claude-fable-5"), "Fable 5");
+		assert.strictEqual(claudeModelDisplayName("claude-sonnet-5-6[1m]"), "Sonnet 5.6");
+		assert.strictEqual(claudeModelDisplayName("claude-fable"), "Fable");
+		assert.strictEqual(claudeModelDisplayName("2026-10-01"), "2026-10-01");
+		assert.strictEqual(claudeModelLine("claude-opus-5-6"), "opus");
+		assert.strictEqual(claudeModelLine("claude-fable-5"), "fable");
+		assert.strictEqual(claudeModelLine("claude-sonnet-5-6"), "sonnet");
+		assert.strictEqual(claudeModelLine("claude-haiku-5-5"), "haiku");
+		assert.strictEqual(claudeModelLine("gpt-6"), undefined);
 	});
 });
 
@@ -976,18 +1090,19 @@ test("marks the session stream as closed after an interrupt", async () => {
 		})?.sdkSessionId, entry.sdkSessionId);
 	});
 
-	test("round-trips provider model ids and advertises both Opus generations", () => {
+	test("round-trips provider model ids and advertises the fallback models", () => {
 		assert.strictEqual(
 			decodeClaudeModelId(encodeClaudeModelId("claude-opus-5")),
 			"claude-opus-5"
 		);
 		assert.strictEqual(decodeClaudeModelId("other::claude-opus-5"), undefined);
+		assert.strictEqual(CLAUDE_SUBSCRIPTION_MODELS, CLAUDE_FALLBACK_MODELS);
 		assert.deepStrictEqual(
 			CLAUDE_SUBSCRIPTION_MODELS.map(model => model.id),
-			["claude-opus-5-5", "claude-opus-5"]
+			["claude-opus-5-6", "claude-sonnet-5-6"]
 		);
 		// The CLI spells the 1M variant per model id, so both must resolve.
-		assert.strictEqual(resolveClaudeRuntimeModel("claude-opus-5-5"), "claude-opus-5-5[1m]");
+		assert.strictEqual(resolveClaudeRuntimeModel("claude-opus-5-6"), "claude-opus-5-6[1m]");
 	});
 
 	test("estimates text, native tool calls, and native tool results", () => {
@@ -1284,6 +1399,18 @@ test("marks the session stream as closed after an interrupt", async () => {
 		};
 		assert.deepStrictEqual(opus.properties.reasoningEffort.enum, ["low", "medium", "high", "xhigh", "max"]);
 		assert.strictEqual(opus.properties.reasoningEffort.default, "max");
+		const sonnet = createClaudeReasoningConfigurationSchema("claude-sonnet-5-6", "high") as {
+			properties: { reasoningEffort: { enum: string[]; default: string } };
+		};
+		assert.deepStrictEqual(sonnet.properties.reasoningEffort.enum, ["low", "medium", "high"]);
+		const discovered = createClaudeReasoningConfigurationSchema("claude-sonnet-5-6", "high", ["max", "medium", "xhigh", "unknown"]) as {
+			properties: { reasoningEffort: { enum: string[]; default: string } };
+		};
+		assert.deepStrictEqual(discovered.properties.reasoningEffort.enum, ["medium", "xhigh", "max"]);
+		const unknownLevels = createClaudeReasoningConfigurationSchema("claude-sonnet-5-6", "high", ["unknown"]) as {
+			properties: { reasoningEffort: { enum: string[]; default: string } };
+		};
+		assert.deepStrictEqual(unknownLevels.properties.reasoningEffort.enum, ["low", "medium", "high"]);
 	});
 
 	test("caps observed Claude context at the configured maximum", () => {
@@ -1405,6 +1532,22 @@ test("marks the session stream as closed after an interrupt", async () => {
 		assert.strictEqual(availabilityFor("claude-opus-5", removedFamily).state, "available");
 	});
 
+	test("applies the weekly Sonnet window and names it for Sonnet models", () => {
+		const weeklySonnet = usageSnapshot({
+			five_hour: { utilization: 20, resets_at: "2026-07-19T10:50:00Z" },
+			seven_day: { utilization: 19, resets_at: "2026-07-21T23:00:00Z" },
+			seven_day_sonnet: { utilization: 100, resets_at: "2026-07-22T23:00:00Z" },
+		});
+		const availability = availabilityFor("claude-sonnet-5-6", weeklySonnet);
+		assert.strictEqual(availability.state, "unavailable");
+		assert.ok(availability.reason.includes("weekly Sonnet limit 100%"));
+		assert.deepStrictEqual(
+			claudeReportedLimit("claude-sonnet-5-6", undefined, undefined, weeklySonnet, AVAILABILITY_NOW, AVAILABILITY_NOW),
+			{ window: "weekly", resetAt: new Date("2026-07-22T23:00:00Z") }
+		);
+		assert.strictEqual(availabilityFor("claude-fable-5", weeklySonnet).state, "available");
+	});
+
 	test("does not block on ambiguous scoped labels, stale snapshots, or an expired full window", () => {
 		const ambiguous = usageSnapshot({
 			five_hour: { utilization: 20, resets_at: "2026-07-19T10:50:00Z" },
@@ -1518,6 +1661,10 @@ class FakeClaudeToolSession {
 
 	annotateLastTurnContext(): void {
 		// The provider records resume-fallback diagnostics here.
+	}
+
+	listSupportedModels(): Promise<ClaudeSupportedModel[]> {
+		return Promise.resolve([]);
 	}
 
 	dispose(): void {
@@ -1780,6 +1927,115 @@ suite("Claude tool catalog growth", () => {
 			assert.strictEqual(fixture.clients[0].disposed, false);
 		} finally {
 			fixture.provider.dispose();
+		}
+	});
+});
+
+suite("Claude model catalog discovery", () => {
+	function createCatalogProvider(
+		result: readonly ClaudeSupportedModel[] | Error,
+		events: { event: string; data?: Record<string, unknown> }[],
+		errors: { event: string; error: unknown }[]
+	) {
+		const sessions: FakeClaudeCatalogSession[] = [];
+		const provider = new ClaudeChatModelProvider("test", {
+			log: (event: string, data?: Record<string, unknown>) => { events.push({ event, data }); },
+			logError: (event: string, error?: unknown) => { errors.push({ event, error }); },
+			shouldLogStreamChunks: () => false,
+		}, new FakeClaudeMemento(), {
+			resolveExecutable: () => "claude-test",
+			loginEvidence: () => ({ signedIn: true, source: "credentials" }),
+			createSessionClient: options => {
+				const session = new FakeClaudeCatalogSession(options, result);
+				sessions.push(session);
+				return session as unknown as ClaudeAgentSession;
+			},
+		});
+		return { provider, sessions };
+	}
+
+	test("discovers the runtime Claude catalog and republishes the model list", async () => {
+		const events: { event: string; data?: Record<string, unknown> }[] = [];
+		const errors: { event: string; error: unknown }[] = [];
+		const { provider, sessions } = createCatalogProvider(LIVE_CLAUDE_MODEL_ROWS, events, errors);
+		const tokenSource = new vscode.CancellationTokenSource();
+		let modelChanges = 0;
+		let statusChanges = 0;
+		const modelSubscription = provider.onDidChangeLanguageModelChatInformation(() => { modelChanges++; });
+		const statusSubscription = provider.onDidChangeStatus(() => { statusChanges++; });
+		try {
+			const initial = await provider.provideLanguageModelChatInformation({ silent: true }, tokenSource.token);
+			assert.deepStrictEqual(
+				initial.map(model => model.version),
+				["claude-opus-5-6", "claude-sonnet-5-6"],
+				"the first answer uses the fallback until discovery lands"
+			);
+			assert.strictEqual(sessions.length, 1);
+			assert.strictEqual(sessions[0].options.model, "claude-opus-5-6[1m]");
+			await sessions[0].done;
+			assert.strictEqual(modelChanges, 1, "a changed catalog notifies the picker");
+			assert.strictEqual(statusChanges, 1, "discovery leaves the connected status alone");
+
+			const discovered = await provider.provideLanguageModelChatInformation({ silent: true }, tokenSource.token);
+			assert.deepStrictEqual(
+				discovered.map(model => model.version).sort(),
+				["claude-fable-5", "claude-haiku-5-5", "claude-opus-5-6", "claude-sonnet-5-6"]
+			);
+			assert.deepStrictEqual(
+				discovered.map(model => model.name).sort(),
+				["Fable 5 (Claude)", "Haiku 5.5 (Claude)", "Opus 5.6 (Claude)", "Sonnet 5.6 (Claude)"]
+			);
+			assert.ok(discovered.every(model => model.capabilities.imageInput));
+			assert.deepStrictEqual(
+				events.filter(entry => entry.event === "claude.models.refreshed").map(entry => entry.data),
+				[{ count: 4, source: "runtime" }]
+			);
+			assert.strictEqual(errors.length, 0);
+
+			assert.ok(
+				!availableSubagentModelProfiles().some(profile => profile.id.endsWith("claude-fable-5")),
+				"a credit-billed model must not stand in for the subscription"
+			);
+			const fable = unavailableSubagentModelProfiles().find(profile => profile.id.endsWith("claude-fable-5"));
+			assert.ok(fable, "the discovered credit-billed model is listed as unavailable");
+			assert.match(String(fable!.availabilityReason), /usage credits/i);
+		} finally {
+			modelSubscription.dispose();
+			statusSubscription.dispose();
+			tokenSource.dispose();
+			setSubagentModelProfiles("claude", []);
+			provider.dispose();
+		}
+	});
+
+	test("keeps the fallback catalog and status when the runtime probe fails", async () => {
+		const events: { event: string; data?: Record<string, unknown> }[] = [];
+		const errors: { event: string; error: unknown }[] = [];
+		const { provider, sessions } = createCatalogProvider(new Error("catalog unavailable"), events, errors);
+		const tokenSource = new vscode.CancellationTokenSource();
+		let modelChanges = 0;
+		const modelSubscription = provider.onDidChangeLanguageModelChatInformation(() => { modelChanges++; });
+		const statuses: string[] = [];
+		const statusSubscription = provider.onDidChangeStatus(status => { statuses.push(status.state); });
+		try {
+			const initial = await provider.provideLanguageModelChatInformation({ silent: true }, tokenSource.token);
+			assert.deepStrictEqual(initial.map(model => model.version), ["claude-opus-5-6", "claude-sonnet-5-6"]);
+			assert.strictEqual(sessions.length, 1);
+			await sessions[0].done;
+
+			const after = await provider.provideLanguageModelChatInformation({ silent: true }, tokenSource.token);
+			assert.strictEqual(sessions.length, 1, "a failed probe backs off instead of spawning one per model listing");
+			assert.deepStrictEqual(after.map(model => model.version), ["claude-opus-5-6", "claude-sonnet-5-6"]);
+			assert.strictEqual(modelChanges, 0);
+			assert.deepStrictEqual(statuses, ["connected"], "a failed refresh does not change the provider status");
+			assert.strictEqual(provider.statusSummary, "Connected");
+			assert.ok(errors.some(entry => entry.event === "claude.models.refresh_failed"));
+		} finally {
+			modelSubscription.dispose();
+			statusSubscription.dispose();
+			tokenSource.dispose();
+			setSubagentModelProfiles("claude", []);
+			provider.dispose();
 		}
 	});
 });

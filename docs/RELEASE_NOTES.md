@@ -1,11 +1,11 @@
-# SubHarness 2.3.4
+# SubHarness 2.3.5
 
-Patch 2.3.4 adds an optional host-owned chat list to the Remote web client
-used at nodividin.ee. A page that embeds `/remote/client` can render its own
-list from versioned snapshots instead of reading the client's DOM or clicking
-its controls. The standalone list and existing hosts stay unchanged.
+Patch 2.3.5 takes the Claude model list from the installed Claude runtime
+instead of a list built into the extension: Opus 5.6, Sonnet 5.6 and Haiku 5.5
+appear in the picker and in the subagent list without an extension update.
 
-Earlier notes: [2.3.3](https://github.com/MrLordCat/SubHarness/blob/5e50872/docs/RELEASE_NOTES.md),
+Earlier notes: [2.3.4](https://github.com/MrLordCat/SubHarness/blob/82dea8e/docs/RELEASE_NOTES.md),
+[2.3.3](https://github.com/MrLordCat/SubHarness/blob/5e50872/docs/RELEASE_NOTES.md),
 [2.3.2](https://github.com/MrLordCat/SubHarness/blob/b3261f9/docs/RELEASE_NOTES.md),
 [2.3.1](https://github.com/MrLordCat/SubHarness/blob/d5b382f/docs/RELEASE_NOTES.md),
 [2.3.0](https://github.com/MrLordCat/SubHarness/blob/38d9eea/docs/RELEASE_NOTES.md),
@@ -23,49 +23,36 @@ Every change is listed in the [changelog](https://github.com/MrLordCat/SubHarnes
 
 ## Upgrade notes
 
-- 2.0.5 and later offer 2.3.4 at their next update check; Quick Access →
+- 2.0.5 and later offer 2.3.5 at their next update check; Quick Access →
   **Updates** → **Install Update** installs it right away. Versions before
   2.0.5 need one manual install from
   https://github.com/MrLordCat/SubHarness/releases/latest
-  (`llama-vscode-chat-v2.3.4-<platform>.vsix`), then **Developer: Reload
+  (`llama-vscode-chat-v2.3.5-<platform>.vsix`), then **Developer: Reload
   Window**.
-- This release also attaches `subharness-remote-web-2.3.4.zip` and its
-  SHA-256 for nodividin.ee. Deploy that client before opting in to the
-  host-owned chat list; without the opt-in, the standalone client behaves as
-  before. The extension's chat, agent and composer code is unchanged.
-- No settings changed.
+- The Remote web client is unchanged since 2.3.4; nodividin.ee needs no new
+  client.
+- No settings changed. Which Claude models you see now depends on your Claude
+  runtime: the Anthropic Claude Code extension's binary, a path in
+  `llamacpp.claudeCliPath`, or the runtime SubHarness downloads. A chat pinned
+  to a model the runtime no longer offers falls back to a listed one.
 
-## Host-owned chat list
+## Claude models
 
-- A host installs `externalChatList.onReady(api)` on `window.SubHarnessHost`
-  in the client window before `app.js` starts. The callback runs synchronously
-  before asynchronous startup. If the option is absent or invalid, the
-  standalone client works as before.
-- `api.getSnapshot()` and `api.subscribe(listener)` return versioned,
-  independent snapshots of the connection, current screen, catalog status,
-  machines, projects, chats, selection and activity. Chats include title,
-  state (`idle`, `running`, `approval`, `question`), update time and optional
-  last-message preview. Machine, project and chat IDs are stable opaque
-  handles; they are not credentials or access checks.
-- Actions `openChat(id)`, `createChat(projectId)`, `closeChat()`, `refresh()`
-  and `linkDevice()` replace DOM interaction. They return `false` when the
-  current state or an unknown or incompatible ID does not allow the
-  operation; `refresh()` resolves to `true` only after a successful reload.
-  Reconnect keeps the selection and exposes the last catalog as stale until
-  trust and the catalog are refreshed; an empty array is a confirmed empty
-  list only when the catalog status is `ready`.
-- The client keeps ownership of startup, loading, reconnect, errors, linking,
-  recovery and device comparison screens. A host keeps the frame visible for
-  every screen except `empty` and uses the published screen state to steer
-  its own navigation. On mobile, the client's Back button closes the chat and
-  updates the selection; a host handling its own Back calls `closeChat()`.
-- Snapshots are allowlisted: they never contain credentials, key material,
-  link or comparison codes, device public-key records, relay endpoint IDs,
-  raw errors or full messages. In host-list mode, unsent drafts stay in the
-  client's memory per chat when switching or closing chats; they are not sent
-  to the host and do not survive a page reload.
-- Regression tests cover snapshots, handles, state transitions, listener
-  isolation and actions, plus an optional Edge/Chrome smoke test
-  (`node src/test/remote-external-browser.mjs`) for mobile and wide layouts,
-  legacy standalone mode, startup failure fallback and draft preservation.
-  The complete contract is in `docs/REMOTE.md`.
+- The provider asks the installed Claude runtime for its model list
+  (`Query.supportedModels()`) when it advertises models, and caches the answer
+  for 30 minutes. Until then, and when the query fails, it offers Opus 5.6 and
+  Sonnet 5.6 and retries after two minutes; a failure never changes the
+  provider's status.
+- Alias rows (`default`, `opus`, `sonnet`, `haiku`) collapse into the model
+  they resolve to, the `[1m]` context tag is stripped from the id and names
+  follow the runtime (`Opus 5.6 (Claude)`, `Sonnet 5.6 (Claude)`). Models of
+  one line are listed newest first.
+- Each model's **Thinking Effort** choices are the effort levels the runtime
+  reports for it instead of a guess from the model name, and every listed
+  model accepts images.
+- A model the runtime marks as billed from usage credits (Fable) stays in the
+  picker with a "Claude usage credits, not the subscription" note, but is
+  never offered as a subagent stand-in for the subscription.
+- Claude behavior that assumed the Opus line now follows each model's own
+  line, so Sonnet gets its weekly `seven_day_sonnet` limit window and its own
+  observed context, not Opus numbers.

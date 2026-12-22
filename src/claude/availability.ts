@@ -2,6 +2,7 @@ import type {
 	ClaudeRateLimitInfo,
 	ClaudeSubscriptionUsageSnapshot,
 } from "./app-server-client";
+import { claudeModelLine } from "./model-catalog";
 
 export type ClaudeModelAvailabilityState = "available" | "unavailable" | "unknown";
 
@@ -25,7 +26,7 @@ function normalizeBucket(value: string): string {
 }
 
 function familyForModel(modelId: string): string | undefined {
-	return modelId.toLowerCase().includes("opus") ? "opus" : undefined;
+	return claudeModelLine(modelId);
 }
 
 function parseReset(value: string | null | undefined): number | undefined {
@@ -92,6 +93,8 @@ export function claudeReportedLimit(
 	if (family) {
 		if (family === "opus") {
 			consider("weekly", limits.seven_day_opus);
+		} else if (family === "sonnet") {
+			consider("weekly", limits.seven_day_sonnet);
 		}
 		for (const scoped of limits.model_scoped ?? []) {
 			const bucket = normalizeBucket(scoped.display_name);
@@ -175,6 +178,8 @@ export function buildClaudeModelAvailability(
 	const family = familyForModel(modelId);
 	if (family === "opus") {
 		addWindow("weekly Opus", limits.seven_day_opus);
+	} else if (family === "sonnet") {
+		addWindow("weekly Sonnet", limits.seven_day_sonnet);
 	}
 
 	if (family) {

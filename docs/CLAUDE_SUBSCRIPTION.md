@@ -5,6 +5,15 @@
 The SubHarness chat offers supported Claude subscription profiles in its model
 picker. Selecting one starts or resumes an official Claude Agent SDK `Query`.
 
+The model list is the one the installed Claude runtime reports
+(`Query.supportedModels()`), so a new Anthropic model appears after the runtime
+knows it, without an extension update. The answer is cached for 30 minutes, a
+failed query falls back to Opus 5.6 and Sonnet 5.6 and is retried after two
+minutes. Alias rows (`default`, `opus`, `sonnet`…) collapse into the concrete
+model they resolve to, each model keeps the effort levels the runtime reports,
+and a model the runtime marks as billed from usage credits (Fable) is offered
+in the picker but never stands in for the subscription in the subagent list.
+
 Claude authentication, subscription limits, model execution, and persisted SDK
 transcripts remain owned by the official Claude Code runtime. The extension
 does not read Claude credential files.
@@ -124,8 +133,8 @@ returned to the SDK; Live Report does not inspect or retain its body.
 
 ## Extended Context
 
-The provider runs the platform-specific Agent SDK runtime and starts Opus 5
-with the official `[1m]` model suffix. Claude follows
+The provider runs the platform-specific Agent SDK runtime and starts every
+model with the official `[1m]` model suffix. Claude follows
 `llamacpp.sharedContextLength`, the working context shared with Codex, Coco and
 Cursor, bounded to 258,400 through 967,000 tokens. It is not only VS Code
 metadata: it is also passed to Claude Code as

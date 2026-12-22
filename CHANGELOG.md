@@ -1,5 +1,19 @@
 # Changelog
 
+## 2.3.5 - 2026-12-22
+
+- Added: the Claude model list now comes from the installed Claude runtime
+  instead of a list built into the extension, so Opus 5.6, Sonnet 5.6 and
+  Haiku 5.5 appear without an extension update. Each model keeps the thinking
+  effort levels the runtime reports, alias rows collapse into the model they
+  resolve to, and a model billed from usage credits (Fable) is offered in the
+  picker but never stands in for the subscription in the subagent list. The
+  list is cached for 30 minutes; a failed query keeps Opus 5.6 and Sonnet 5.6
+  and is retried after two minutes.
+- Fixed: Claude features that assumed the Opus line now follow the model's own
+  line, so Sonnet gets image input, its full effort range and its weekly
+  `seven_day_sonnet` limit window.
+
 ## 2.3.4 - 2026-12-22
 
 - Added: the Remote web client can hand its chat list to an embedding host.
