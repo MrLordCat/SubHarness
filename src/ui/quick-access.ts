@@ -133,6 +133,94 @@ export interface QuickAccessDependencies {
 	getUpdateStatus?: () => UpdateStatus | undefined;
 	getProviderUpdateStatus?: () => ProviderUpdateStatus | undefined;
 	getRemoteStatus?: () => QuickAccessRemoteStatus | undefined;
+	/** The shared nodividin model, reached with the Remote sign-in. */
+	getNodividinStatus?: () => QuickAccessNodividinStatus | undefined;
+}
+
+/** The nodividin provider as Quick Access shows it. */
+export interface QuickAccessNodividinStatus {
+	enabled: boolean;
+	access: "signedOut" | "unknown" | "ok" | "denied" | "expired" | "unreachable";
+	account?: string;
+	summary: string;
+	detail: string;
+	canStart: boolean;
+	canStop: boolean;
+	starting: boolean;
+}
+
+export function buildNodividinItem(status: QuickAccessNodividinStatus): QuickAccessItem {
+	const children: QuickAccessItem[] = [
+		new QuickAccessItem("nodividin.source", "Source", {
+			description: status.enabled ? "On" : "Off",
+			icon: toggleIcon(status.enabled),
+			command: command("llamacpp.nodividin.toggle", "Toggle nodividin Source"),
+		}),
+	];
+	let main = command("llamacpp.nodividin.refresh", "Refresh nodividin");
+	if (status.enabled) {
+		if (status.access === "signedOut") {
+			main = command("llamacpp.nodividin.signIn", "Sign In to nodividin");
+			children.push(new QuickAccessItem("nodividin.signIn", "Sign In to nodividin", {
+				description: "the account Remote uses",
+				icon: new vscode.ThemeIcon("account"),
+				command: main,
+			}));
+		} else {
+			if (status.account) {
+				children.push(new QuickAccessItem("nodividin.account", "Account", {
+					description: status.account,
+					icon: new vscode.ThemeIcon("account"),
+					tooltip: "The nodividin sign-in Remote uses. Sign out in Quick Access → Remote.",
+				}));
+			}
+			if (status.access === "expired") {
+				main = command("llamacpp.nodividin.signIn", "Sign In to nodividin Again");
+				children.push(new QuickAccessItem("nodividin.signIn", "Sign In Again", { icon: new vscode.ThemeIcon("account"), command: main }));
+			} else if (status.access === "denied") {
+				main = command("llamacpp.nodividin.requestAccess", "Request nodividin API Access");
+				children.push(new QuickAccessItem("nodividin.access", "Request API Access", {
+					description: "nodividin.ee/api",
+					icon: new vscode.ThemeIcon("link-external"),
+					command: main,
+				}));
+			} else {
+				children.push(new QuickAccessItem("nodividin.model", "Model", {
+					description: status.summary,
+					icon: new vscode.ThemeIcon(status.starting ? "loading~spin" : "symbol-class"),
+					...(status.detail ? { tooltip: status.detail } : {}),
+				}));
+				if (status.canStart || status.starting) {
+					main = command("llamacpp.nodividin.startModel", status.starting ? "Show the nodividin Start" : "Start a nodividin Model");
+					children.push(new QuickAccessItem("nodividin.start", status.starting ? "Show Start Progress" : "Start a Model…", {
+						icon: new vscode.ThemeIcon(status.starting ? "loading~spin" : "play"),
+						tooltip: "Pick a model, then its context. Everyone with API access shares it; it stops after an hour without requests.",
+						command: main,
+					}));
+				}
+				if (status.canStop) {
+					children.push(new QuickAccessItem("nodividin.stop", "Stop Model", {
+						icon: new vscode.ThemeIcon("debug-stop"),
+						command: command("llamacpp.nodividin.stopModel", "Stop the nodividin Model"),
+					}));
+				}
+			}
+			children.push(new QuickAccessItem("nodividin.refresh", "Refresh", {
+				icon: new vscode.ThemeIcon("refresh"),
+				command: command("llamacpp.nodividin.refresh", "Refresh nodividin"),
+			}));
+		}
+	}
+	return new QuickAccessItem("nodividin", "nodividin", {
+		description: status.enabled ? status.summary : "Off",
+		icon: new vscode.ThemeIcon("cloud"),
+		tooltip: [
+			"The shared model on api.nodividin.ee, with the nodividin sign-in Remote uses. Accounts with API access see the running model in the model picker.",
+			status.enabled && status.detail ? status.detail : undefined,
+		].filter(Boolean).join("\n"),
+		command: main,
+		children,
+	});
 }
 
 /** SubHarness Remote as Quick Access shows it. */
@@ -1578,8 +1666,9 @@ export class LlamaQuickActionsProvider implements vscode.TreeDataProvider<QuickA
 			return buildApiProfileItem(profile, view.state(key), view.metrics.get(key), view.snapshots.get(key)?.summary, sharedContext);
 		});
 		const genericProviders = [...view.snapshots.values()]
-			.filter(snapshot => !["primary", "local", "deepseek", "codex", "claude", "coco"].includes(snapshot.sourceId) && !snapshot.sourceId.startsWith("api-") && snapshot.state !== "offline")
+			.filter(snapshot => !["primary", "local", "deepseek", "codex", "claude", "coco", "nodividin"].includes(snapshot.sourceId) && !snapshot.sourceId.startsWith("api-") && snapshot.state !== "offline")
 			.map(buildProviderSnapshotItem);
+		const nodividinStatus = this.dependencies.getNodividinStatus?.();
 		const builtinProviders = [
 			{ key: "local", enabled: localServerEnabled },
 			{ key: "deepseek", enabled: deepSeekEnabled },
@@ -1613,6 +1702,7 @@ export class LlamaQuickActionsProvider implements vscode.TreeDataProvider<QuickA
 				codex,
 				claude,
 				coco,
+				...(nodividinStatus ? [buildNodividinItem(nodividinStatus)] : []),
 				...apiProfileItems,
 				...genericProviders,
 				new QuickAccessItem("providers.manage", "Manage API Providers…", {

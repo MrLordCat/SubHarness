@@ -1,10 +1,13 @@
-# SubHarness 2.3.5
+# SubHarness 2.3.6
 
-Patch 2.3.5 takes the Claude model list from the installed Claude runtime
-instead of a list built into the extension: Opus 5.6, Sonnet 5.6 and Haiku 5.5
-appear in the picker and in the subagent list without an extension update.
+Patch 2.3.6 adds a built-in **nodividin** provider: with the nodividin sign-in
+that Remote uses and API access, the shared model on nodividin's GPUs appears
+in the model picker with no key or setting, and you can start one when none is
+running. It also stops two VS Code windows from signing each other out when
+they refresh the nodividin sign-in at the same time.
 
-Earlier notes: [2.3.4](https://github.com/MrLordCat/SubHarness/blob/82dea8e/docs/RELEASE_NOTES.md),
+Earlier notes: [2.3.5](https://github.com/MrLordCat/SubHarness/blob/e2b5265/docs/RELEASE_NOTES.md),
+[2.3.4](https://github.com/MrLordCat/SubHarness/blob/82dea8e/docs/RELEASE_NOTES.md),
 [2.3.3](https://github.com/MrLordCat/SubHarness/blob/5e50872/docs/RELEASE_NOTES.md),
 [2.3.2](https://github.com/MrLordCat/SubHarness/blob/b3261f9/docs/RELEASE_NOTES.md),
 [2.3.1](https://github.com/MrLordCat/SubHarness/blob/d5b382f/docs/RELEASE_NOTES.md),
@@ -23,36 +26,46 @@ Every change is listed in the [changelog](https://github.com/MrLordCat/SubHarnes
 
 ## Upgrade notes
 
-- 2.0.5 and later offer 2.3.5 at their next update check; Quick Access →
+- 2.0.5 and later offer 2.3.6 at their next update check; Quick Access →
   **Updates** → **Install Update** installs it right away. Versions before
   2.0.5 need one manual install from
   https://github.com/MrLordCat/SubHarness/releases/latest
-  (`llama-vscode-chat-v2.3.5-<platform>.vsix`), then **Developer: Reload
+  (`llama-vscode-chat-v2.3.6-<platform>.vsix`), then **Developer: Reload
   Window**.
 - The Remote web client is unchanged since 2.3.4; nodividin.ee needs no new
   client.
-- No settings changed. Which Claude models you see now depends on your Claude
-  runtime: the Anthropic Claude Code extension's binary, a path in
-  `llamacpp.claudeCliPath`, or the runtime SubHarness downloads. A chat pinned
-  to a model the runtime no longer offers falls back to a listed one.
+- New setting `llamacpp.enableNodividin` (on by default). A window that never
+  signed in to nodividin sends nothing to api.nodividin.ee.
 
-## Claude models
+## nodividin models
 
-- The provider asks the installed Claude runtime for its model list
-  (`Query.supportedModels()`) when it advertises models, and caches the answer
-  for 30 minutes. Until then, and when the query fails, it offers Opus 5.6 and
-  Sonnet 5.6 and retries after two minutes; a failure never changes the
-  provider's status.
-- Alias rows (`default`, `opus`, `sonnet`, `haiku`) collapse into the model
-  they resolve to, the `[1m]` context tag is stripped from the id and names
-  follow the runtime (`Opus 5.6 (Claude)`, `Sonnet 5.6 (Claude)`). Models of
-  one line are listed newest first.
-- Each model's **Thinking Effort** choices are the effort levels the runtime
-  reports for it instead of a guess from the model name, and every listed
-  model accepts images.
-- A model the runtime marks as billed from usage credits (Fable) stays in the
-  picker with a "Claude usage credits, not the subscription" note, but is
-  never offered as a subagent stand-in for the subscription.
-- Claude behavior that assumed the Opus line now follows each model's own
-  line, so Sonnet gets its weekly `seven_day_sonnet` limit window and its own
-  observed context, not Opus numbers.
+- Sign in with the nodividin account (Quick Access → **Providers** →
+  **nodividin**, **SubHarness: Sign In to nodividin for Its Models**, or the
+  Remote sign-in; Remote itself can stay off). An account with API access sees
+  the running model, for example **Qwen4 35B (nodividin)**, with the context of
+  its current run.
+- When no model runs, **Start a nodividin model** in the picker (or **Start a
+  Model…** in Quick Access) asks for a model, then a context size. Both lists
+  come from the server's catalog; sizes a model cannot run are shown with the
+  reason. A notification follows the start until the model is ready. Only you
+  start a model; a chat request never does.
+- Waiting for a starting model or a full queue follows the server's
+  `Retry-After` and shows in the status bar. A stopped model, another running
+  model, no API access or an expired sign-in end the turn with what to do
+  next. A prompt longer than the running context is compacted and sent again.
+  These codes are handled the same way when the server reports them inside the
+  stream before the first token; once part of the answer is shown, an error
+  ends it and nothing is sent again.
+- Requests run one at a time per window. Quick Access shows the model, its
+  context, the queue and when it stops, and reads the server only while it is
+  on screen. Only the person who started a model can stop it.
+- See [nodividin models](NODIVIDIN.md).
+
+## Fixes
+
+- Two VS Code windows refreshing the nodividin sign-in at the same time could
+  spend its rotating refresh token twice and sign each other out, Remote
+  included. The windows now take turns through a lock in the extension's
+  global storage and adopt the token another window has just refreshed.
+- An error a server sends inside an open answer stream (`data: {"error":…}`)
+  now ends the turn with that error instead of an empty answer.

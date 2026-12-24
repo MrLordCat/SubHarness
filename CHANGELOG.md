@@ -1,5 +1,31 @@
 # Changelog
 
+## 2.3.6 - 2026-12-24
+
+- Added: a built-in **nodividin** provider. With the nodividin sign-in that
+  Remote uses and API access, the shared model on api.nodividin.ee appears in
+  the model picker with the context of its current run, without a key or a
+  setting. When no model runs, **Start a nodividin model** in the picker (or
+  Quick Access → Providers → nodividin) asks for a model and then a context
+  size, both from the server's catalog, and follows the start until the model
+  is ready. Only the user starts a model; a chat request never does. Waits for
+  a starting model or a full queue follow the server's `Retry-After` and show
+  in the status bar. A stopped model, another running model, no API access or
+  an expired sign-in end the turn with what to do next. The same holds when
+  the server reports one of these inside the stream before the first token (a
+  prompt too long for the running context is compacted and sent once more);
+  once part of the answer is shown, an error ends it and nothing is sent
+  again. Requests run one at a time per window, and Quick Access reads the model's state only while it is
+  on screen. `llamacpp.enableNodividin` turns the provider off. See
+  `docs/NODIVIDIN.md`.
+- Fixed: two VS Code windows refreshing the nodividin sign-in at the same time
+  could spend the rotating refresh token twice and sign each other out. The
+  windows now take turns through a lock in the extension's global storage, and
+  a window adopts the token another window has just refreshed.
+- Fixed: an error that a server sends inside an open answer stream
+  (`data: {"error":…}`) now ends the turn with that error. Before, the turn
+  ended as an empty answer.
+
 ## 2.3.5 - 2026-12-22
 
 - Added: the Claude model list now comes from the installed Claude runtime

@@ -162,6 +162,11 @@ export class RemoteService implements vscode.Disposable {
 	/** Runs subagent tasks in other projects' windows; the chat controller and remote_projects use it. */
 	readonly tasks: RemoteTaskRunner;
 
+	/** The nodividin sign-in; the nodividin model provider uses it without turning Remote on. */
+	get nodividinAuth(): NodividinAuthProvider {
+		return this.auth;
+	}
+
 	constructor(private readonly deps: RemoteServiceDeps) {
 		const { context } = deps;
 		this.tasks = new RemoteTaskRunner({
@@ -189,6 +194,8 @@ export class RemoteService implements vscode.Disposable {
 			openExternal: uri => vscode.env.openExternal(vscode.Uri.parse(uri)),
 			uriScheme: () => vscode.env.uriScheme,
 			log: (event, data) => this.log(event, data),
+			// Shared by every window of the profile: only one of them may spend the rotating refresh token.
+			lockDir: path.join(context.globalStorageUri.fsPath, "nodividin-auth"),
 		});
 		this.auth = registered.provider;
 		this.statusBar = vscode.window.createStatusBarItem("llamacpp.remote", vscode.StatusBarAlignment.Right, 90);

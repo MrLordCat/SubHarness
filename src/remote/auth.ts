@@ -5,10 +5,11 @@
  * the client id (ZITADEL generates the id), and the stored session keeps both, so a refresh or a sign-out
  * works while the relay is unreachable.
  */
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import * as http from "node:http";
 import type { AddressInfo } from "node:net";
 import * as vscode from "vscode";
+import { readGeneration, withFileLock, writeGeneration } from "./refresh-lock";
 
 export const NODIVIDIN_AUTH_ID = "nodividin";
 export const NODIVIDIN_AUTH_LABEL = "nodividin";
@@ -34,6 +35,12 @@ const EXPIRY_MARGIN_MS = 60_000;
 const DEFAULT_EXPIRES_IN_S = 3600;
 /** The relay serves /v1/config with `Cache-Control: max-age=300`. */
 const RELAY_CONFIG_TTL_MS = 5 * 60_000;
+/** Name of the lock and generation files in the profile-wide lock folder. */
+const REFRESH_LOCK_NAME = "nodividin-refresh";
+/** A session another window wrote this recently may not have reached this window's view of the secrets yet. */
+const GENERATION_FRESH_MS = 60_000;
+const GENERATION_WAIT_MS = 3_000;
+const GENERATION_POLL_MS = 50;
 
 /** SUBHARNESS_REMOTE_ISSUER: a development issuer that wins over the relay's; undefined when unset. */
 export function nodividinIssuerOverride(): string | undefined {
@@ -62,6 +69,13 @@ export interface NodividinAuthDeps {
 	timeoutMs?: number;
 	/** Shown after the browser opens: "another" starts the loopback flow, "cancel" stops the sign-in. */
 	waiting?: () => Promise<"another" | "cancel" | undefined>;
+	/**
+	 * A folder every window of the profile shares (global storage). A refresh holds a lock file there, so two
+	 * windows never send the same rotating refresh token; without it only this window's refreshes are serialized.
+	 */
+	lockDir?: string;
+	/** Tests: lock timings. */
+	lockTimings?: { staleMs?: number; waitMs?: number; pollMs?: number };
 }
 
 interface Discovery {
@@ -92,6 +106,8 @@ interface StoredSession {
 	refreshToken?: string;
 	expiresAt: number;
 	scopes: string[];
+	/** Random id of this write; the generation file names it so other windows know which write to wait for. */
+	gen?: string;
 }
 
 interface CallbackParams {
@@ -293,7 +309,7 @@ function parseStored(text: string | undefined, relay: string, issuerOverride: st
 	if (!isRecord(value) || value.v !== 2 || value.relay !== relay) {
 		return undefined;
 	}
-	const { issuer, clientId, sub, label, accessToken, refreshToken, expiresAt, scopes } = value;
+	const { issuer, clientId, sub, label, accessToken, refreshToken, expiresAt, scopes, gen } = value;
 	if (typeof issuer !== "string" || !issuer || (issuerOverride !== undefined && issuer !== issuerOverride) || typeof clientId !== "string" || !clientId) {
 		return undefined;
 	}
@@ -311,6 +327,7 @@ function parseStored(text: string | undefined, relay: string, issuerOverride: st
 		refreshToken: typeof refreshToken === "string" && refreshToken ? refreshToken : undefined,
 		expiresAt,
 		scopes: Array.isArray(scopes) ? scopes.filter((scope): scope is string => typeof scope === "string") : [...NODIVIDIN_SCOPES],
+		...(typeof gen === "string" && gen ? { gen } : {}),
 	};
 }
 
@@ -417,6 +434,7 @@ export class NodividinAuthProvider implements vscode.AuthenticationProvider, vsc
 				refreshToken: tokens.refreshToken,
 				expiresAt: this.now() + tokens.expiresIn * 1000,
 				scopes: wanted,
+				gen: randomUUID(),
 			};
 			await this.writeStored(stored);
 			this.handedOut = stored.accessToken;
@@ -844,11 +862,51 @@ export class NodividinAuthProvider implements vscode.AuthenticationProvider, vsc
 
 	private refreshOnce(force: boolean): Promise<string | undefined> {
 		if (!this.refreshing) {
-			this.refreshing = this.doRefresh(force).finally(() => {
+			this.refreshing = this.lockedRefresh(force).finally(() => {
 				this.refreshing = undefined;
 			});
 		}
 		return this.refreshing;
+	}
+
+	/**
+	 * One window at a time refreshes. Under the lock the stored session is read again, after this window's
+	 * view of the secrets has caught up with the last write of another window, so a token another window
+	 * just refreshed is adopted instead of spending the rotated refresh token a second time.
+	 */
+	private async lockedRefresh(force: boolean): Promise<string | undefined> {
+		const lockDir = this.deps.lockDir;
+		if (!lockDir) {
+			return this.doRefresh(force);
+		}
+		const outcome = await withFileLock({ dir: lockDir, name: REFRESH_LOCK_NAME, ...this.deps.lockTimings }, async () => {
+			await this.awaitLatestWrite(lockDir);
+			return this.doRefresh(force);
+		});
+		if (!outcome.acquired || outcome.waitedMs >= 1_000) {
+			this.log("remote.auth.refresh.lock", { acquired: outcome.acquired, waitedMs: outcome.waitedMs });
+		}
+		return outcome.value;
+	}
+
+	/** Waits up to 3 s until this window reads the session another window wrote in the last minute. */
+	private async awaitLatestWrite(lockDir: string): Promise<void> {
+		const latest = await readGeneration(lockDir, REFRESH_LOCK_NAME);
+		if (!latest || latest.relay !== this.relay() || Date.now() - latest.at > GENERATION_FRESH_MS) {
+			return;
+		}
+		const deadline = Date.now() + GENERATION_WAIT_MS;
+		for (;;) {
+			const stored = await this.readStored();
+			if ((stored?.gen ?? "none") === latest.gen) {
+				return;
+			}
+			if (Date.now() >= deadline) {
+				this.log("remote.auth.refresh.stale_view", { waitedMs: GENERATION_WAIT_MS });
+				return;
+			}
+			await new Promise<void>(resolve => setTimeout(resolve, GENERATION_POLL_MS));
+		}
 	}
 
 	private async doRefresh(force: boolean): Promise<string | undefined> {
@@ -912,6 +970,7 @@ export class NodividinAuthProvider implements vscode.AuthenticationProvider, vsc
 			accessToken: tokens.accessToken,
 			refreshToken: tokens.refreshToken ?? stored.refreshToken,
 			expiresAt: this.now() + tokens.expiresIn * 1000,
+			gen: randomUUID(),
 		};
 		// A sign-out or a sign-in as another account in another window during the request wins over this result.
 		const latest = await this.readStored();
@@ -964,6 +1023,10 @@ export class NodividinAuthProvider implements vscode.AuthenticationProvider, vsc
 			await this.deps.secrets.store(NODIVIDIN_SESSION_SECRET, JSON.stringify(stored));
 		} else {
 			await this.deps.secrets.delete(NODIVIDIN_SESSION_SECRET);
+		}
+		if (this.deps.lockDir) {
+			// Only a random id goes to disk, never anything derived from a token.
+			await writeGeneration(this.deps.lockDir, REFRESH_LOCK_NAME, { gen: stored?.gen ?? "none", relay: this.relay() });
 		}
 		this.sync(stored);
 	}

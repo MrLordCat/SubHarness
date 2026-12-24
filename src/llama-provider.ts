@@ -2,6 +2,9 @@
 import * as vscode from "vscode";
 import { ApiSourceRouter } from "./providers/api-source-router";
 import { CursorSourceAdapter } from "./providers/api-source-router";
+import { NODIVIDIN_SOURCE_KEY, NodividinSignedOutError, parseApiError } from "./nodividin/api";
+import type { NodividinService } from "./nodividin/service";
+import { NodividinSourceAdapter } from "./nodividin/source-adapter";
 import { detectBalanceError, detectBalanceFailure, ProviderBalanceError } from "./providers/balance-errors";
 import { reportBalanceNotice, reportLimitNotice } from "./providers/limit-signal";
 import { isHistoryReset } from "./providers/provider-switch";
@@ -743,8 +746,19 @@ export class LlamaCppChatModelProvider extends BaseChatModelProvider {
         this.cursorSdk = new CursorSdkTransport(cursorDependencies);
         this.cursorSdk.onDidRecordUsage(usage => this.cursorUsage.fire(usage));
         this.cursorSdk.onDidUpdateLiveTurn(update => this.cursorLive.fire(update));
-        this.sourceRouter = new ApiSourceRouter([new CursorSourceAdapter(new CursorProfileTransport(undefined, this.cursorSdk))]);
+        this.sourceRouter = new ApiSourceRouter([
+            new CursorSourceAdapter(new CursorProfileTransport(undefined, this.cursorSdk)),
+            new NodividinSourceAdapter(() => this.nodividin, (model, source) => this.mapModelInfo(model, source)),
+        ]);
         this.scheduleSessionStateMaintenance();
+    }
+
+    private nodividin: NodividinService | undefined;
+
+    /** The built-in nodividin source: listed while its sign-in exists, answered through its own waiting rules. */
+    attachNodividin(service: NodividinService): vscode.Disposable {
+        this.nodividin = service;
+        return service.onDidChangeModels(() => this.notifyModelLimitsChanged());
     }
 
     /** Whether OpenCode Go refuses requests right now, with its reset; feeds the subagent list. */
@@ -4924,7 +4938,9 @@ export class LlamaCppChatModelProvider extends BaseChatModelProvider {
         const configuredServerUrl = await this.getServerUrl();
         const apiKey = await this.getPrimaryApiKeyForServerUrl(configuredServerUrl);
         const deepSeekApiKey = await this.getDeepSeekApiKey();
-        const apiSources = await this.getApiModelSources?.() ?? [];
+        const configuredApiSources = await this.getApiModelSources?.() ?? [];
+        const nodividinSource = this.nodividin?.source();
+        const apiSources = nodividinSource ? [...configuredApiSources, nodividinSource] : configuredApiSources;
         return createModelSources({
             primaryServerUrl: configuredServerUrl,
             primaryApiKey: apiKey,
@@ -4952,6 +4968,8 @@ export class LlamaCppChatModelProvider extends BaseChatModelProvider {
             return { source, modelId: parsed.modelId };
         }
 		if (parsed.sourceKey?.startsWith("api-")) { throw new Error("This API profile is disabled or removed. Select a model from an enabled profile."); }
+        // A nodividin model needs its sign-in; it never falls back to the primary server.
+        if (parsed.sourceKey === NODIVIDIN_SOURCE_KEY) { throw new NodividinSignedOutError(); }
 
         const legacyServerUrl = await this.getServerUrl();
         return {
@@ -5187,6 +5205,19 @@ export class LlamaCppChatModelProvider extends BaseChatModelProvider {
         const apiProfiles = classifiedEntries
             .filter(({ provider }) => provider === "api")
             .map(({ entry, source }) => {
+                if (source?.key === NODIVIDIN_SOURCE_KEY) {
+                    return {
+                        id: entry.id,
+                        label: entry.name,
+                        provider: "api" as const,
+                        availability: "available" as const,
+                        availabilityReason: "The shared nodividin model is running",
+                        availabilityCheckedAt: Date.now(),
+                        // Shared with other people, one request per window: off the list until the user adds it.
+                        defaultEnabled: false,
+                        useWhen: "Shared nodividin model (no charge per call, one request at a time, shared with other users); use only when the user names it",
+                    };
+                }
                 if (!source || !isOpenCodeGoBase(source.serverUrl)) {
                     return {
                         id: entry.id,
@@ -5810,6 +5841,7 @@ export class LlamaCppChatModelProvider extends BaseChatModelProvider {
             toolChoice: cappedToolConfig.tool_choice,
         });
         const openCode = isOpenCodeBase(serverUrl);
+        const nodividin = this.nodividin?.ownsSource(source) ? this.nodividin : undefined;
         // Only Go has usage windows; pay-as-you-go credits are not gated by Go's meters.
         const openCodeGo = openCode && isOpenCodeGoBase(serverUrl);
         if (openCode) {
@@ -5878,6 +5910,17 @@ export class LlamaCppChatModelProvider extends BaseChatModelProvider {
         });
 
         const sendWithTransientRetry = async (stage: string): Promise<Response> => {
+            if (nodividin) {
+                // nodividin's waits (a starting model, a full queue) follow its Retry-After in the client;
+                // a stopped model or a refused start must reach the user at once, not after blind retries.
+                const response = await nodividin.postChatCompletion(headers, requestBody, token, requestTimeoutMs);
+                // Only a context overflow comes back as a response, for the compaction below; once that
+                // cannot help, it ends the turn with nodividin's own message instead of the raw body.
+                if (!response.ok && (stage === "overflow" || !retryOnOverflow)) {
+                    throw parseApiError(response.status, await readHttpErrorText(response), response.headers.get("retry-after"));
+                }
+                return response;
+            }
             const totalAttempts = transientRetryMaxAttempts + 1;
             for (let transportAttempt = 1; transportAttempt <= totalAttempts; transportAttempt += 1) {
                 try {
@@ -5933,8 +5976,8 @@ export class LlamaCppChatModelProvider extends BaseChatModelProvider {
         ): Promise<{ tokens: number; source: "server" | "heuristic"; promptTokens?: number }> => {
             const rawHeuristicTokens = this.estimateOpenAiMessageTokens(candidate);
             const heuristicTokens = Math.max(1, Math.round(rawHeuristicTokens * this.heuristicCalibration));
-            // DeepSeek and OpenCode have no llama.cpp /apply-template; probing would upload the whole prompt for a 404.
-            if (!accurateTokenCounting || this.isDeepSeekServer(serverUrl) || openCode) {
+            // DeepSeek, OpenCode and nodividin have no llama.cpp /apply-template; probing would upload the whole prompt for a 404.
+            if (!accurateTokenCounting || this.isDeepSeekServer(serverUrl) || openCode || nodividin) {
                 return { tokens: heuristicTokens, source: "heuristic" };
             }
 
@@ -6711,7 +6754,8 @@ export class LlamaCppChatModelProvider extends BaseChatModelProvider {
         try {
             chatSlot = await this.acquireChatRequestSlot(requestId, requestQueueTimeoutMs, token, {
                 key: source.key,
-                maxActive: subagentProviderForSource(source) === "local" ? 1 : REMOTE_PARALLEL_REQUESTS,
+                // nodividin serves one request per window at a time; the shared queue holds the rest.
+                maxActive: subagentProviderForSource(source) === "local" || nodividin ? 1 : REMOTE_PARALLEL_REQUESTS,
             });
         } catch (error) {
             const cancelled = token.isCancellationRequested || error instanceof vscode.CancellationError;

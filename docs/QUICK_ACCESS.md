@@ -6,7 +6,7 @@ Quick Access is the extension's control tree. Its root has eight groups:
 extension provides their status.
 
 **Providers** contains the built-in sources (Local LLM, DeepSeek, Codex, Claude,
-Coco), one row per enabled API profile, generic provider snapshots, **Manage API
+Coco, nodividin), one row per enabled API profile, generic provider snapshots, **Manage API
 Providers…** and **Refresh Models**. A built-in provider is never hidden because
 it is offline: the row stays visible with its state ("Off", "Offline", "Not
 signed in", "Runtime missing") and keeps its recovery actions (Endpoint, account
@@ -78,6 +78,15 @@ description and uses the last measured window when available. Its input and
 cache counters come from ACP prompt results, including history imports; they are
 not inferred from context occupancy or session reuse. The Coco root row opens
 the connection status check.
+
+The **nodividin** row shows the shared model's state: Signed out, No API access,
+Sign-in expired, No model running, Starting (with its stage), or the running
+model with its context, queue and stop time. Inside are **Source** (on/off),
+the account, **Sign In** or **Request API Access** when needed, **Model**,
+**Start a Model…** while nothing runs, **Stop Model** for the person who
+started it, and **Refresh**. While Quick Access is on screen the row reads the
+server every 20 seconds; while it is hidden it does not read the server. See
+[nodividin models](NODIVIDIN.md).
 
 Cursor SDK usage appears on its saved API profile and in the aggregate API
 history category. Live Report distinguishes Cursor from Claude, shows

@@ -1,7 +1,10 @@
 import * as assert from "node:assert";
 import { createHash, randomUUID } from "node:crypto";
+import { promises as fs } from "node:fs";
 import * as http from "node:http";
 import type { AddressInfo } from "node:net";
+import * as os from "node:os";
+import * as path from "node:path";
 import * as vscode from "vscode";
 import {
 	DEFAULT_NODIVIDIN_ISSUER,
@@ -14,6 +17,7 @@ import {
 	REMOTE_CALLBACK_PATH,
 	type NodividinAuthDeps,
 } from "../remote/auth";
+import { withFileLock } from "../remote/refresh-lock";
 
 type Answer = "another" | "cancel" | undefined;
 
@@ -298,6 +302,59 @@ class FakeSecrets implements Pick<vscode.SecretStorage, "get" | "store" | "delet
 	}
 }
 
+/**
+ * One window's view of the profile's secrets. As in VS Code, its own writes show at once and another
+ * window's writes reach it a little later.
+ */
+class WindowSecrets implements Pick<vscode.SecretStorage, "get" | "store" | "delete" | "onDidChange"> {
+	private readonly view = new Map<string, string | undefined>();
+	private readonly own = new Set<string>();
+	private readonly changes = new vscode.EventEmitter<vscode.SecretStorageChangeEvent>();
+	private readonly timers = new Set<NodeJS.Timeout>();
+	private readonly subscription: vscode.Disposable;
+	readonly onDidChange = this.changes.event;
+
+	constructor(private readonly shared: FakeSecrets, private readonly lagMs: number) {
+		this.subscription = shared.onDidChange(event => {
+			if (this.own.delete(event.key)) {
+				return;
+			}
+			const timer = setTimeout(() => {
+				this.timers.delete(timer);
+				void shared.get(event.key).then(value => {
+					this.view.set(event.key, value);
+					this.changes.fire(event);
+				});
+			}, this.lagMs);
+			this.timers.add(timer);
+		});
+	}
+
+	async get(key: string): Promise<string | undefined> {
+		return this.view.has(key) ? this.view.get(key) : this.shared.get(key);
+	}
+
+	async store(key: string, value: string): Promise<void> {
+		this.view.set(key, value);
+		this.own.add(key);
+		await this.shared.store(key, value);
+	}
+
+	async delete(key: string): Promise<void> {
+		this.view.set(key, undefined);
+		this.own.add(key);
+		await this.shared.delete(key);
+	}
+
+	dispose(): void {
+		for (const timer of this.timers) {
+			clearTimeout(timer);
+		}
+		this.subscription.dispose();
+		this.changes.dispose();
+	}
+}
+
 interface Harness {
 	provider: NodividinAuthProvider;
 	opened: string[];
@@ -324,11 +381,22 @@ suite("Remote auth", () => {
 	});
 
 	/** One provider with its own browser and log, sharing the suite's secret storage. */
-	function harness(waiting: () => Promise<Answer> = keepWaiting, options: { now?: () => number; timeoutMs?: number; relay?: string; issuer?: string; fetch?: typeof fetch } = {}): Harness {
+	function harness(waiting: () => Promise<Answer> = keepWaiting, options: {
+		now?: () => number;
+		timeoutMs?: number;
+		relay?: string;
+		issuer?: string;
+		fetch?: typeof fetch;
+		secrets?: NodividinAuthDeps["secrets"];
+		lockDir?: string;
+		lockTimings?: NodividinAuthDeps["lockTimings"];
+	} = {}): Harness {
 		const opened: string[] = [];
 		const logs: Array<[string, Record<string, unknown>]> = [];
 		const deps: NodividinAuthDeps = {
-			secrets,
+			secrets: options.secrets ?? secrets,
+			lockDir: options.lockDir,
+			lockTimings: options.lockTimings,
 			// The fake serves the relay's /v1/config as well as the identity provider.
 			relayUrl: () => options.relay ?? server.origin,
 			issuer: () => options.issuer,
@@ -760,5 +828,128 @@ suite("Remote auth", () => {
 		}
 		assert.ok(text.includes("remote.auth.signin.ok"));
 		assert.ok(text.includes("remote.auth.refresh.ok"));
+	});
+
+	suite("refresh from several windows", () => {
+		let lockDir: string;
+		const views: WindowSecrets[] = [];
+
+		setup(async () => {
+			lockDir = await fs.mkdtemp(path.join(os.tmpdir(), "subharness-auth-lock-"));
+		});
+
+		teardown(async () => {
+			for (const view of views.splice(0)) {
+				view.dispose();
+			}
+			await fs.rm(lockDir, { recursive: true, force: true });
+		});
+
+		/** A window with its own lagging view of the shared secrets and the profile's lock folder. */
+		function window(clock: { now: number }, lagMs = 250, lockTimings?: NodividinAuthDeps["lockTimings"]): Harness {
+			const view = new WindowSecrets(secrets, lagMs);
+			views.push(view);
+			return harness(keepWaiting, { now: () => clock.now, secrets: view, lockDir, lockTimings });
+		}
+
+		test("two windows refreshing at once send the rotating refresh token once and both keep the session", async () => {
+			const clock = { now: 1_700_000_000_000 };
+			const first = window(clock);
+			const second = window(clock);
+			const { session } = await signIn(first.provider, first.opened);
+			// The second window sees the sign-in only after its view catches up.
+			await new Promise<void>(resolve => setTimeout(resolve, 400));
+			assert.strictEqual(await second.provider.accessToken(), session.accessToken);
+			const signInRefresh = storedSession(await secrets.get(NODIVIDIN_SESSION_SECRET)).refreshToken;
+
+			clock.now += 3600_000;
+			server.resetRequests();
+			let release!: () => void;
+			server.refreshGate = new Promise<void>(resolve => { release = resolve; });
+			const firstToken = first.provider.accessToken();
+			const secondToken = second.provider.accessToken();
+			await until(() => server.requests.token === 1, "the first refresh at the identity server");
+			// The second window waits for the lock instead of sending the same refresh token.
+			await new Promise<void>(resolve => setTimeout(resolve, 150));
+			assert.strictEqual(server.requests.token, 1);
+			release();
+
+			const [a, b] = await Promise.all([firstToken, secondToken]);
+			assert.ok(a, "the first window got a token");
+			assert.notStrictEqual(a, session.accessToken);
+			assert.strictEqual(b, a, "the second window adopted the refreshed token");
+			assert.strictEqual(server.requests.token, 1, "the refresh token went to the identity server once");
+			const stored = storedSession(await secrets.get(NODIVIDIN_SESSION_SECRET));
+			assert.strictEqual(stored.accessToken, a);
+			assert.notStrictEqual(stored.refreshToken, signInRefresh);
+			assert.ok(server.refreshTokens.has(stored.refreshToken!), "the stored refresh token is the live one");
+			assert.strictEqual(server.revoked.length, 0);
+			for (const harnessed of [first, second]) {
+				assert.ok(!harnessed.logs.some(([event]) => event === "remote.auth.signout"), "nobody was signed out");
+			}
+			// Only random ids are on disk, nothing derived from a token.
+			for (const name of await fs.readdir(lockDir)) {
+				const text = await fs.readFile(path.join(lockDir, name), "utf8");
+				for (const secret of server.secrets()) {
+					assert.ok(!text.includes(secret), `${name} holds a token`);
+				}
+			}
+		});
+
+		test("a window whose token the API rejected adopts the one another window refreshed meanwhile", async () => {
+			const clock = { now: 1_700_000_000_000 };
+			const first = window(clock);
+			const second = window(clock);
+			const { session } = await signIn(first.provider, first.opened);
+			await new Promise<void>(resolve => setTimeout(resolve, 400));
+			assert.strictEqual(await second.provider.accessToken(), session.accessToken);
+			server.resetRequests();
+			const refreshed = await first.provider.refresh();
+			assert.ok(refreshed);
+			// The second window's view has not caught up yet when its own API call is rejected.
+			const adopted = await second.provider.refresh();
+			assert.strictEqual(adopted, refreshed);
+			assert.strictEqual(server.requests.token, 1);
+		});
+
+		test("takes over a lock left by a window that crashed", async () => {
+			const clock = { now: 1_700_000_000_000 };
+			const only = window(clock, 0, { staleMs: 1_000, waitMs: 5_000, pollMs: 20 });
+			await signIn(only.provider, only.opened);
+			await fs.writeFile(path.join(lockDir, "nodividin-refresh.lock"), JSON.stringify({ id: "crashed", pid: 1, at: Date.now() - 10_000 }));
+			clock.now += 3600_000;
+			const started = Date.now();
+			assert.ok(await only.provider.accessToken(), "refreshed");
+			assert.ok(Date.now() - started < 2_000, "did not wait for the dead window");
+			await assert.rejects(fs.access(path.join(lockDir, "nodividin-refresh.lock")), "the lock was released");
+		});
+
+		test("goes ahead without the lock when a live holder never lets go", async () => {
+			const clock = { now: 1_700_000_000_000 };
+			const only = window(clock, 0, { staleMs: 60_000, waitMs: 300, pollMs: 20 });
+			await signIn(only.provider, only.opened);
+			await fs.writeFile(path.join(lockDir, "nodividin-refresh.lock"), JSON.stringify({ id: "stuck", pid: 1, at: Date.now() }));
+			clock.now += 3600_000;
+			assert.ok(await only.provider.accessToken(), "refreshed");
+			assert.ok(only.logs.some(([event, data]) => event === "remote.auth.refresh.lock" && data.acquired === false));
+			const held = JSON.parse(await fs.readFile(path.join(lockDir, "nodividin-refresh.lock"), "utf8")) as { id: string };
+			assert.strictEqual(held.id, "stuck", "another holder's lock is never removed");
+		});
+
+		test("the lock runs one holder at a time", async () => {
+			const order: string[] = [];
+			const run = (name: string) => withFileLock({ dir: lockDir, name: "unit", pollMs: 5 }, async () => {
+				order.push(`${name}:in`);
+				await new Promise<void>(resolve => setTimeout(resolve, 40));
+				order.push(`${name}:out`);
+				return name;
+			});
+			const results = await Promise.all([run("a"), run("b"), run("c")]);
+			assert.deepStrictEqual(results.map(result => result.value), ["a", "b", "c"]);
+			assert.ok(results.every(result => result.acquired));
+			for (let index = 0; index < order.length; index += 2) {
+				assert.strictEqual(order[index].split(":")[0], order[index + 1].split(":")[0], `overlap in ${order.join(", ")}`);
+			}
+		});
 	});
 });

@@ -213,7 +213,11 @@ export function applySubagentModelChange(
 }
 
 /** Subagent group of an HTTP model source: self-hosted llama.cpp servers are local, DeepSeek is its own tier, other API profiles (Cursor, gateways) are paid per use. */
-export function subagentProviderForSource(source: Pick<ChatModelSource, "protocol" | "serverUrl" | "llamaCppCompat">): "local" | "deepseek" | "api" {
+export function subagentProviderForSource(source: Pick<ChatModelSource, "protocol" | "serverUrl" | "llamaCppCompat"> & { key?: string }): "local" | "deepseek" | "api" {
+	// The shared nodividin model runs llama.cpp on someone else's GPUs: not this machine's model.
+	if (source.key === "nodividin") {
+		return "api";
+	}
 	if (source.protocol === "deepseek" || isDeepSeekEndpoint(source.serverUrl)) {
 		return "deepseek";
 	}

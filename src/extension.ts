@@ -91,6 +91,7 @@ import {
 	type ExperimentVariant,
 } from "./usage-experiment";
 import { registerChatWindow } from "./chat";
+import { NodividinService, registerNodividinCommands } from "./nodividin/service";
 import { balanceQuota, subscriptionQuota } from "./chat/quota";
 
 interface ContextUsageDisplay {
@@ -768,9 +769,13 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 		}),
 	], history: conversationHistory, log: (event, data) => logService.log(event, data) });
 	context.subscriptions.push(compositeProvider);
+	// The shared nodividin model: listed in the picker once the Remote sign-in exists, started only by the user.
+	const nodividinService = new NodividinService({ userAgent: ua, log: (event, data) => logService.log(event, data) });
+	context.subscriptions.push(nodividinService, registerNodividinCommands(nodividinService), llamaProvider.attachNodividin(nodividinService));
 	const quotaChanges = new vscode.EventEmitter<void>();
 	context.subscriptions.push(
 		quotaChanges,
+		nodividinService.onDidChange(() => quotaChanges.fire()),
 		...[...claudeProviders.values()].map(provider => provider.onDidChangeStatus(() => quotaChanges.fire())),
 		...[...codexProviders.values()].map(provider => provider.onDidChangeStatus(() => quotaChanges.fire())),
 		apiProviderService.onDidChangeBalance(() => quotaChanges.fire()),
@@ -804,12 +809,15 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 					const provider = claudeProviders.get(account.id)!;
 					return provider.needsSignIn ? [{ provider: claudeAccountStatusKey(account.id), label: `Sign in to ${claudeProviderLabel(account)}`, detail: "Claude subscription, through the bundled Claude Code" }] : [];
 				})),
+				...nodividinService.offers(),
 			],
 			signIn: async provider => {
 				if (provider === "codex" || provider.startsWith("codex:")) {
 					await vscode.commands.executeCommand("llamacpp.codexAccountSignIn", provider === "codex" ? "" : provider.slice(6));
 				} else if (provider === "claude" || provider.startsWith("claude:")) {
 					await vscode.commands.executeCommand("llamacpp.claudeAccountSignIn", provider === "claude" ? "" : provider.slice(7));
+				} else if (provider.startsWith("nodividin:")) {
+					await nodividinService.runOffer(provider);
 				}
 			},
 			onDidChange: quotaChanges.event,
@@ -933,7 +941,10 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 		getUpdateStatus: () => updater.status,
 		getProviderUpdateStatus: () => providerUpdater.status,
 		getRemoteStatus: () => chatWindow.remote.status(),
+		getNodividinStatus: () => nodividinService.status(),
 	});
+	void nodividinService.attachAuth(chatWindow.remote.nodividinAuth);
+	context.subscriptions.push(nodividinService.onDidChange(() => quickActionsProvider.refresh()));
 	context.subscriptions.push(updater.onDidChange(() => quickActionsProvider.refresh()));
 	context.subscriptions.push(providerUpdater.onDidChange(() => quickActionsProvider.refresh()));
 	context.subscriptions.push(chatWindow.remote.onDidChange(() => quickActionsProvider.refresh()));
@@ -958,6 +969,9 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 	context.subscriptions.push(vscode.workspace.onDidChangeConfiguration(event => { if (event.affectsConfiguration(`${CONFIG_SECTION}.autoUpdate`) || event.affectsConfiguration(`${CONFIG_SECTION}.providerUpdates`)) { quickActionsProvider.refresh(); } }));
 	const quickActionsView = vscode.window.createTreeView("llamacpp-quick-actions", { treeDataProvider: quickActionsProvider });
 	context.subscriptions.push(quickActionsView);
+	// nodividin's runtime is read every 20 s only while Quick Access is on screen.
+	nodividinService.setVisible(quickActionsView.visible);
+	context.subscriptions.push(quickActionsView.onDidChangeVisibility(event => nodividinService.setVisible(event.visible)));
 	context.subscriptions.push(quickActionsProvider);
 	context.subscriptions.push(apiProviderService.onDidChangeContext(() => {
 		// A loaded catalog is also availability evidence (Cursor's probe can lag).

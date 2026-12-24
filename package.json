@@ -24,7 +24,7 @@
 		"type": "git",
 		"url": "https://github.com/MrLordCat/SubHarness.git"
 	},
-	"version": "2.3.5",
+	"version": "2.3.6",
 	"engines": {
 		"vscode": "^1.131.0",
 		"node": ">=20"
@@ -262,6 +262,11 @@
 					"type": "boolean",
 					"default": true,
 					"description": "Advertise Snowflake Cortex Code (Coco) models from the locally installed Snowflake extension. Coco uses its own Snowflake connection and Azure sign-in."
+				},
+				"llamacpp.enableNodividin": {
+					"type": "boolean",
+					"default": true,
+					"markdownDescription": "Show the shared nodividin model (api.nodividin.ee) in the model picker while you are signed in with the nodividin account Remote uses and the account has API access. Nothing is sent before you sign in, and a model is started only when you choose one."
 				},
 				"llamacpp.cocoCliPath": {
 					"type": "string",
@@ -1081,6 +1086,30 @@
 			{
 				"command": "llamacpp.remote.signOut",
 				"title": "SubHarness: Sign Out of nodividin"
+			},
+			{
+				"command": "llamacpp.nodividin.signIn",
+				"title": "SubHarness: Sign In to nodividin for Its Models"
+			},
+			{
+				"command": "llamacpp.nodividin.startModel",
+				"title": "SubHarness: Start a nodividin Model"
+			},
+			{
+				"command": "llamacpp.nodividin.stopModel",
+				"title": "SubHarness: Stop the nodividin Model"
+			},
+			{
+				"command": "llamacpp.nodividin.requestAccess",
+				"title": "SubHarness: Request nodividin API Access"
+			},
+			{
+				"command": "llamacpp.nodividin.refresh",
+				"title": "SubHarness: Refresh nodividin"
+			},
+			{
+				"command": "llamacpp.nodividin.toggle",
+				"title": "SubHarness: Turn the nodividin Source On or Off"
 			},
 			{
 				"command": "llamacpp.remote.linkThisDevice",

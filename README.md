@@ -75,6 +75,10 @@ Open Chat in Editor** opens the same chat as an editor tab.
   questions. Chats are end-to-end encrypted between your devices, and Remote
   is off until you turn it on. The agent of one project can also hand a task
   to another project open in another VS Code window. See [Remote](docs/REMOTE.md).
+- **nodividin models.** With the same nodividin sign-in and API access, the
+  shared model on nodividin's GPUs appears in the model picker with no key or
+  setting. If none is running, pick a model and a context (128K, 256K or 475K)
+  to start one. See [nodividin models](docs/NODIVIDIN.md).
 - **Shared memory.** Preferences, decisions and project facts the agent saves
   reach every model in later chats.
 - **Everyday work:** attachments and pasted images, editing sent messages,
@@ -167,6 +171,7 @@ chat's model picker.
 | Codex with a ChatGPT account | Run **Sign In to Codex Subscription**. It checks `llamacpp.codexCliPath`, the CLI bundled with the OpenAI extension, the downloaded Codex CLI and `codex` on PATH, and offers to download the official Codex CLI when none is found |
 | Claude | Uses your own Claude Code installation and your own Claude sign-in; run **Sign In to Claude Subscription**. The runtime downloads from npm on first use (the Claude Code extension is not needed); **Providers → Claude → Claude Runtime** shows when it is missing |
 | Snowflake Coco | Install the Snowflake extension, configure a CLI connection, then check **Providers → Coco** |
+| nodividin | Sign in with the nodividin account (**Providers → nodividin**, or the Remote sign-in); an account with API access sees the running model, and **Start a nodividin model** in the picker starts one. See [nodividin models](docs/NODIVIDIN.md) |
 
 Command names above use the **SubHarness:** prefix. Accounts, model access
 and server availability are required separately. API keys are stored in VS Code
@@ -274,8 +279,11 @@ The extension sends network requests only to:
 - the GitHub Releases API for self-updates of a GitHub VSIX copy;
 - the VS Code Marketplace extension query for provider runtime updates;
 - the npm registry when downloading the Codex CLI or Claude runtime;
+- `api.nodividin.ee` (and `id.nodividin.ee` to refresh the sign-in), only
+  while you are signed in to nodividin and `llamacpp.enableNodividin` is on.
+  A window that never signed in sends nothing there;
 - `remote.nodividin.ee` and `id.nodividin.ee` (sign-in), only while Remote is
-  on. Remote is off by default and
+  on or while you sign in. Remote is off by default and
   makes no network connection while off. Chats and saved copies are
   end-to-end encrypted (X25519, Ed25519, HKDF, AES-GCM); the relay only routes
   sealed envelopes and stores sealed blobs, so it sees connection metadata but
@@ -300,7 +308,8 @@ stores or sends Codex or Claude tokens.
 - Chat: [the chat guide](docs/CHAT.md), [agent instructions](docs/AGENT-INSTRUCTIONS.md),
   [Remote](docs/REMOTE.md).
 - Providers: [APIs](docs/API_PROVIDERS.md), [Codex](docs/CODEX_SUBSCRIPTION.md),
-  [Claude](docs/CLAUDE_SUBSCRIPTION.md), [Cursor](docs/CURSOR.md), [Coco](docs/COCO.md).
+  [Claude](docs/CLAUDE_SUBSCRIPTION.md), [Cursor](docs/CURSOR.md), [Coco](docs/COCO.md),
+  [nodividin](docs/NODIVIDIN.md).
 - Long conversations: [shared context](docs/SHARED_CONTEXT.md),
   [tokens, reasoning and cache](docs/TOKENS_REASONING_CACHE.md), [memory](docs/MEMORY.md),
   [knowledge verification](docs/KNOWLEDGE_VERIFICATION.md),
@@ -315,16 +324,16 @@ See [development and release workflow](docs/DEVELOPMENT_WORKFLOW.md) and
 [provider contracts](docs/ARCHITECTURE.md#provider-contracts) for the current
 maintenance contracts.
 
-**Latest release: 2.3.5. Current build: 2.3.5.**
+**Latest release: 2.3.6. Current build: 2.3.6.**
 
 ```sh
 npm ci
 npm run compile
 npm run check:metadata
 npm run lint
-npm test              # 1990 extension-host tests passed on VS Code 1.143.1 in the 2.3.5 build
+npm test              # 2055 extension-host tests passed on VS Code 1.143.1 in the 2.3.6 build
 npm run package       # builds the local VSIX
-code --install-extension ./llama-vscode-chat-2.3.5.vsix --force
+code --install-extension ./llama-vscode-chat-2.3.6.vsix --force
 ```
 
 The extension ID is `mrlordcat.llama-vscode-chat`; settings and commands retain

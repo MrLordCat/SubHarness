@@ -233,6 +233,9 @@ anew.
   which have to be linked in that account.
 - When this VS Code is removed or blocked, it offers **Link Again** (new keys)
   or **Turn Off Remote**.
+- The same sign-in also gives access to the [nodividin models](NODIVIDIN.md);
+  signing out of Remote removes them. Its refresh token rotates, so the VS Code
+  windows of a profile refresh it one at a time and share the result.
 
 ## Settings
 

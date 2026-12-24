@@ -22,6 +22,37 @@ import type { OpenAIFunctionToolDef } from "./types";
 
 export const DEFAULT_MAX_OUTPUT_TOKENS = 131072;
 export const DEFAULT_CONTEXT_LENGTH = 65536;
+
+/**
+ * An error the server sent inside an open stream (`data: {"error":{…}}` after HTTP 200). Gateways that queue
+ * requests (nodividin, OpenRouter) can only report a failure this way once the stream has started.
+ */
+export class StreamedProviderError extends Error {
+    constructor(
+        readonly code: string | undefined,
+        readonly serverMessage: string | undefined,
+        readonly payload: Record<string, unknown>
+    ) {
+        super(`The model server stopped the answer${code ? ` (${code})` : ""}${serverMessage ? `: ${serverMessage}` : "."}`);
+        this.name = "StreamedProviderError";
+    }
+}
+
+/** The error of a streamed chunk, or undefined for an ordinary chunk. */
+export function readStreamedError(chunk: Record<string, unknown>): StreamedProviderError | undefined {
+    const error = chunk.error;
+    if (typeof error === "string" && error.trim()) {
+        return new StreamedProviderError(undefined, error.trim().slice(0, 400), chunk);
+    }
+    if (!error || typeof error !== "object" || Array.isArray(error)) {
+        return undefined;
+    }
+    const record = error as Record<string, unknown>;
+    const code = typeof record.code === "string" && record.code.trim() ? record.code.trim().slice(0, 100)
+        : typeof record.code === "number" ? String(record.code) : undefined;
+    const message = typeof record.message === "string" && record.message.trim() ? record.message.trim().slice(0, 400) : undefined;
+    return code || message ? new StreamedProviderError(code, message, chunk) : undefined;
+}
 const STREAM_TEXT_FLUSH_INTERVAL_MS = 50;
 const STREAM_TEXT_MEDIUM_FLUSH_INTERVAL_MS = 150;
 const STREAM_TEXT_LONG_FLUSH_INTERVAL_MS = 350;
@@ -713,6 +744,14 @@ export abstract class BaseChatModelProvider implements LanguageModelChatProvider
         } catch {
             // A malformed transport line is not a model tool-call failure.
             return undefined;
+        }
+        if (!parsed || typeof parsed !== "object") {
+            return undefined;
+        }
+        // Before this, an in-stream error ended the turn as an empty answer.
+        const streamedError = readStreamedError(parsed);
+        if (streamedError) {
+            throw streamedError;
         }
         const usage = normalizeChatTokenUsage(parsed.usage);
         await this.processDelta(parsed, progress);

@@ -25,7 +25,7 @@ export function providerSourceId(modelId: string): string {
 
 export function ownsHttpModel(modelId: string): boolean {
 	const id = providerSourceId(modelId);
-	return ["primary", "local", "deepseek"].includes(id) || id.startsWith("api-");
+	return ["primary", "local", "deepseek", "nodividin"].includes(id) || id.startsWith("api-");
 }
 
 export interface ChatProviderRegistration {
