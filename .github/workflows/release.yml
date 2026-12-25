@@ -13,14 +13,11 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  build:
-    uses: ./.github/workflows/verify.yml
-    with:
-      package-prefix: llama-vscode-chat-${{ github.ref_name }}
-
+  # No tests here: stable-release.sh runs the full suite before it tags, and CI tests the same commit on its push
+  # to main. The release ships one package, Windows x64; other platforms get no GitHub package.
   release:
-    needs: build
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     permissions:
       contents: write
     steps:
@@ -30,13 +27,17 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
+      - run: npm run check:metadata
+      - name: Validate release tag and notes
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: node scripts/check-repository.mjs --release
+      # Packaged on Linux: scripts/package-vsix.mjs puts the locked @cursor/sdk-win32-x64 in place.
+      - name: Package for Windows x64
+        run: node scripts/package-vsix.mjs --target win32-x64 --distribution github --out llama-vscode-chat-${{ github.ref_name }}-win32-x64.vsix
       # The remote client for the nodividin app and site: a zip of static files and its SHA-256.
       - run: npm run build:remote-web -- --zip
-      - uses: actions/download-artifact@v8
-        with:
-          pattern: vsix-*
-          merge-multiple: true
-      - run: gh release create "${{ github.ref_name }}" ./*.vsix artifacts/subharness-remote-web-*.zip artifacts/subharness-remote-web-*.zip.sha256 --title "SubHarness ${{ github.ref_name }}" --notes-file docs/RELEASE_NOTES.md --verify-tag
+      - run: gh release create "${{ github.ref_name }}" "llama-vscode-chat-${{ github.ref_name }}-win32-x64.vsix" artifacts/subharness-remote-web-*.zip artifacts/subharness-remote-web-*.zip.sha256 --title "SubHarness ${{ github.ref_name }}" --notes-file docs/RELEASE_NOTES.md --verify-tag
         env:
           GH_TOKEN: ${{ github.token }}
       # Keeps x.y.0 of the three newest lines and the two newest patches of the
@@ -49,10 +50,12 @@ jobs:
 
   # VS Code Marketplace through Trusted Publishing (OIDC): the publisher mrlordcat has a policy for this repository
   # and this workflow file, so no token is stored. Off until the repository variable MARKETPLACE_PUBLISH is "true".
+  # Windows x64 plus universal, the fallback without the Cursor provider for every other platform.
   marketplace:
     needs: release
     if: vars.MARKETPLACE_PUBLISH == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     permissions:
       contents: read
       id-token: write
@@ -63,9 +66,6 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
-      - uses: actions/download-artifact@v8
-        with:
-          pattern: marketplace-vsix-*
-          path: marketplace
-          merge-multiple: true
+      - run: node scripts/package-vsix.mjs --target win32-x64 --distribution marketplace --out marketplace/llama-vscode-chat-${{ github.ref_name }}-win32-x64.vsix
+      - run: node scripts/package-vsix.mjs --target universal --distribution marketplace --out marketplace/llama-vscode-chat-${{ github.ref_name }}-universal.vsix
       - run: npx vsce publish --oidc --packagePath marketplace/*.vsix

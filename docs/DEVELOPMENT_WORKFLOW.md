@@ -1,10 +1,10 @@
 # Development and release workflow
 
-CI and tagged releases call `.github/workflows/verify.yml`, so both paths run
-the same metadata checks, lint and extension-host tests. The matrix covers
-Windows/Linux on VS Code 1.131.0 (minimum supported API) and 1.143.1 (current
-stable, the default test host). Node 22 is used for tooling and the Cursor SDK.
-All matrix tests must pass before Windows x64 and Linux x64 VSIX packaging.
+CI (`.github/workflows/ci.yml`) runs the metadata checks, lint and the
+extension-host tests on every push to main and every pull request: Windows and
+Linux on VS Code 1.143.1 (current stable, the default test host) and Linux on
+1.131.0 (minimum supported API). Node 22 is used for tooling and the Cursor
+SDK. Releases ship one package, Windows x64.
 
 For local verification run `npm run check:metadata`, `npm run lint` and
 `npm test` (VS Code 1.143.1, pinned in `.vscode-test.mjs`). To check the
@@ -31,11 +31,13 @@ A patch is published only on an explicit request, the same way as a stable
 release.
 
 A stable or patch release requires an explicit release request. Prepare the requested
-version and docs/RELEASE_NOTES.md before tagging. The release workflow rejects
-a mismatching tag, lockfile or release-notes heading, and publishes only after
-all tests and both platform packages succeed. Only the publication job has
-repository write permission. The existing stable-release.sh helper remains
-the explicit tagging/push entry point.
+version and docs/RELEASE_NOTES.md before tagging. stable-release.sh, the
+explicit tagging/push entry point, runs the full test suite and builds the VSIX
+before it tags. The release workflow (`.github/workflows/release.yml`) runs no
+tests of its own, since CI tests the same commit on its push to main: it
+rejects a mismatching tag, lockfile or release-notes heading, packages
+Windows x64 and the Remote web client, and publishes them. Only the release
+job has repository write permission.
 
 After publishing, the workflow deletes old releases and their tags with
 `scripts/prune-releases.mjs`: x.y.0 of the three newest lines and the two
@@ -43,5 +45,5 @@ newest patches of the newest line stay. `npm run prune:local` applies the same
 rule to local VSIX files and tags.
 
 CI runs can also be started manually from GitHub Actions. Superseded CI runs
-are cancelled; release runs are not cancelled by a newer run. Build artifacts
-are retained for seven days. Publishing never runs for an ordinary CI build.
+are cancelled; release runs are not cancelled by a newer run. Publishing never
+runs for an ordinary CI build.

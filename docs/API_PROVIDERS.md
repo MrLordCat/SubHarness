@@ -76,8 +76,7 @@ message and code, with credentials redacted, instead of only `status error`.
 Cursor models advertise **Tools** and **Vision**, so the chat gives them its
 tools and attached images. The SDK requires Node.js
 22.13 or newer in the extension host. SubHarness is released only for Windows
-x64 and Linux x64 on Node 22; other SDK platform packages (macOS x64/arm64,
-Linux arm64) are not packaged or validated. The SDK loads only when Cursor is
+x64; other SDK platform packages (macOS, Linux) are not packaged or validated. The SDK loads only when Cursor is
 used; the JSONL store avoids a node:sqlite dependency. On unsupported hosts the
 Cloud Agents transport remains a chat-only fallback and the models do not
 advertise Tools. Cancelling stops the active SDK run; profile/key changes and

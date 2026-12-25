@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- Changed: releases ship only the Windows x64 package; the macOS and Linux
+  packages are gone, so installs there no longer find updates on GitHub. The
+  Release workflow runs no tests of its own (the release script and CI on
+  main already test the same commit) and packages in one job, so a release
+  takes about two minutes on GitHub instead of seven. CI tests Windows and
+  Linux on VS Code 1.143.1 and Linux on 1.131.0 (three jobs instead of six,
+  no macOS). `verify.yml` is removed.
+
 ## 2.3.7 - 2026-12-25
 
 - Fixed: self-cleaning cut the chat far below the documented 60% of the

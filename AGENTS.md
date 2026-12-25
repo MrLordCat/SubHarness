@@ -192,11 +192,13 @@ Dev-патчи **не тэгаются** и не публикуются без �
 ```bash
 bash scripts/stable-release.sh 2.3.1
 ```
-Тег `v*` запускает workflow Release: lint + тесты (Windows, macOS, Linux) + пакеты
-`scripts/package-vsix.mjs`, затем GitHub Release с VSIX для win32-x64, darwin-arm64,
-darwin-x64, linux-x64 и linux-arm64. Job `marketplace` публикует пакеты Marketplace (те же
-цели плюс universal) через Trusted Publishing (OIDC, без токена); он включён, только когда
-переменная репозитория `MARKETPLACE_PUBLISH` равна `true`. Описание релиза
+Скрипт сам прогоняет `npm test` и собирает VSIX до тега. Тег `v*` запускает workflow
+Release без тестов (тот же коммит проверяет CI на push в main): проверка тега и
+release notes, пакет `scripts/package-vsix.mjs` только для win32-x64 и zip Remote web,
+затем GitHub Release. CI (`ci.yml`) тестирует Windows и Linux на VS Code 1.143.1 и Linux
+на 1.131.0; macOS и другие платформы не собираются. Job `marketplace` публикует пакеты
+Marketplace (win32-x64 плюс universal) через Trusted Publishing (OIDC, без токена); он
+включён, только когда переменная репозитория `MARKETPLACE_PUBLISH` равна `true`. Описание релиза
 берётся из `docs/RELEASE_NOTES.md` (первая строка `# SubHarness 2.3.1`),
 поэтому его и `CHANGELOG.md` обновляют ДО тега. Патчи тэгуются только по явной
 команде пользователя.

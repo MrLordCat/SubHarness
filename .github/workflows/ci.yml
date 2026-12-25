@@ -14,5 +14,29 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  verify:
-    uses: ./.github/workflows/verify.yml
+  # Releases ship for Windows x64 only. Linux runs the current VS Code and the minimum supported API (engines).
+  test:
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-latest, vscode: "1.143.1" }
+          - { os: ubuntu-latest, vscode: "1.143.1" }
+          - { os: ubuntu-latest, vscode: "1.131.0" }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run check:metadata
+      - run: npm run lint
+      - name: Test Windows
+        if: runner.os == 'Windows'
+        run: npm test -- --code-version ${{ matrix.vscode }}
+      - name: Test Linux
+        if: runner.os == 'Linux'
+        run: xvfb-run -a npm test -- --code-version ${{ matrix.vscode }}

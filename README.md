@@ -97,14 +97,11 @@ See [the chat guide](docs/CHAT.md).
 
 ## Install
 
-Requires **VS Code 1.131+** on Windows x64, macOS (Apple silicon or Intel) or
-Linux (x64 or arm64). Other platforms get the extension without the Cursor
-provider.
+Requires **VS Code 1.131+** on Windows x64; releases are built for Windows
+only.
 
-Download the VSIX for your platform from
-[Releases](https://github.com/MrLordCat/SubHarness/releases/latest), named
-`llama-vscode-chat-v<version>-<platform>.vsix` (`win32-x64`, `darwin-arm64`,
-`darwin-x64`, `linux-x64` or `linux-arm64`). Open Extensions → **…** →
+Download `llama-vscode-chat-v<version>-win32-x64.vsix` from
+[Releases](https://github.com/MrLordCat/SubHarness/releases/latest). Open Extensions → **…** →
 **Install from VSIX…**, or run
 `code --install-extension llama-vscode-chat-v<version>-win32-x64.vsix`, then
 **Developer: Reload Window**. This copy updates itself from GitHub; see
@@ -337,8 +334,8 @@ code --install-extension ./llama-vscode-chat-2.3.7.vsix --force
 ```
 
 The extension ID is `mrlordcat.llama-vscode-chat`; settings and commands retain
-the `llamacpp.*` namespace. Release CI builds and tests Windows/Linux packages
-separately. Tagging and publishing require an explicit release request; see
+the `llamacpp.*` namespace. CI tests every push on Windows and Linux; a release
+publishes the Windows x64 package. Tagging and publishing require an explicit release request; see
 [AGENTS.md](AGENTS.md) and [the release script](scripts/stable-release.sh).
 
 [MIT License](LICENSE)
