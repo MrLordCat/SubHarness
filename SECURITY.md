@@ -2,10 +2,10 @@
 
 ## Supported Versions
 
-The extension is distributed as VSIX packages from GitHub Releases for Windows
-x64, macOS (arm64, x64) and Linux (x64, arm64); a VS Code Marketplace listing
-is planned. CI runs the tests with VS Code 1.131 and 1.143 on Windows, macOS
-and Linux. Only the latest release is supported.
+The extension is distributed as a VSIX package for Windows x64 from GitHub
+Releases; a VS Code Marketplace listing is planned. CI runs the tests on
+Windows (VS Code 1.143) and Linux (1.131 and 1.143). Only the latest release is
+supported.
 
 | Release | Supported |
 | ------- | --------- |

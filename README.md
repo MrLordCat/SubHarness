@@ -4,8 +4,8 @@
 
 An AI coding agent in one VS Code chat for the subscriptions and models you
 already have: Codex with your ChatGPT plan, Claude with your Claude plan,
-Cursor, Snowflake Coco, OpenCode Go, DeepSeek, OpenAI-compatible APIs and
-local llama.cpp servers. Pick any of them for the next message: the chat keeps
+Cursor, Snowflake Coco, OpenCode Go, DeepSeek, nodividin, OpenAI-compatible
+APIs and local llama.cpp servers. Pick any of them for the next message: the chat keeps
 one working context across models, runs its tools with approval prompts and
 hands bounded steps to subagents on cheaper models. Quick Access puts
 connections, model settings and diagnostics in one sidebar.
@@ -28,72 +28,88 @@ The chat lives in the secondary side bar, next to the other agent chats: click
 its **SubHarness** icon there. The first start opens it once. **SubHarness:
 Open Chat in Editor** opens the same chat as an editor tab.
 
-<p align="center"><img src="assets/chat-input.png" alt="The chat input: todo list, changed files with Keep and Undo, model, thinking level, tools, the 5-hour limit, cache hit and context size" width="760"></p>
+<p align="center"><img src="assets/chat.png" alt="A SubHarness chat at work: folded tool calls, three subagents on cheaper models, the todo list, changed files with Keep and Undo, and the input with model, thinking level, 5-hour limit and context" width="760"></p>
+
+<p align="center"><sub>The screenshots show the real interface with sample data.</sub></p>
 
 ## Key features
 
+### Models and limits
+
 - **Every subscription in one picker.** Codex with a ChatGPT account, Claude,
-  Cursor, Snowflake Coco, OpenCode Go, DeepSeek, custom APIs and local
-  llama.cpp servers.
-  The picker groups models by provider, has search and stars, and shows each
-  provider's 5-hour and weekly limits or its balance. Several ChatGPT and
-  Claude accounts work side by side.
-- **Limits that wait for you.** The limits chip shows the selected
-  subscription's window; click it for every provider and its reset time. When
-  the 5-hour Codex or Claude window stops an answer, the chat continues it by
-  itself after the reset, also in a background chat and after a reload. With a
-  second subscription the limit card offers **Continue on Codex 2** or
+  Cursor, Snowflake Coco, OpenCode Go, DeepSeek, nodividin, custom APIs and
+  local llama.cpp servers, with search and stars. Several ChatGPT and Claude
+  accounts work side by side.
+- **Limits that wait for you.** The limits bar shows the selected
+  subscription's 5-hour window; click it for every provider and its reset
+  time. When that window stops a Codex or Claude answer, the chat continues it
+  by itself after the reset, also in a background chat and after a reload.
+  With a second subscription the limit card offers **Continue on Codex 2** or
   **Continue on Claude 2**.
+- **One working context.** Switching models hands the conversation over,
+  compacted when it is too long. A long chat cleans itself before it fills the
+  model's window, so you do not need to start a new one, and the full history
+  stays in the chat. The ring in the input shows how full the context is;
+  click it for the exact numbers, the prompt cache and the settings. See
+  [long chats](docs/CHAT.md#long-chats).
+- **nodividin models.** With a nodividin sign-in and API access, the shared
+  model on nodividin's GPUs appears in the picker with no key or setting. If
+  none is running, you can start one. See [nodividin models](docs/NODIVIDIN.md).
+
+| Model picker | Limits | Context |
+| :---: | :---: | :---: |
+| <img src="assets/model-picker.png" alt="Model picker with starred models of Codex, Claude, OpenCode Go, nodividin and a local server" width="240"> | <img src="assets/subscription-limits.png" alt="Codex and Claude 5-hour and weekly windows with reset times, and the DeepSeek balance" width="240"> | <img src="assets/context-settings.png" alt="Context size, prompt cache hits, and the shared context and model switch sliders" width="240"> |
+
+### Agent work
+
 - **Subagents on cheaper models.** The agent hands bounded steps to cheaper
   models such as DeepSeek Flash or GPT-6-Luna: up to three in parallel, in the
   background while it keeps working, or kept open for follow-up tasks with
-  their own context. Each report lists the files the subagent changed. A model
-  whose limit is used up answers at once instead of starting.
-- **Tools with approvals.** Files, search, terminals, project checks
-  (`run_checks`), questions to you and a todo list, plus tools of other
-  extensions and MCP servers when you enable them. Dangerous commands and
-  changes outside the workspace ask first; **Always allow** approves that kind
-  of action once, for every workspace.
+  their own context. Each report lists the files the subagent changed. You
+  choose the models on the **Subagents** page.
+- **Tools with approvals.** Files, search, terminals, project checks,
+  questions to you and a todo list, plus tools of other extensions and MCP
+  servers when you enable them. Dangerous commands and changes outside the
+  workspace ask first; **Always allow** approves that kind of action for every
+  workspace.
 - **Keep/Undo and diffs.** Every file a turn changed, subagents' edits
-  included, waits for Keep or Undo. `changes_diff` gives the agent, or a
-  reviewer subagent, the same changes as a diff.
-- **One working context.** Switching models hands the conversation over,
-  compacted when it is too long. A long chat cleans itself when a request
-  would fill 90% of the model's context window or the `llamacpp.chatContextBudget`
-  cap (1,048,576 tokens by default), whichever is lower: stale tool results
-  and then older turns leave the model's context, and the full history stays
-  in the chat. You do not need to start a new chat. Cleaning brings the history
-  down to about 60% of that ceiling, at most 70% of
-  `llamacpp.providerSwitchContextTokens`; the budget is at least 64,000 tokens,
-  and 0 turns cleaning off. The counter shows the prompt size against the
-  window, **cache N%** the prompt-cache hit.
-- **Chats in the background.** Several chats run at once. The header badge
-  counts running, waiting and finished chats, and the system notifies you when
-  a turn finishes or needs an approval while VS Code is not focused.
+  included, waits for Keep or Undo. The agent, or a reviewer subagent, can
+  read the same changes as a diff.
+- **Shared memory.** Preferences, decisions and project facts the agent saves
+  reach every model in later chats.
+
+<p align="center"><img src="assets/subagents.png" alt="Three finished subagents; the first is open and shows its prompt, steps and report" width="760"></p>
+
+### Writing and reading
+
+- **`@` attaches a file, `/` runs a command.** `@` finds workspace files by
+  name or path. `/new`, `/model`, `/compact`, `/export` and `/memory` act on
+  the chat and are never sent to the model.
+- **Images both ways.** Paste or attach pictures, and see the ones the agent
+  puts in its answer or gets from a tool; a click enlarges them.
+- **A readable history.** Finished tool calls fold into one line, answers name
+  the model that wrote them, and file links open in the editor.
+- **Keep going while it works.** Send more messages during a run, edit a sent
+  message, or let several chats run in the background; the system notifies you
+  when one finishes or needs an approval.
+- **Your theme.** Colors come from the VS Code theme with a green accent;
+  `"llamacpp.chatAccent": "theme"` keeps the theme's own.
+
+<p align="center"><img src="assets/chat-input.png" alt="Typing @rate in the input lists the matching workspace files" width="760"></p>
+
+<p align="center"><img src="assets/commands.png" alt="Typing / in the input lists the commands /new, /model, /compact, /export and /memory" width="400"></p>
+
+### Beyond the chat
+
 - **Remote.** Open the chats you share on your phone or in a browser at
   nodividin.ee: follow an answer, send messages, approve commands, answer
   questions. Chats are end-to-end encrypted between your devices, and Remote
   is off until you turn it on. The agent of one project can also hand a task
   to another project open in another VS Code window. See [Remote](docs/REMOTE.md).
-- **nodividin models.** With the same nodividin sign-in and API access, the
-  shared model on nodividin's GPUs appears in the model picker with no key or
-  setting. If none is running, pick a model and a context (128K, 256K or 475K)
-  to start one. See [nodividin models](docs/NODIVIDIN.md).
-- **Shared memory.** Preferences, decisions and project facts the agent saves
-  reach every model in later chats.
-- **Everyday work:** attachments and pasted images, editing sent messages,
-  queued messages while the agent works, chat history, and clickable file
-  links in answers.
-- **Live Report.** Shows usage, cache, context and slow steps in a live
-  webview, with a Health tab for provider checks.
+- **Live Report.** Usage, cache, context and slow steps in a live page, with a
+  Health tab for provider checks and the use of each subscription window.
 
-| Model picker | Subscription limits | Context settings |
-| :---: | :---: | :---: |
-| <img src="assets/model-picker.png" alt="Model picker grouped by provider, with stars, limits and a used-up Codex week" width="240"> | <img src="assets/subscription-limits.png" alt="Codex and Claude 5-hour and weekly windows with reset times, and the DeepSeek balance" width="240"> | <img src="assets/context-settings.png" alt="Shared context and model switch sliders" width="240"> |
-
-<p align="center"><img src="assets/subagents.png" alt="Three DeepSeek Flash subagents finished in parallel, each with its steps and time" width="760"></p>
-
-See [the chat guide](docs/CHAT.md).
+See [the chat guide](docs/CHAT.md) for everything the chat does.
 
 ## Install
 
@@ -174,85 +190,18 @@ Command names above use the **SubHarness:** prefix. Accounts, model access
 and server availability are required separately. API keys are stored in VS Code
 SecretStorage; subscription sign-in is handled by the corresponding runtime.
 
-### Two ChatGPT subscriptions in one window
+### Several ChatGPT or Claude subscriptions
 
-Codex keeps every credential, thread and limit window under `CODEX_HOME`
-(`~/.codex` by default). Adding an account gives it its own home and its own
-Codex process, so both logins coexist.
+One window can use several accounts of the same provider. In Quick Access open
+**Providers** → **Codex** → **ChatGPT Accounts** (or **Claude** → **Claude
+Accounts**) and pick **Add Account…**: enter a short id (`work`) and a name,
+reload when asked, and the sign-in opens by itself. Each account keeps its own
+login folder, sessions and limits.
 
-Open Quick Access → **Providers** → **Codex** → **ChatGPT Accounts** and pick **Add Account…**:
-enter a short id (`work`) and a name, and the window offers to reload. After the
-reload the ChatGPT sign-in page opens by itself. The same group holds everything
-afterwards:
-
-- each account row shows its email, plan and usage; **Sign In** (or **Sign In
-  Again**) and **Sign Out** act on that account only, so signing out of one
-  keeps the other signed in;
-- clicking an account row shows the status of that account, and the
-  **SubHarness: Sign In to Codex Subscription** and **SubHarness: Show Codex
-  Subscription Status** commands ask which account when there are several;
-- with two or more accounts each account row holds its own 5-hour and weekly
-  limit windows; with one account they stay on the Codex row;
-- **Remove Account** takes an account out of the list; its `~/.codex-<id>`
-  folder and login stay on disk, so adding the same id again restores them;
-- threads, the last used model and the usage windows are tracked per account,
-  so the Subscriptions tab reports each subscription separately.
-
-Accounts can also be declared by hand in settings; the home defaults to
-`~/.codex-<id>` and is created on first use:
-
-```json
-"llamacpp.codexAccounts": [
-  { "id": "work", "label": "Work" }
-]
-```
-
-Reload the window after editing the list by hand.
-
-With two or more accounts, the chat model picker shows a group for each:
-Codex 1 is the built-in `~/.codex` account, followed by Codex 2, Codex 3 and
-so on in account-list order. Each group shows its own 5-hour and weekly limits,
-and the quota chip follows the selected model's account. Every account's models
-are in the picker. The built-in account keeps the historical `codex::` model
-ids.
-
-Subagents list each Codex model once, for example `GPT-6-Luna (Codex)`, and
-start on the account with the most limit left, then on the others in
-account-list order; a used-up account steps aside. An open subagent whose
-account runs out moves to the same model of another account with its
-conversation. The subagent card names the account it ran on (`GPT-6-Luna (Codex 2)`).
-
-### Two Claude subscriptions in one window
-
-Claude works the same way. Claude Code keeps the login, its state and the
-sessions of an account under one config folder (`~/.claude` by default), so an
-added account gets its own `CLAUDE_CONFIG_DIR` (`~/.claude-<id>`), and every
-Claude process of that account runs with it. Quick Access → **Providers** →
-**Claude** → **Claude Accounts** → **Add Account…** asks for an id and a name,
-reloads the window and opens the sign-in by itself; **Claude Accounts** then
-shows an account row for each account with its email, plan and usage, plus
-Sign In, Sign Out and Remove for each account. Clicking an account row shows
-that account's status, and the **SubHarness: Sign In to Claude Subscription**
-and **SubHarness: Show Claude Subscription Status** commands ask which account
-when there are several. With two or more accounts each account row holds its
-own usage windows. By hand:
-
-```json
-"llamacpp.claudeAccounts": [
-  { "id": "work", "label": "Work" }
-]
-```
-
-The picker shows a group per account (Claude 1 is the built-in `~/.claude`
-account, then Claude 2 …) with its own limits. Every account's models are in
-the picker. Subagents list each Claude model once, `Opus 5.5 (Claude)`, and
-start on the account with the most limit left, then on the others in list
-order; a used-up account steps aside. Signing out of an added account leaves
-the built-in login, and the Claude Code extension, alone.
-
-When a limit stops an answer and another subscription of the same provider has
-room, the limit card offers **Continue on Claude 2** (or **Codex 2**): the chat
-takes that subscription's model and continues the answer like Retry.
+The model picker shows a group per account, such as Codex 1 and Codex 2, each
+with its own limits. Subagents start on the account with the most limit left.
+Details: [Codex accounts](docs/CODEX_SUBSCRIPTION.md#several-accounts),
+[Claude accounts](docs/CLAUDE_SUBSCRIPTION.md#several-accounts).
 
 ### Snowflake Coco
 

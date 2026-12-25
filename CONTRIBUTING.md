@@ -60,6 +60,6 @@ multi-line edit.
 
 - Open a PR against `main` with a clear description and test evidence
   (`npm test` output).
-- CI runs lint, the full test suite, and VSIX builds for Windows x64 and Linux
-  x64.
+- CI runs the metadata checks, lint and the full test suite on Windows and
+  Linux.
 - Do not bump the minor version in a PR.

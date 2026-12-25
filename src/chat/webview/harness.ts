@@ -22,6 +22,7 @@ import {
 	type HostMessage,
 	type WebviewMessage,
 } from "../shared/protocol";
+import { createHarnessDemo } from "./harness-demo";
 import { HARNESS_FONTS, HARNESS_THEMES } from "./harness-themes";
 
 interface HarnessVsCodeApi {
@@ -45,6 +46,10 @@ declare global {
 	}
 }
 
+const harnessParams = new URLSearchParams(window.location.search);
+// ?demo=running or ?demo=done shows the sample chat of the README screenshots instead of the test data.
+const demo = createHarnessDemo(harnessParams.get("demo"));
+
 const CODEX_THINKING: ChatThinkingOptions = {
 	levels: [
 		{ value: "low", label: "Low", description: "Fast answers with little deliberation." },
@@ -63,7 +68,7 @@ const DEEPSEEK_THINKING: ChatThinkingOptions = {
 	default: "high",
 };
 
-const MODEL_GROUPS: ChatModelGroup[] = [
+const MODEL_GROUPS: ChatModelGroup[] = demo?.models ?? [
 	{
 		provider: "Codex",
 		models: [
@@ -123,7 +128,7 @@ function createQuota(): ChatProviderQuota[] {
 	];
 }
 
-const TOOL_GROUPS: ChatToolGroup[] = [
+const TOOL_GROUPS: ChatToolGroup[] = demo?.tools ?? [
 	{
 		id: "files",
 		label: "Files",
@@ -159,10 +164,9 @@ const TOOL_GROUPS: ChatToolGroup[] = [
 	},
 ];
 
-const requestedCount = Number.parseInt(new URLSearchParams(window.location.search).get("count") ?? "", 10);
+const requestedCount = Number.parseInt(harnessParams.get("count") ?? "", 10);
 const initialCount = Number.isFinite(requestedCount) && requestedCount >= 0 ? requestedCount : 5000;
 
-const harnessParams = new URLSearchParams(window.location.search);
 const requestedTheme = harnessParams.get("theme") ?? "";
 const themeKey = Object.hasOwn(HARNESS_THEMES, requestedTheme) ? requestedTheme : "dark";
 const harnessTheme = HARNESS_THEMES[themeKey];
@@ -171,6 +175,8 @@ for (const [key, value] of Object.entries({ ...HARNESS_FONTS, ...harnessTheme.co
 }
 document.documentElement.dataset.accent = harnessParams.get("accent") === "theme" ? "theme" : "nodividin";
 document.body.classList.add(harnessTheme.kind);
+// As VS Code does for its webviews: scrollbars and form controls follow the theme.
+document.documentElement.style.colorScheme = harnessTheme.kind.endsWith("light") ? "light" : "dark";
 if (harnessTheme.kind === "vscode-high-contrast-light") {
 	document.body.classList.add("vscode-high-contrast");
 }
@@ -193,7 +199,7 @@ let liveSubagentMessageId: string | undefined;
 let liveSubagentStarted = false;
 let liveSubagentTimer: number | undefined;
 
-let messages = createMessages(initialCount);
+let messages = demo?.messages ?? createMessages(initialCount);
 const limitLast = harnessParams.get("limitLast") === "1";
 const limitLastMessageId = "harness-limit-last";
 if (limitLast) {
@@ -208,12 +214,12 @@ const SESSION_ID = "harness-session";
 const SESSION_CREATED_AT = Date.now() - messages.length * 1000;
 let activeSessionId = SESSION_ID;
 let nextSessionId = 0;
-let selectedModelId = "gpt-5.5-codex";
-const thinkingByModel: Record<string, string> = {};
-let quota = createQuota();
+let selectedModelId = demo?.selectedModelId ?? "gpt-5.5-codex";
+const thinkingByModel: Record<string, string> = demo ? { [demo.selectedModelId]: demo.selectedThinking } : {};
+let quota = demo?.quota ?? createQuota();
 // ?favorites=id,id stars models in the picker.
-let favoriteModels = (harnessParams.get("favorites") ?? "").split(",").filter(id => id.length > 0);
-let contextSettings: ChatContextSettings = {
+let favoriteModels = demo?.favoriteModels ?? (harnessParams.get("favorites") ?? "").split(",").filter(id => id.length > 0);
+let contextSettings: ChatContextSettings = demo?.contextSettings ?? {
 	shared: 258_400, sharedMin: 131_072, sharedMax: 1_048_576,
 	followCodex: harnessParams.get("followCodex") !== "0", codexModel: "gpt-6.2-sol", codexWindow: 475_000,
 	switchTokens: 250_000, switchMin: 32_768, switchMax: 1_048_576,
@@ -226,7 +232,7 @@ let streamTimer: number | undefined;
 let streamStarted = 0;
 let lastStreamMs = 0;
 let approvalSeq = 0;
-let activity: ChatSessionActivity[] = [
+let activity: ChatSessionActivity[] = demo?.activity ?? [
 	{ id: "harness-terminal", title: "Fix flaky terminal test", state: "running" },
 	{ id: "harness-picker", title: "Refactor model picker", state: "approval" },
 	{ id: "harness-quota", title: "Investigate quota refresh", state: "finished" },
@@ -258,7 +264,7 @@ function daysAgo(days: number): number {
 const fakeSessions: HarnessSession[] = [
 	{
 		id: SESSION_ID,
-		title: `Harness session — ${messages.length} messages`,
+		title: demo?.title ?? `Harness session — ${messages.length} messages`,
 		createdAt: SESSION_CREATED_AT,
 		updatedAt: Date.now(),
 		messages,
@@ -280,7 +286,7 @@ const HARNESS_CHANGED_FILES: ChatChangedFile[] = [
 	{ id: "change-deleted", path: "src/chat/webview/old-panel.tsx", status: "deleted", deletions: 96 },
 ];
 
-let currentChanges: ChatChangeSet = {
+let currentChanges: ChatChangeSet = demo?.changes ?? {
 	files: HARNESS_CHANGED_FILES.map(file => ({ ...file })),
 	sinceTurn: [
 		{ turn: Math.max(1, turn - 3), files: 2 },
@@ -340,7 +346,7 @@ function handleWebviewMessage(message: WebviewMessage): void {
 			emitDroppedAttachments(message.uris, message.target);
 			break;
 		case "searchFiles": {
-			const paths = ["src/chat/webview/composer.tsx", "src/chat/webview/composer-menu.tsx", "src/chat/webview/composer-tokens.ts", "src/chat/webview/composer-actions.ts", "docs/CHAT.md", "README.md"];
+			const paths = demo?.files ?? ["src/chat/webview/composer.tsx", "src/chat/webview/composer-menu.tsx", "src/chat/webview/composer-tokens.ts", "src/chat/webview/composer-actions.ts", "docs/CHAT.md", "README.md"];
 			emit({ type: "fileMatches", seq: message.seq, files: paths.filter(path => path.toLowerCase().includes(message.query.toLowerCase())).map(path => ({ path, uri: `file:///${path}` })) });
 			break;
 		}
@@ -554,7 +560,7 @@ function emitInit(): void {
 		models: MODEL_GROUPS,
 		selectedModelId,
 		selectedThinking: thinkingFor(selectedModelId),
-		run: { running: false },
+		run: { running: demo?.liveRun !== undefined },
 		tools: TOOL_GROUPS,
 		approvals: [],
 		alwaysAllowed,
@@ -565,6 +571,9 @@ function emitInit(): void {
 		contextSettings,
 		favoriteModels,
 	});
+	if (demo?.liveRun) {
+		emit({ type: "subagent", ...demo.liveRun });
+	}
 	startLiveSubagent();
 	// ?openContext=1 opens the context popup, ?openModels=1 the model picker, for screenshots.
 	if (harnessParams.get("openContext") === "1") {

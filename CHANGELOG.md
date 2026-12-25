@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Changed: a `run_checks` call reads "Ran checks: compile, test" in the chat
+  instead of its raw arguments.
+- Docs: new README screenshots with sample data, taken by
+  `scripts/chat-harness-shots.mjs --readme`, and a shorter README that covers
+  the current chat. The setup of several ChatGPT or Claude accounts moved to
+  the Codex and Claude guides.
+
 ## 2.3.12 - 2026-12-25
 
 - Changed: a cleaner chat. Answer actions are quiet icons, **Context cleaned**

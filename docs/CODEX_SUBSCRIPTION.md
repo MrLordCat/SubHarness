@@ -220,6 +220,38 @@ asks which account to show. OAuth tokens are not shown or written to extension
 logs; the account email appears only in the Quick Access account rows so you
 can tell accounts apart.
 
+## Several Accounts
+
+Codex keeps every credential, thread and limit window under `CODEX_HOME`
+(`~/.codex` by default). An added account gets its own home (`~/.codex-<id>`)
+and its own Codex process, so the logins coexist.
+
+Quick Access → **Providers** → **Codex** → **ChatGPT Accounts** → **Add
+Account…** asks for a short id and a name and offers to reload the window;
+after the reload the ChatGPT sign-in opens by itself. In the same group:
+
+- each account row shows its email, plan and usage, and a click shows its
+  status; **Sign In** and **Sign Out** act on that account only;
+- with two or more accounts each row holds its own 5-hour and weekly windows;
+  with one account they stay on the Codex row;
+- **Remove Account** takes the account out of the list. Its folder and login
+  stay on disk, so adding the same id again restores them.
+
+Accounts can also be declared in settings; reload the window afterwards:
+
+```json
+"llamacpp.codexAccounts": [
+  { "id": "work", "label": "Work" }
+]
+```
+
+The model picker shows a group per account: Codex 1 is the built-in `~/.codex`
+account and keeps the `codex::` model ids, then Codex 2 and so on in list
+order. Threads, the last used model and the usage windows are tracked per
+account, also in the Live Report's Subscriptions tab. Subagents list each model
+once, for example `GPT-6-Luna (Codex)`; the card names the account it ran on
+(`GPT-6-Luna (Codex 2)`).
+
 ## Settings
 
 | Setting | Default | Purpose |

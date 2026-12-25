@@ -386,6 +386,10 @@ export function describeToolCall(name: string, input: unknown): ToolCallDescript
 				const command = toolCommand(input);
 				return command === undefined ? fallbackDescription(name, input) : { title: `Ran ${command}` };
 			}
+			case "run_checks": {
+				const names = Array.isArray(record.checks) ? record.checks.filter((check): check is string => typeof check === "string" && check.length > 0) : [];
+				return { title: names.length > 0 ? `Ran checks: ${names.join(", ")}` : "Ran all checks" };
+			}
 			case "read_terminal":
 				return { title: "Read terminal output" };
 			case "send_to_terminal": {

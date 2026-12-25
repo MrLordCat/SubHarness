@@ -65,6 +65,20 @@ when there are several.
 
 ## Several Accounts
 
+Quick Access → **Providers** → **Claude** → **Claude Accounts** → **Add
+Account…** asks for a short id and a name, reloads the window and opens the
+sign-in by itself. By hand, with a reload afterwards:
+
+```json
+"llamacpp.claudeAccounts": [
+  { "id": "work", "label": "Work" }
+]
+```
+
+The model picker shows a group per account: Claude 1 is the built-in
+`~/.claude` account, then Claude 2 and so on. Signing out of an added account
+leaves the built-in login, and the Claude Code extension, alone.
+
 `llamacpp.claudeAccounts` adds subscriptions beside the built-in one, each
 with its own `CLAUDE_CONFIG_DIR` (default `~/.claude-<id>`). Every CLI process
 of such an account — chat sessions, usage probes, `claude auth login`, `status`

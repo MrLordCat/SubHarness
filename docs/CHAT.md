@@ -716,7 +716,8 @@ Extension logs start a new file every 16 MB and keep the folder under 60 MB.
 `node scripts/build-webview.mjs --harness` builds a browser harness of the
 chat with a fake host in `artifacts/chat-harness/`. The harness URL takes
 `theme` (`dark`, `dark-plus`, `abyss`, `light`, `hc-dark`, `hc-light`),
-`host=editor` and `count` (number of messages).
+`host=editor`, `count` (number of messages) and `demo` (`running` or `done`,
+the sample chat of the README).
 
 `node scripts/chat-harness-shots.mjs` opens the harness in headless Edge or
 Chrome and saves screenshots of fixed scenarios (light theme errors, the
@@ -726,6 +727,11 @@ random local port, so no python or http-server is needed. `--only=name,name`
 picks scenarios; `--widths=320,420,1000` repeats every shot at each width and
 adds a `-<width>` suffix to the file name. Without `--widths`, each scenario
 keeps its own width and file name.
+
+`node scripts/chat-harness-shots.mjs --readme` takes the README pictures again
+and writes them to `assets/`. Run it after a visible change of the chat; the
+sample data, with the model names, is in `src/chat/webview/harness-demo.ts`.
+Keep the file names: published versions show the pictures from GitHub.
 
 It shows no dialogs and closes its server, so an agent can run it unattended.
 If the harness is missing, it prints the build command and exits with code 1.

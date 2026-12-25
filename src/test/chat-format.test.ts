@@ -459,6 +459,8 @@ suite("Chat webview tool call descriptions", () => {
 		);
 		assert.deepStrictEqual(describeToolCall("get_errors", {}), { title: "Checked problems" });
 		assert.deepStrictEqual(describeToolCall("run_in_terminal", { command: "npm test\n&& echo done" }), { title: "Ran npm test" });
+		assert.deepStrictEqual(describeToolCall("run_checks", { checks: ["compile", "test"] }), { title: "Ran checks: compile, test" });
+		assert.deepStrictEqual(describeToolCall("run_checks", {}), { title: "Ran all checks" });
 		assert.deepStrictEqual(describeToolCall("read_terminal", { terminalId: "1" }), { title: "Read terminal output" });
 		assert.deepStrictEqual(describeToolCall("send_to_terminal", { terminalId: "1", text: "y" }), { title: "Sent input to the terminal" });
 		assert.deepStrictEqual(describeToolCall("send_to_terminal", { terminalId: "1", interrupt: true }), { title: "Interrupted the terminal command" });

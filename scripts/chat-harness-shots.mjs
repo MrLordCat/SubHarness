@@ -1,5 +1,6 @@
 // Screenshots of the bridge chat harness in headless Edge or Chrome, driven over the DevTools protocol.
 // Build the harness first: node scripts/build-webview.mjs --harness
+// README pictures: node scripts/chat-harness-shots.mjs --readme writes them to assets/ (sample data: harness-demo.ts).
 // Usage: node scripts/chat-harness-shots.mjs [--only=name,name] [--widths=320,420] [--out=artifacts/screens] [--browser=<msedge.exe>]
 // Scenarios open the harness at any width (320 px too, which a real window cannot get below),
 // run a few actions and save <out>/<name>.png. Runs without dialogs, so agents can use it unattended.
@@ -15,7 +16,7 @@ const args = Object.fromEntries(process.argv.slice(2).map(arg => {
 	const [key, ...rest] = arg.replace(/^--/, "").split("=");
 	return [key, rest.join("=") || "true"];
 }));
-const outDir = path.resolve(args.out ?? "artifacts/screens");
+const outDir = path.resolve(args.out ?? (args.readme ? "assets" : "artifacts/screens"));
 const harnessDir = path.resolve("artifacts/chat-harness");
 const harnessPage = path.join(harnessDir, "index.html");
 const widths = args.widths ? args.widths.split(",").map(width => Number(width.trim())) : undefined;
@@ -28,6 +29,9 @@ if (widths?.some(width => !Number.isInteger(width) || width <= 0)) {
  * Actions: { wait: ms } | { click: selector } | { hover: selector } | { scrollTo: selector }
  * | { scrollTop: px } | { key: "Enter" | "Escape" | "Tab" | "ArrowUp" } | { type: text } | { focus: selector }.
  * A shot without an action list is taken right after the page settles.
+ * clip: a selector; the shot shows only the elements it matches. scale: device pixels per CSS pixel.
+ * inView: keeps the page size while shooting; without it the message list is laid out again and closes opened cards,
+ * with it Edge may repeat parts of a wide clip.
  */
 const SCENARIOS = [
 	{ name: "subagents-panel-dark", width: 420, height: 900, params: { count: "8", subagents: "1" } },
@@ -70,6 +74,18 @@ const SCENARIOS = [
 	{ name: "approval-always-allow", width: 420, height: 900, params: { count: "2" }, actions: [{ focus: ".composer textarea" }, { type: "run the danger command" }, { key: "Enter" }, { wait: 500 }, { scrollTo: ".approval-card" }] },
 	{ name: "tools-always-allowed", width: 420, height: 900, params: { count: "2" }, actions: [{ focus: ".composer textarea" }, { type: "run the danger command" }, { key: "Enter" }, { wait: 500 }, { click: ".approval-always" }, { wait: 400 }, { click: ".tool-picker .picker-trigger" }, { wait: 300 }, { type: "always" }, { wait: 300 }] },
 ];
+
+/** The pictures of README.md, at twice the size so they stay sharp. */
+const README_SHOTS = [
+	{ name: "chat", width: 860, height: 640, params: { demo: "running" }, actions: [{ wait: 500 }] },
+	{ name: "chat-input", width: 860, height: 700, params: { demo: "done" }, actions: [{ focus: ".composer textarea" }, { type: "Now the same for the websocket, see @rate" }, { wait: 400 }], clip: ".composer-menu, .composer-box" },
+	{ name: "commands", width: 460, height: 700, params: { demo: "done" }, actions: [{ focus: ".composer textarea" }, { type: "/" }, { wait: 400 }], clip: ".composer-menu, .composer-box" },
+	{ name: "model-picker", width: 460, height: 800, params: { demo: "done" }, actions: [{ click: ".composer .model-picker .picker-trigger" }, { wait: 400 }], clip: ".picker-popup" },
+	{ name: "subscription-limits", width: 460, height: 800, params: { demo: "done" }, actions: [{ click: ".quota-chip" }, { wait: 400 }], clip: ".quota-popup" },
+	{ name: "context-settings", width: 460, height: 900, params: { demo: "done" }, actions: [{ click: ".context-trigger" }, { wait: 400 }], clip: ".context-popup" },
+	{ name: "subagents", width: 860, height: 1700, params: { demo: "done" }, actions: [{ click: ".subagent-toggle" }, { hover: ".composer textarea" }, { wait: 400 }], clip: ".subagent-card", inView: true },
+].map(shot => ({ ...shot, scale: 2 }));
+const CLIP_MARGIN = 8;
 
 function findBrowser() {
 	if (args.browser) {
@@ -201,6 +217,26 @@ class Page {
 		return point;
 	}
 
+	/** Hides everything but the elements the selector matches and returns the area around them, for captureScreenshot. */
+	async isolate(selector) {
+		const shown = selector.split(",").flatMap(part => [part, `${part} *`]).join(",");
+		await this.evaluate(`document.head.appendChild(document.createElement("style")).textContent = ${JSON.stringify(`.chat-root { visibility: hidden; } ${shown} { visibility: visible; }`)}`);
+		await sleep(200);
+		const area = await this.evaluate(`(() => {
+			const boxes = [...document.querySelectorAll(${JSON.stringify(selector)})].map(node => node.getBoundingClientRect()).filter(box => box.width > 0);
+			if (boxes.length === 0) { return null; }
+			const left = Math.max(0, Math.min(...boxes.map(box => box.left)) - ${CLIP_MARGIN});
+			const top = Math.max(0, Math.min(...boxes.map(box => box.top)) - ${CLIP_MARGIN});
+			const right = Math.min(innerWidth, Math.max(...boxes.map(box => box.right)) + ${CLIP_MARGIN});
+			const bottom = Math.min(innerHeight, Math.max(...boxes.map(box => box.bottom)) + ${CLIP_MARGIN});
+			return { x: left, y: top, width: right - left, height: bottom - top, scale: 1 };
+		})()`);
+		if (!area) {
+			throw new Error(`Nothing to show for ${selector}`);
+		}
+		return area;
+	}
+
 	async key(key) {
 		const codes = { Enter: 13, Escape: 27, Tab: 9, ArrowUp: 38, ArrowDown: 40 };
 		for (const type of ["keyDown", "keyUp"]) {
@@ -266,7 +302,7 @@ if (!existsSync(harnessPage)) {
 }
 mkdirSync(outDir, { recursive: true });
 const only = args.only ? new Set(args.only.split(",")) : undefined;
-const scenarios = SCENARIOS.filter(scenario => !only || only.has(scenario.name));
+const scenarios = (args.readme ? README_SHOTS : SCENARIOS).filter(scenario => !only || only.has(scenario.name));
 const shots = scenarios.flatMap(scenario => (widths ?? [scenario.width]).map(width => ({ scenario, width })));
 const port = 9300 + Math.floor(Math.random() * 500);
 let server;
@@ -289,7 +325,7 @@ try {
 	for (const { scenario, width } of shots) {
 		const name = widths ? `${scenario.name}-${width}` : scenario.name;
 		try {
-			await page.send("Emulation.setDeviceMetricsOverride", { width, height: scenario.height, deviceScaleFactor: 1, mobile: false });
+			await page.send("Emulation.setDeviceMetricsOverride", { width, height: scenario.height, deviceScaleFactor: scenario.scale ?? 1, mobile: false });
 			const url = new URL(harnessUrl);
 			for (const [key, value] of Object.entries(scenario.params ?? {})) {
 				url.searchParams.set(key, value);
@@ -300,7 +336,7 @@ try {
 				await page.run(action);
 			}
 			await sleep(300);
-			const { data } = await page.send("Page.captureScreenshot", { format: "png" });
+			const { data } = await page.send("Page.captureScreenshot", { format: "png", ...(scenario.clip ? { clip: await page.isolate(scenario.clip), captureBeyondViewport: !scenario.inView } : {}) });
 			const file = path.join(outDir, `${name}.png`);
 			writeFileSync(file, Buffer.from(data, "base64"));
 			console.log(`ok   ${name} -> ${path.relative(process.cwd(), file)}`);
