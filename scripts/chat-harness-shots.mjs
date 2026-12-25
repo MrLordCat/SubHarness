@@ -47,6 +47,23 @@ const SCENARIOS = [
 	{ name: "sidebar-320-models", width: 320, height: 800, params: { count: "8" }, actions: [{ click: ".composer .picker-trigger" }] },
 	{ name: "sidebar-320-history", width: 320, height: 800, params: { count: "8" }, actions: [{ click: ".history-trigger" }] },
 	{ name: "sidebar-320-changes", width: 320, height: 800, params: { count: "8" }, actions: [{ click: ".changes-panel summary, .changes-toggle" }] },
+	{ name: "compaction-open", width: 420, height: 900, params: { count: "40" }, actions: [{ scrollTo: ".compaction-card" }, { click: ".compaction-card > summary" }, { wait: 300 }] },
+	{ name: "empty-dark", width: 420, height: 700, params: { count: "0" } },
+	{ name: "high-contrast", width: 420, height: 900, params: { theme: "hc-dark", count: "8", subagents: "1" } },
+	{ name: "accent-theme", width: 420, height: 900, params: { accent: "theme", count: "8" } },
+	// The fake host streams an answer: the working dots, Stop and the ready Send button.
+	{ name: "running-dark", width: 420, height: 700, params: { count: "2" }, actions: [{ focus: ".composer textarea" }, { type: "hello" }, { key: "Enter" }, { type: "and then" }] },
+	{ name: "running-light", width: 420, height: 700, params: { theme: "light", count: "2" }, actions: [{ focus: ".composer textarea" }, { type: "hello" }, { key: "Enter" }, { type: "and then" }] },
+	{ name: "running-empty", width: 320, height: 700, params: { count: "2" }, actions: [{ focus: ".composer textarea" }, { type: "hello" }, { key: "Enter" }] },
+	{ name: "images", width: 420, height: 900, params: { count: "8", images: "1" } },
+	{ name: "image-viewer", width: 420, height: 700, params: { count: "8", images: "1" }, actions: [{ click: "button.chat-image" }, { wait: 300 }] },
+	{ name: "chain-closed", width: 420, height: 800, params: { count: "5" }, actions: [{ hover: ".tool-chain-head" }, { wait: 300 }] },
+	{ name: "chain-open", width: 420, height: 800, params: { count: "5" }, actions: [{ click: ".tool-chain-head" }, { wait: 300 }] },
+	{ name: "attachments", width: 320, height: 700, params: { count: "4" }, actions: [{ click: ".attach-button" }, { wait: 400 }, { scrollTo: ".message-attachments" }, { wait: 300 }] },
+	{ name: "menu-commands", width: 320, height: 700, params: { count: "4" }, actions: [{ focus: ".composer textarea" }, { type: "/" }, { wait: 300 }] },
+	{ name: "menu-files", width: 420, height: 700, params: { count: "4" }, actions: [{ focus: ".composer textarea" }, { type: "look at @comp" }, { wait: 300 }] },
+	{ name: "menu-file-chosen", width: 420, height: 700, params: { count: "4" }, actions: [{ focus: ".composer textarea" }, { type: "look at @comp" }, { wait: 300 }, { key: "Enter" }, { wait: 300 }] },
+	{ name: "thinking-popup", width: 320, height: 700, params: { count: "2" }, actions: [{ click: ".thinking-picker .picker-trigger" }, { wait: 300 }] },
 	{ name: "context-popup-summary", width: 420, height: 900, params: { count: "8", summaryModel: "deepseek-flash" }, actions: [{ click: ".context-trigger" }, { wait: 300 }] },
 	{ name: "context-popup-summary-light-320", width: 320, height: 800, params: { theme: "light", count: "8", summaryModel: "opencode::gone" }, actions: [{ click: ".context-trigger" }, { wait: 300 }] },
 	// A message with "danger" makes the fake host hold a call; Always allow then lists its kind in the Tools picker.
@@ -299,7 +316,12 @@ try {
 	server?.closeAllConnections?.();
 	await sleep(500);
 	if (profile) {
-		rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+		try {
+			rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+		} catch (error) {
+			// Edge may hold a file for a while; the pictures are saved.
+			console.warn(`Temporary profile left behind: ${error.message}`);
+		}
 	}
 }
 process.exitCode = failed > 0 ? 1 : 0;

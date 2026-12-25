@@ -1,5 +1,5 @@
 import * as vscode from "vscode";
-import { estimateChatMessageTokens, estimateTextTokens } from "./compaction";
+import { CHAT_COMPACTION_SUMMARY_RESERVE_TOKENS, estimateChatMessageTokens, estimateTextTokens } from "./compaction";
 import { activeCompaction, compactionSummaryText, compactionWindow, hasCompactionSummary, hasMemoryIndex, shortenToolArguments, stubStaleToolArguments, stubStaleToolResults, withoutMemoryIndex, type ChatCompactionPart } from "./lm-messages";
 import type { ChatMessage, ChatPart } from "./shared/protocol";
 import { ASK_QUESTIONS_TOOL_NAME, TODO_TOOL_NAME } from "./tools/interaction-tools";
@@ -22,6 +22,8 @@ export const CONTEXT_CLEANING_REPLAY_RATIO = 0.7;
 const NATIVE_REPLAY_PREFIXES = ["claude::", "codex::", "cursor::", "coco::"];
 /** A cleaning that saves less than this share of the budget is skipped: the new session replays the history once. */
 export const CONTEXT_CLEANING_MIN_SAVING_RATIO = 0.1;
+/** Share of the conversation a cleaning the user asked for (/compact) keeps beside the summary. */
+export const CONTEXT_CLEANING_MANUAL_KEEP_RATIO = 0.25;
 /** Smallest budget the setting takes; zero turns cleaning off. */
 export const CONTEXT_CLEANING_MIN_BUDGET = 64_000;
 export const CONTEXT_CLEANING_MAX_BUDGET = 1_048_576;
@@ -233,15 +235,25 @@ export function findStaleToolArguments(messages: readonly ChatMessage[]): Set<st
 	return stale;
 }
 
-/** The prompt tokens the provider reported for the chat's last request. */
-export function lastReportedPromptTokens(history: readonly ChatMessage[]): number | undefined {
+function lastReport(history: readonly ChatMessage[]): { index: number; promptTokens: number } | undefined {
 	for (let index = history.length - 1; index >= 0; index--) {
 		const message = history[index];
 		if (message.role === "assistant" && message.usage?.promptTokens) {
-			return message.usage.promptTokens;
+			return { index, promptTokens: message.usage.promptTokens };
 		}
 	}
 	return undefined;
+}
+
+/** The prompt tokens the provider reported for the chat's last request. */
+export function lastReportedPromptTokens(history: readonly ChatMessage[]): number | undefined {
+	return lastReport(history)?.promptTokens;
+}
+
+/** Provider tokens per estimated token, measured on the history up to the answer that reported them. */
+export function reportedTokenScale(history: readonly ChatMessage[], fixedTokens: number): number | undefined {
+	const report = lastReport(history);
+	return report ? measuredTokenScale(report.promptTokens, estimateRequestTokens(history.slice(0, report.index + 1), fixedTokens)) : undefined;
 }
 
 /**
@@ -250,7 +262,12 @@ export function lastReportedPromptTokens(history: readonly ChatMessage[]): numbe
  */
 export function providerTokenScale(history: readonly ChatMessage[], fixedTokens: number, tokensBefore = estimateRequestTokens(history, fixedTokens)): number {
 	const newest = history.at(-1);
-	const reported = lastReportedPromptTokens(history);
+	const report = lastReport(history);
+	// A cleaning after the report (/compact) shrank the history the reported prompt still counts.
+	if (report && history.slice(report.index + 1).some(message => message.parts.some(part => part.kind === "compaction"))) {
+		return reportedTokenScale(history, fixedTokens) ?? DEFAULT_TOKEN_SCALE;
+	}
+	const reported = report?.promptTokens;
 	const previous = tokensBefore - (newest ? estimateChatMessageTokens(newest) : 0);
 	return reported !== undefined && previous > 0 ? measuredTokenScale(reported, previous) : DEFAULT_TOKEN_SCALE;
 }
@@ -301,6 +318,11 @@ export interface ContextCleaningOptions {
 	 * tool round is measured. Without it only a new request is measured.
 	 */
 	duringTurn?: boolean;
+	/**
+	 * The user asked for the cleaning: it runs below the budget too, between turns, and keeps about
+	 * CONTEXT_CLEANING_MANUAL_KEEP_RATIO of the conversation.
+	 */
+	manual?: boolean;
 	/** Provider tokens per estimated token measured during the turn; from the last reported request of earlier turns when absent. */
 	scale?: number;
 	/**
@@ -347,7 +369,7 @@ export function planContextCleaning(history: readonly ChatMessage[], options: Co
 	if (options.budgetTokens <= 0) {
 		return undefined;
 	}
-	if (options.duringTurn ? newest?.role !== "assistant" : newest?.role !== "user" || newest.continuation) {
+	if (!options.manual && (options.duringTurn ? newest?.role !== "assistant" : newest?.role !== "user" || newest.continuation)) {
 		return undefined;
 	}
 	const tokensBefore = estimateRequestTokens(history, options.fixedTokens);
@@ -355,7 +377,7 @@ export function planContextCleaning(history: readonly ChatMessage[], options: Co
 	const scale = options.scale ?? (options.duringTurn
 		? providerTokenScale(history.slice(0, -1), options.fixedTokens)
 		: providerTokenScale(history, options.fixedTokens, tokensBefore));
-	if (tokensBefore * scale <= options.budgetTokens) {
+	if (!options.manual && tokensBefore * scale <= options.budgetTokens) {
 		return undefined;
 	}
 	const active = activeCompaction(history);
@@ -409,6 +431,9 @@ export function planContextCleaning(history: readonly ChatMessage[], options: Co
 		targetTokens: Math.floor(Math.min(
 			options.budgetTokens * CONTEXT_CLEANING_TARGET_RATIO / scale,
 			options.replayTokens ?? Number.POSITIVE_INFINITY,
+			options.manual
+				? options.fixedTokens + CHAT_COMPACTION_SUMMARY_RESERVE_TOKENS + Math.max(0, tokensBefore - options.fixedTokens) * CONTEXT_CLEANING_MANUAL_KEEP_RATIO
+				: Number.POSITIVE_INFINITY,
 		)),
 		budgetTokens: options.budgetTokens,
 	};

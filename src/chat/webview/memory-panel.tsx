@@ -6,7 +6,9 @@ import {
 	type ChatMemoryEntry,
 } from "../shared/protocol";
 import { postMessage } from "./api";
+import { OPEN_MEMORY_EVENT } from "./events";
 import { formatAge } from "./format";
+import { Icon } from "./icons";
 import { matchesQuery, useDismiss, useKeepInView } from "./popup";
 import type { ChatStore } from "./store";
 
@@ -31,20 +33,6 @@ const SCOPE_LABELS: Array<{ value: ScopeFilter; label: string }> = [
 	{ value: "workspace", label: "Project" },
 	{ value: "global", label: "Global" },
 ];
-
-function MemoryIcon() {
-	return (
-		<svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
-			<path
-				fill="none"
-				stroke="currentColor"
-				stroke-width="1.2"
-				stroke-linejoin="round"
-				d="M2.6 3.1c1.8-.6 3.6-.6 5.4.5v9c-1.8-1.1-3.6-1.1-5.4-.5v-9zM13.4 3.1c-1.8-.6-3.6-.6-5.4.5v9c1.8-1.1 3.6-1.1 5.4-.5v-9z"
-			/>
-		</svg>
-	);
-}
 
 export function MemoryPanel({ memory, onList }: MemoryPanelProps) {
 	const instanceId = useId();
@@ -76,6 +64,11 @@ export function MemoryPanel({ memory, onList }: MemoryPanelProps) {
 		onList();
 		setOpen(true);
 	};
+
+	useEffect(() => {
+		window.addEventListener(OPEN_MEMORY_EVENT, openPopup);
+		return () => window.removeEventListener(OPEN_MEMORY_EVENT, openPopup);
+	});
 
 	const closeDraft = useCallback(() => setDraft(undefined), []);
 
@@ -264,7 +257,7 @@ export function MemoryPanel({ memory, onList }: MemoryPanelProps) {
 					aria-controls={expanded && !editing ? `${instanceId}-body-${entry.id}` : undefined}
 					onClick={() => toggleExpanded(entry.id)}
 				>
-					{entry.pinned ? <span class="memory-pin" aria-hidden="true">📌</span> : null}
+					{entry.pinned ? <span class="memory-pin" title="Pinned"><Icon name="pin" size={12} /></span> : null}
 					<span class="memory-title">{entry.title}</span>
 					<span class="memory-meta">{entry.scope === "workspace" ? "project" : "global"} · {entry.kind}</span>
 					{entry.expired ? <span class="memory-expired">expired</span> : null}
@@ -306,7 +299,7 @@ export function MemoryPanel({ memory, onList }: MemoryPanelProps) {
 				aria-expanded={open}
 				onClick={() => (open ? close() : openPopup())}
 			>
-				<MemoryIcon />
+				<Icon name="book" size={16} />
 			</button>
 			{open ? (
 				<div ref={popupRef} class="picker-popup memory-popup" role="dialog" aria-label="Shared memory" onKeyDown={onPopupKeyDown}>

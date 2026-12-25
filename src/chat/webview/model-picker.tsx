@@ -2,6 +2,7 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState } from "preact
 import type { ChatModelEntry, ChatModelGroup, ChatProviderQuota, ChatSignInOffer, ChatUnavailableFavorite } from "../shared/protocol";
 import { OPEN_MODEL_PICKER_EVENT } from "./events";
 import { exhaustedWindow, formatQuotaExhausted, formatQuotaSummary, formatQuotaTitle, quotaSeverity } from "./format";
+import { Icon } from "./icons";
 import { matchesQuery, popupPlacement, useDismiss, useKeepInView } from "./popup";
 
 interface ModelPickerProps {
@@ -216,6 +217,10 @@ export function ModelPicker({ models, selectedModelId, quota, onRefreshQuota, on
 		}
 	};
 
+	// The provider is worth its width only when another one offers a model of the same name.
+	const ambiguous = selected !== undefined
+		&& models.some(group => group.provider !== selected.provider && group.models.some(model => model.name === selected.model.name));
+
 	return (
 		<div class="picker model-picker" ref={wrapperRef}>
 			<button
@@ -228,7 +233,7 @@ export function ModelPicker({ models, selectedModelId, quota, onRefreshQuota, on
 				onClick={() => (open ? setOpen(false) : openPopup())}
 			>
 				<span class="picker-trigger-name">{selected?.model.name ?? "Select model"}</span>
-				{selected ? <span class="picker-trigger-provider">· {selected.provider}</span> : null}
+				{selected && ambiguous ? <span class="picker-trigger-provider">· {selected.provider}</span> : null}
 			</button>
 			{open ? (
 				<div ref={popupRef} class={`picker-popup model-popup picker-popup-${placement}`} onKeyDown={onPopupKeyDown}>
@@ -285,7 +290,7 @@ export function ModelPicker({ models, selectedModelId, quota, onRefreshQuota, on
 													onToggle={favorite => onSetFavorite(entry.model.id, favorite)}
 												/>
 											) : null}
-											<span class="picker-option-check" aria-hidden="true">{entry.model.id === selectedModelId ? "✓" : ""}</span>
+											<span class="picker-option-check" aria-hidden="true">{entry.model.id === selectedModelId ? <Icon name="check" /> : null}</span>
 										</div>
 									))}
 								</div>
@@ -334,7 +339,7 @@ export function ModelPicker({ models, selectedModelId, quota, onRefreshQuota, on
 						</div>
 					) : null}
 					{!favoritesOnly && onSetFavorite && !query ? (
-						<div class="picker-hint">Star models with ☆ and the picker opens on them.</div>
+						<div class="picker-hint">Star models and the picker opens on them.</div>
 					) : null}
 					{signIn && signIn.length > 0 && onSignIn ? (
 						<div class="picker-signin">
@@ -383,7 +388,7 @@ function FavoriteStar({ name, favorite, onToggle }: FavoriteStarProps) {
 				onToggle(!favorite);
 			}}
 		>
-			{favorite ? "★" : "☆"}
+			<Icon name="star" filled={favorite} />
 		</button>
 	);
 }

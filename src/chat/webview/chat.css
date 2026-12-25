@@ -15,6 +15,15 @@ body {
 	/* Error and warning text; borders, bars and fills keep the theme colors. */
 	--aab-error-text: var(--vscode-errorForeground);
 	--aab-warning-text: var(--vscode-editorWarning-foreground, #cca700);
+	--aab-accent-text: var(--vscode-textLink-foreground);
+	--aab-radius-s: 4px;
+	--aab-radius-m: 6px;
+	--aab-radius-l: 10px;
+	--aab-line: var(--vscode-widget-border, var(--vscode-input-border, transparent));
+	--aab-hover: var(--vscode-toolbar-hoverBackground, rgba(128, 128, 128, 0.2));
+	--aab-fast: 140ms;
+	--aab-normal: 220ms;
+	--aab-ease: cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 /*
@@ -25,6 +34,62 @@ body {
 body.vscode-light {
 	--aab-error-text: color-mix(in srgb, var(--vscode-errorForeground) 72%, black);
 	--aab-warning-text: color-mix(in srgb, var(--vscode-editorWarning-foreground, #bf8803) 72%, black);
+}
+
+/*
+ * llamacpp.chatAccent "nodividin": the platform's sage green replaces the theme's
+ * accent variables for everything inside the chat; background and text stay with
+ * the theme. High-contrast themes keep their colors. The Remote client does not
+ * set data-accent: its host supplies the whole palette.
+ */
+html[data-accent="nodividin"] body:not(.vscode-high-contrast, .vscode-high-contrast-light) {
+	--aab-accent-text: #81bba4;
+	--vscode-activityBarBadge-background: #507d68;
+	--vscode-button-background: #507d68;
+	--vscode-button-foreground: #ffffff;
+	--vscode-button-hoverBackground: #456d5a;
+	--vscode-focusBorder: #6aa088;
+	--vscode-list-activeSelectionBackground: rgba(80, 125, 104, 0.34);
+	--vscode-list-activeSelectionForeground: var(--vscode-foreground);
+	--vscode-list-dropBackground: rgba(80, 125, 104, 0.18);
+	--vscode-progressBar-background: #6aa088;
+}
+
+html[data-accent="nodividin"] body.vscode-light:not(.vscode-high-contrast, .vscode-high-contrast-light) {
+	--aab-accent-text: #3f6654;
+	--vscode-focusBorder: #507d68;
+	--vscode-list-activeSelectionBackground: rgba(80, 125, 104, 0.18);
+	--vscode-progressBar-background: #507d68;
+}
+
+.icon {
+	display: inline-block;
+	flex: 0 0 auto;
+	vertical-align: -2px;
+}
+
+.chevron {
+	color: var(--vscode-descriptionForeground);
+	transition: rotate var(--aab-fast) var(--aab-ease);
+}
+
+.chevron-open,
+details[open] > summary > .chevron {
+	rotate: 90deg;
+}
+
+.chat-root summary {
+	list-style: none;
+}
+
+.chat-root summary::-webkit-details-marker {
+	display: none;
+}
+
+.chat-root summary:focus-visible {
+	outline: 1px solid var(--vscode-focusBorder);
+	outline-offset: 1px;
+	border-radius: var(--aab-radius-s);
 }
 
 .chat-root,
@@ -46,8 +111,9 @@ body.vscode-light {
 	align-items: center;
 	gap: 6px;
 	flex: 0 0 auto;
-	padding: 6px 10px;
+	padding: 4px 10px;
 	border-bottom: 1px solid var(--vscode-widget-border, var(--vscode-input-border, transparent));
+	min-height: 36px;
 }
 
 .chat-header > .memory {
@@ -61,18 +127,24 @@ body.vscode-light {
 .activity-badge {
 	display: inline-flex;
 	align-items: center;
-	gap: 6px;
+	gap: 8px;
 	flex: 0 0 auto;
 	margin-left: auto;
-	padding: 1px 6px;
-	border: 1px solid var(--vscode-input-border, var(--vscode-focusBorder));
-	border-radius: 2px;
+	padding: 2px 8px;
+	border: 1px solid var(--aab-line);
+	border-radius: 999px;
 	background: transparent;
 	color: var(--vscode-descriptionForeground);
 	font-family: inherit;
 	font-size: 11px;
 	white-space: nowrap;
 	cursor: pointer;
+}
+
+.activity-badge > span {
+	display: inline-flex;
+	align-items: center;
+	gap: 3px;
 }
 
 .activity-badge:hover {
@@ -116,14 +188,6 @@ body.vscode-light {
 	}
 }
 
-@media (prefers-reduced-motion: reduce) {
-	.activity-badge .activity-dot,
-	.history-status-running,
-	.tool-spinner {
-		animation: none;
-	}
-}
-
 .chat-title {
 	overflow: hidden;
 	white-space: nowrap;
@@ -139,6 +203,31 @@ body.vscode-light {
 	padding: 24px;
 	text-align: center;
 	color: var(--vscode-descriptionForeground);
+	flex-direction: column;
+	gap: 12px;
+}
+
+.chat-empty-title {
+	color: var(--vscode-foreground);
+	font-size: 1.35em;
+	font-weight: 600;
+	letter-spacing: -0.01em;
+}
+
+.chat-empty-hints {
+	display: flex;
+	flex-wrap: wrap;
+	justify-content: center;
+	gap: 6px 14px;
+	font-size: 11px;
+}
+
+.chat-empty kbd {
+	padding: 1px 5px;
+	border: 1px solid var(--aab-line);
+	border-radius: var(--aab-radius-s);
+	background: var(--vscode-textCodeBlock-background);
+	font-family: inherit;
 }
 
 .message-scroller {
@@ -176,19 +265,20 @@ body.vscode-light {
 .msg-user {
 	display: flex;
 	justify-content: flex-end;
-	margin-top: 12px;
+	margin-top: 4px;
 }
 
 .user-bubble {
 	position: relative;
 	width: fit-content;
 	max-width: 85%;
-	padding: 6px 10px;
-	border: 1px solid var(--vscode-input-border, transparent);
-	border-radius: 8px;
-	background: var(--vscode-input-background);
+	padding: 8px 12px;
+	border: 1px solid var(--vscode-contrastBorder, transparent);
+	border-radius: 14px 14px 4px 14px;
+	background: color-mix(in srgb, var(--vscode-focusBorder) 13%, var(--vscode-input-background));
 	white-space: pre-wrap;
 	overflow-wrap: anywhere;
+	transition: border-color var(--aab-fast) ease;
 }
 
 .user-bubble[role="button"] {
@@ -207,7 +297,7 @@ body.vscode-light {
 
 .user-edit-glyph {
 	position: absolute;
-	top: 5px;
+	top: 8px;
 	left: -18px;
 	color: var(--vscode-descriptionForeground);
 	font-size: 11px;
@@ -237,6 +327,7 @@ body.vscode-light {
 .message-attachments {
 	display: flex;
 	flex-wrap: wrap;
+	align-items: flex-end;
 	justify-content: flex-end;
 	gap: 4px;
 	margin-top: 4px;
@@ -367,7 +458,7 @@ body.vscode-light {
 
 .md-inline-code {
 	padding: 1px 4px;
-	border-radius: 3px;
+	border-radius: var(--aab-radius-s);
 	background: var(--vscode-textCodeBlock-background);
 }
 
@@ -443,7 +534,7 @@ body.vscode-light {
 	gap: 2px;
 	padding: 2px;
 	border: 1px solid var(--vscode-widget-border, var(--vscode-input-border, transparent));
-	border-radius: 4px;
+	border-radius: var(--aab-radius-m);
 	background: var(--vscode-editorWidget-background, var(--vscode-editor-background));
 	box-shadow: 0 2px 6px var(--vscode-widget-shadow, transparent);
 }
@@ -451,7 +542,7 @@ body.vscode-light {
 .selection-copy button {
 	padding: 1px 8px;
 	border: none;
-	border-radius: 3px;
+	border-radius: var(--aab-radius-s);
 	background: transparent;
 	color: var(--vscode-foreground);
 	font-family: inherit;
@@ -481,6 +572,160 @@ body.vscode-light {
 	list-style: none;
 }
 
+/* Images of an answer or a tool result; a click opens the viewer. */
+.chat-image {
+	display: block;
+	width: fit-content;
+	max-width: 100%;
+	margin: 6px 0;
+	padding: 0;
+	overflow: hidden;
+	border: 1px solid var(--aab-line);
+	border-radius: var(--aab-radius-m);
+	background: var(--vscode-textCodeBlock-background);
+	line-height: 0;
+}
+
+button.chat-image {
+	cursor: zoom-in;
+	transition: border-color var(--aab-fast) ease;
+}
+
+button.chat-image:hover {
+	border-color: var(--vscode-focusBorder);
+}
+
+button.chat-image:focus-visible,
+.chat-image-failed:focus-visible {
+	outline: 1px solid var(--vscode-focusBorder);
+	outline-offset: 1px;
+}
+
+.chat-image img {
+	display: block;
+	max-width: 100%;
+	max-height: 320px;
+}
+
+.chat-image-loading {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	width: 240px;
+	height: 135px;
+	color: var(--vscode-descriptionForeground);
+}
+
+.chat-image-failed {
+	max-width: 100%;
+	padding: 4px 8px;
+	border: 1px dashed var(--aab-line);
+	border-radius: var(--aab-radius-m);
+	background: transparent;
+	color: var(--vscode-foreground);
+	font: inherit;
+	font-size: 12px;
+	text-align: left;
+	cursor: pointer;
+}
+
+.chat-image-reason {
+	color: var(--vscode-descriptionForeground);
+}
+
+.image-viewer {
+	display: flex;
+	flex-direction: column;
+	width: 100vw;
+	max-width: none;
+	height: 100vh;
+	height: 100dvh;
+	max-height: none;
+	margin: 0;
+	padding: env(safe-area-inset-top) 0 env(safe-area-inset-bottom);
+	border: 0;
+	background: color-mix(in srgb, var(--vscode-editor-background) 94%, transparent);
+	color: var(--vscode-foreground);
+	animation: aab-fade var(--aab-fast) ease-out both;
+}
+
+.image-viewer::backdrop {
+	background: transparent;
+}
+
+.image-viewer-bar {
+	display: flex;
+	flex: 0 0 auto;
+	align-items: center;
+	gap: 4px;
+	padding: 6px 10px;
+	border-bottom: 1px solid var(--aab-line);
+}
+
+.image-viewer-title {
+	flex: 1 1 auto;
+	min-width: 0;
+	overflow: hidden;
+	white-space: nowrap;
+	text-overflow: ellipsis;
+	font-weight: 600;
+}
+
+.image-viewer-bar button {
+	display: inline-flex;
+	flex: 0 0 auto;
+	align-items: center;
+	justify-content: center;
+	width: 32px;
+	height: 32px;
+	padding: 0;
+	border: none;
+	border-radius: var(--aab-radius-m);
+	background: transparent;
+	color: inherit;
+	cursor: pointer;
+}
+
+.image-viewer-bar button:hover,
+.image-viewer-bar button[aria-pressed="true"] {
+	background: var(--aab-hover);
+}
+
+.image-viewer-bar button:focus-visible {
+	outline: 1px solid var(--vscode-focusBorder);
+	outline-offset: -1px;
+}
+
+.image-viewer-stage {
+	display: flex;
+	flex: 1 1 auto;
+	min-height: 0;
+	padding: 12px;
+	overflow: auto;
+}
+
+/* Auto margins center the image and, unlike centering, keep the edges of a large one reachable. */
+.image-viewer-stage > * {
+	margin: auto;
+}
+
+.image-viewer-stage > img {
+	max-width: 100%;
+	max-height: 100%;
+	cursor: zoom-in;
+}
+
+.image-viewer-actual > img {
+	flex: 0 0 auto;
+	max-width: none;
+	max-height: none;
+	cursor: zoom-out;
+}
+
+.image-viewer-note {
+	color: var(--vscode-descriptionForeground);
+}
+
 .md-image {
 	color: var(--vscode-descriptionForeground);
 	font-style: italic;
@@ -488,7 +733,7 @@ body.vscode-light {
 
 .md-code {
 	border: 1px solid var(--vscode-widget-border, var(--vscode-input-border, transparent));
-	border-radius: 4px;
+	border-radius: var(--aab-radius-m);
 	overflow: hidden;
 }
 
@@ -513,7 +758,7 @@ body.vscode-light {
 .md-copy {
 	padding: 1px 8px;
 	border: 1px solid var(--vscode-widget-border, var(--vscode-input-border, transparent));
-	border-radius: 3px;
+	border-radius: var(--aab-radius-s);
 	background: transparent;
 	color: var(--vscode-descriptionForeground);
 	font-family: inherit;
@@ -533,7 +778,7 @@ body.vscode-light {
 
 .msg-thinking summary {
 	display: flex;
-	align-items: baseline;
+	align-items: center;
 	gap: 6px;
 	min-width: 0;
 	font-size: 12px;
@@ -559,11 +804,49 @@ body.vscode-light {
 	padding: 6px 8px;
 	max-height: 300px;
 	overflow: auto;
-	border-radius: 4px;
+	border-radius: var(--aab-radius-m);
 	background: var(--vscode-textCodeBlock-background);
 	white-space: pre-wrap;
 	overflow-wrap: anywhere;
 	font-size: 12px;
+}
+
+.tool-chain,
+.tool-chain-plain {
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+	min-width: 0;
+}
+
+.tool-chain-plain {
+	gap: 8px;
+}
+
+.tool-chain-head {
+	color: var(--vscode-descriptionForeground);
+}
+
+.tool-chain-head:hover {
+	color: var(--vscode-foreground);
+}
+
+.tool-chain-count,
+.tool-chain-errors {
+	flex: 0 0 auto;
+}
+
+.tool-chain-errors {
+	color: var(--aab-error-text);
+}
+
+.tool-chain > .tool-group {
+	margin-left: 11px;
+}
+
+/* Rows of a chain share one left edge with the tool glyphs. */
+.tool-group > .msg-thinking {
+	padding: 1px 6px;
 }
 
 .tool-group {
@@ -571,7 +854,7 @@ body.vscode-light {
 	flex-direction: column;
 	gap: 2px;
 	padding-left: 8px;
-	border-left: 2px solid var(--vscode-widget-border, transparent);
+	border-left: 1px solid var(--aab-line);
 }
 
 .tool-row {
@@ -580,20 +863,21 @@ body.vscode-light {
 
 .tool-row-toggle {
 	display: flex;
-	align-items: baseline;
+	align-items: center;
 	gap: 6px;
 	width: 100%;
 	min-width: 0;
 	margin: 0;
-	padding: 1px 4px;
+	padding: 2px 6px;
 	border: none;
-	border-radius: 3px;
+	border-radius: var(--aab-radius-m);
 	background: transparent;
 	color: var(--vscode-foreground);
 	font-family: inherit;
 	font-size: 12px;
 	text-align: left;
 	cursor: pointer;
+	transition: background-color var(--aab-fast) ease;
 }
 
 .tool-row-toggle:hover {
@@ -611,6 +895,9 @@ body.vscode-light {
 	text-align: center;
 	font-size: 11px;
 	line-height: 1.3;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
 }
 
 .tool-row-ok .tool-row-glyph {
@@ -637,20 +924,15 @@ body.vscode-light {
 	color: var(--vscode-foreground);
 }
 
+/* Takes only its text's width, so the arrow follows the text in every row. */
 .tool-row-detail {
-	flex: 1 1 auto;
+	flex: 0 1 auto;
 	min-width: 0;
 	overflow: hidden;
 	white-space: nowrap;
 	text-overflow: ellipsis;
 	color: var(--vscode-descriptionForeground);
 	font-size: 11px;
-}
-
-.tool-row-chevron {
-	flex: 0 0 auto;
-	color: var(--vscode-descriptionForeground);
-	font-size: 10px;
 }
 
 .tool-row-body {
@@ -671,7 +953,7 @@ body.vscode-light {
 	padding: 6px 8px;
 	max-height: 200px;
 	overflow: auto;
-	border-radius: 3px;
+	border-radius: var(--aab-radius-s);
 	background: var(--vscode-textCodeBlock-background);
 	white-space: pre-wrap;
 	overflow-wrap: anywhere;
@@ -703,6 +985,9 @@ body.vscode-light {
 	font-size: 11px;
 	cursor: pointer;
 	user-select: none;
+	display: flex;
+	align-items: center;
+	gap: 4px;
 }
 
 .tool-result-error summary {
@@ -714,7 +999,7 @@ body.vscode-light {
 	padding: 6px 8px;
 	max-height: 240px;
 	overflow: auto;
-	border-radius: 3px;
+	border-radius: var(--aab-radius-s);
 	background: var(--vscode-editor-background);
 	white-space: pre-wrap;
 	overflow-wrap: anywhere;
@@ -729,28 +1014,6 @@ body.vscode-light {
 	border-left: 2px solid var(--vscode-textBlockQuote-border);
 }
 
-.tool-result-image {
-	display: block;
-	margin-top: 2px;
-	padding: 0;
-	background: none;
-	border: 0;
-	font: inherit;
-	font-size: 11px;
-	color: var(--vscode-textLink-foreground);
-	text-align: left;
-	cursor: pointer;
-}
-
-.tool-result-image:hover {
-	text-decoration: underline;
-}
-
-.tool-result-image:focus-visible {
-	outline: 1px solid var(--vscode-focusBorder);
-	outline-offset: 1px;
-}
-
 .part-loading {
 	margin-top: 4px;
 	color: var(--vscode-descriptionForeground);
@@ -760,48 +1023,34 @@ body.vscode-light {
 
 .msg-notice {
 	margin: 0;
-	padding: 1px 0 1px 8px;
-	border-left: 2px solid transparent;
+	padding: 5px 10px;
+	border-radius: var(--aab-radius-m);
+	background: color-mix(in srgb, currentColor 8%, transparent);
 	font-size: 12px;
 	overflow-wrap: anywhere;
 }
 
-.msg-notice::before {
+.msg-notice > .icon {
 	margin-right: 6px;
 }
 
 .msg-notice.notice-info {
-	border-left-color: var(--vscode-descriptionForeground);
 	color: var(--vscode-descriptionForeground);
 }
 
-.msg-notice.notice-info::before {
-	content: "ℹ";
-}
-
 .msg-notice.notice-warning {
-	border-left-color: var(--vscode-editorWarning-foreground);
 	color: var(--aab-warning-text);
 }
 
-.msg-notice.notice-warning::before {
-	content: "⚠";
-}
-
 .msg-notice.notice-error {
-	border-left-color: var(--vscode-errorForeground);
 	color: var(--aab-error-text);
-}
-
-.msg-notice.notice-error::before {
-	content: "✗";
 }
 
 .msg-notice-retry {
 	margin-left: 8px;
 	padding: 0 6px;
 	border: 1px solid var(--vscode-widget-border, var(--vscode-input-border, transparent));
-	border-radius: 3px;
+	border-radius: var(--aab-radius-s);
 	background: transparent;
 	color: var(--vscode-descriptionForeground);
 	font-family: inherit;
@@ -817,9 +1066,9 @@ body.vscode-light {
 .limit-card {
 	margin: 0;
 	/* Limit, compaction and subagent cards share one inset. */
-	padding: 5px 8px;
+	padding: 8px 12px;
 	border: 1px solid var(--vscode-widget-border, var(--vscode-input-border, transparent));
-	border-radius: 4px;
+	border-radius: var(--aab-radius-l);
 	background: var(--vscode-textCodeBlock-background);
 	font-size: 12px;
 }
@@ -869,7 +1118,7 @@ body.vscode-light {
 	margin-top: 6px;
 	padding: 1px 8px;
 	border: 1px solid var(--vscode-widget-border, var(--vscode-input-border, transparent));
-	border-radius: 3px;
+	border-radius: var(--aab-radius-s);
 	background: transparent;
 	color: var(--vscode-descriptionForeground);
 	font-family: inherit;
@@ -884,22 +1133,50 @@ body.vscode-light {
 
 .compaction-card {
 	margin: 0;
-	padding: 5px 8px;
-	border: 1px solid var(--vscode-widget-border, var(--vscode-input-border, transparent));
-	border-radius: 4px;
-	background: var(--vscode-textCodeBlock-background);
 	color: var(--vscode-descriptionForeground);
 	font-size: 12px;
 }
 
 .compaction-line {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	width: fit-content;
+	max-width: 100%;
+	padding: 2px 6px;
+	border-radius: var(--aab-radius-m);
 	line-height: 1.4;
+	cursor: pointer;
+	user-select: none;
+}
+
+.compaction-line:hover {
+	background: var(--aab-hover);
+}
+
+.compaction-tokens {
+	min-width: 0;
+	overflow: hidden;
+	white-space: nowrap;
+	text-overflow: ellipsis;
+}
+
+.compaction-warning {
+	display: inline-flex;
+	color: var(--aab-warning-text);
+}
+
+.compaction-body {
+	margin: 4px 0 0 11px;
+	padding: 2px 0 2px 12px;
+	border-left: 1px solid var(--aab-line);
 	overflow-wrap: anywhere;
 }
 
 .compaction-label {
 	color: var(--vscode-foreground);
-	font-weight: 600;
+	font-weight: 500;
+	flex: 0 0 auto;
 }
 
 .compaction-method {
@@ -945,6 +1222,9 @@ body.vscode-light {
 	font-size: 11px;
 	cursor: pointer;
 	user-select: none;
+	display: flex;
+	align-items: center;
+	gap: 4px;
 }
 
 .compaction-summary summary:hover {
@@ -956,7 +1236,7 @@ body.vscode-light {
 	padding: 6px 8px;
 	max-height: 320px;
 	overflow: auto;
-	border-radius: 3px;
+	border-radius: var(--aab-radius-s);
 	background: var(--vscode-editor-background);
 	color: var(--vscode-foreground);
 	font-size: 12px;
@@ -969,9 +1249,8 @@ body.vscode-light {
 
 .subagent-card {
 	min-width: 0;
-	border: 1px solid var(--vscode-widget-border, var(--vscode-input-border, transparent));
-	border-left: 2px solid var(--vscode-focusBorder);
-	border-radius: 4px;
+	border: 1px solid var(--aab-line);
+	border-radius: var(--aab-radius-l);
 	background: var(--vscode-textCodeBlock-background);
 }
 
@@ -982,7 +1261,7 @@ body.vscode-light {
 	width: 100%;
 	min-width: 0;
 	margin: 0;
-	padding: 5px 8px 1px;
+	padding: 7px 10px 1px;
 	border: none;
 	background: transparent;
 	color: inherit;
@@ -993,7 +1272,7 @@ body.vscode-light {
 }
 
 .subagent-toggle:hover .subagent-label {
-	text-decoration: underline;
+	color: var(--aab-accent-text);
 }
 
 .subagent-toggle:focus-visible {
@@ -1015,10 +1294,10 @@ body.vscode-light {
 
 .subagent-stop {
 	flex: 0 0 auto;
-	margin-right: 6px;
-	padding: 0 6px;
+	margin-right: 8px;
+	padding: 1px 8px;
 	border: 1px solid var(--vscode-widget-border, var(--vscode-input-border, transparent));
-	border-radius: 3px;
+	border-radius: var(--aab-radius-s);
 	background: transparent;
 	color: var(--vscode-descriptionForeground);
 	font: inherit;
@@ -1042,6 +1321,9 @@ body.vscode-light {
 	text-align: center;
 	font-size: 11px;
 	line-height: 1.3;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
 }
 
 .subagent-done .subagent-glyph {
@@ -1072,7 +1354,7 @@ body.vscode-light {
 .subagent-model {
 	flex: 0 0 auto;
 	padding: 0 6px;
-	border-radius: 8px;
+	border-radius: 999px;
 	background: var(--vscode-badge-background);
 	color: var(--vscode-badge-foreground);
 	font-size: 10px;
@@ -1097,14 +1379,8 @@ body.vscode-light {
 	white-space: nowrap;
 }
 
-.subagent-chevron {
-	flex: 0 0 auto;
-	color: var(--vscode-descriptionForeground);
-	font-size: 10px;
-}
-
 .subagent-sub {
-	padding: 0 8px 5px 26px;
+	padding: 0 10px 7px 28px;
 	overflow: hidden;
 	white-space: nowrap;
 	text-overflow: ellipsis;
@@ -1116,7 +1392,7 @@ body.vscode-light {
 	display: flex;
 	flex-direction: column;
 	gap: 8px;
-	padding: 2px 8px 6px;
+	padding: 4px 10px 8px;
 }
 
 .subagent-section {
@@ -1137,7 +1413,7 @@ body.vscode-light {
 	max-height: 240px;
 	overflow: auto;
 	padding: 6px 8px;
-	border-radius: 3px;
+	border-radius: var(--aab-radius-s);
 	background: var(--vscode-editor-background);
 	font-size: 12px;
 }
@@ -1191,12 +1467,6 @@ body.vscode-light {
 	outline-offset: -1px;
 }
 
-.subagent-step-chevron {
-	flex: 0 0 auto;
-	color: var(--vscode-descriptionForeground);
-	font-size: 10px;
-}
-
 .subagent-step-body {
 	min-width: 0;
 }
@@ -1232,7 +1502,7 @@ body.vscode-light {
 	max-height: 180px;
 	overflow: auto;
 	padding: 4px 8px;
-	border-radius: 3px;
+	border-radius: var(--aab-radius-s);
 	background: var(--vscode-editor-background);
 }
 
@@ -1269,21 +1539,58 @@ body.vscode-light {
 
 /* The final answer after the tool rounds, set apart from the working commentary above it. */
 .msg-answer {
-	margin-top: 6px;
-	padding: 4px 10px 2px;
-	border: 1px solid color-mix(in srgb, var(--vscode-textLink-foreground) 22%, transparent);
-	border-left: 3px solid var(--vscode-textLink-foreground);
-	border-radius: 4px;
-	background: color-mix(in srgb, var(--vscode-textLink-foreground) 7%, transparent);
+	margin-top: 8px;
+	padding: 2px 0 2px 14px;
+	border-left: 2px solid var(--vscode-focusBorder);
 }
 
-.msg-answer-label {
-	margin-top: 2px;
-	color: var(--vscode-textLink-foreground);
-	font-size: 10px;
-	font-weight: 600;
-	letter-spacing: 0.06em;
-	text-transform: uppercase;
+/* The model is at work: moving dots, what the run does when it is not answering, and the time. The row is as high as the message actions that replace it, so nothing jumps. */
+.msg-working {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	height: 24px;
+	padding-left: 6px;
+	color: var(--vscode-descriptionForeground);
+	font-size: 11px;
+}
+
+.working-dots {
+	display: inline-flex;
+	gap: 4px;
+}
+
+.working-detail {
+	min-width: 0;
+	overflow: hidden;
+	white-space: nowrap;
+	text-overflow: ellipsis;
+}
+
+.working-detail:empty {
+	display: none;
+}
+
+.working-time {
+	flex: 0 0 auto;
+	font-variant-numeric: tabular-nums;
+}
+
+.working-dots > span {
+	width: 5px;
+	height: 5px;
+	border-radius: 50%;
+	background: var(--vscode-progressBar-background, var(--vscode-focusBorder));
+	opacity: 0.55;
+	animation: aab-working 1.15s ease-in-out infinite;
+}
+
+.working-dots > span:nth-child(2) {
+	animation-delay: 140ms;
+}
+
+.working-dots > span:nth-child(3) {
+	animation-delay: 280ms;
 }
 
 .run-status {
@@ -1315,15 +1622,17 @@ body.vscode-light {
 	flex-direction: column;
 	gap: 4px;
 	min-width: 0;
-	padding: 6px 6px 5px;
+	padding: 8px 8px 6px;
 	border: 1px solid var(--vscode-input-border, var(--vscode-widget-border, rgba(128, 128, 128, 0.35)));
-	border-radius: 6px;
+	border-radius: 14px;
 	background: var(--vscode-input-background);
 	color: var(--vscode-input-foreground);
+	transition: border-color var(--aab-fast) ease, box-shadow var(--aab-fast) ease;
 }
 
 .composer-box:focus-within {
 	border-color: var(--vscode-focusBorder);
+	box-shadow: 0 0 0 3px color-mix(in srgb, var(--vscode-focusBorder) 18%, transparent);
 }
 
 .composer-input {
@@ -1351,7 +1660,6 @@ body.vscode-light {
 
 .composer-row {
 	display: flex;
-	flex-wrap: wrap;
 	align-items: center;
 	gap: 2px 6px;
 	min-width: 0;
@@ -1359,30 +1667,24 @@ body.vscode-light {
 
 .composer-tools {
 	display: flex;
-	flex-wrap: wrap;
 	align-items: center;
 	gap: 2px;
-	/* Takes nearly all free space while the row fits on one line, so the actions stay at their size on the right. */
-	flex: 1000 1 auto;
+	flex: 1 1 auto;
 	min-width: 0;
 }
 
-/* Wrapped onto a line of its own, it spans the line: the status starts left and the buttons stay right. */
 .composer-actions {
 	display: flex;
-	flex: 1 1 auto;
-	flex-wrap: wrap;
+	flex: 0 0 auto;
 	align-items: center;
-	justify-content: flex-end;
-	gap: 2px 6px;
-	margin-left: auto;
+	gap: 6px;
 }
 
 .composer-status {
 	display: flex;
 	flex-wrap: nowrap;
 	align-items: center;
-	gap: 6px;
+	gap: 2px;
 	min-width: 0;
 }
 
@@ -1415,7 +1717,7 @@ body.vscode-light {
 	height: 24px;
 	padding: 0 10px;
 	border: none;
-	border-radius: 4px;
+	border-radius: var(--aab-radius-m);
 	background: transparent;
 	color: var(--vscode-descriptionForeground);
 	font-family: inherit;
@@ -1443,7 +1745,7 @@ body.vscode-light {
 	height: 24px;
 	padding: 0;
 	border: none;
-	border-radius: 4px;
+	border-radius: var(--aab-radius-m);
 	background: transparent;
 	color: var(--vscode-descriptionForeground);
 	cursor: pointer;
@@ -1457,8 +1759,9 @@ body.vscode-light {
 .attachment-chips {
 	display: flex;
 	flex-wrap: wrap;
-	gap: 4px;
-	padding: 0 2px;
+	align-items: center;
+	gap: 6px;
+	padding: 4px 4px 0 2px;
 }
 
 .attachment-chip {
@@ -1466,7 +1769,7 @@ body.vscode-light {
 	align-items: center;
 	max-width: 240px;
 	border: 1px solid var(--vscode-input-border, var(--vscode-widget-border));
-	border-radius: 3px;
+	border-radius: var(--aab-radius-s);
 	background: var(--vscode-editorWidget-background);
 	font-size: 11px;
 }
@@ -1507,6 +1810,62 @@ body.vscode-light {
 	cursor: pointer;
 }
 
+/* An attached picture shows itself instead of its name. */
+.attachment-thumb {
+	position: relative;
+	display: inline-flex;
+}
+
+.attachment-thumb-open {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	width: 48px;
+	height: 48px;
+	padding: 0;
+	overflow: hidden;
+	border: 1px solid var(--vscode-input-border, var(--aab-line));
+	border-radius: var(--aab-radius-m);
+	background: var(--vscode-editorWidget-background);
+	color: var(--vscode-descriptionForeground);
+	cursor: zoom-in;
+}
+
+.message-attachments .attachment-thumb-open {
+	width: 88px;
+	height: 66px;
+}
+
+.attachment-thumb-open:hover {
+	border-color: var(--vscode-focusBorder);
+}
+
+.attachment-thumb-open:focus-visible {
+	outline: 1px solid var(--vscode-focusBorder);
+	outline-offset: 1px;
+}
+
+.attachment-thumb-open > img {
+	width: 100%;
+	height: 100%;
+	object-fit: cover;
+}
+
+.attachment-thumb > .attachment-chip-remove {
+	position: absolute;
+	top: -5px;
+	right: -5px;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	width: 18px;
+	height: 18px;
+	padding: 0;
+	border: 1px solid var(--aab-line);
+	border-radius: 50%;
+	background: var(--vscode-editorWidget-background);
+}
+
 .attachment-chip-remove:hover {
 	color: var(--aab-error-text);
 }
@@ -1520,7 +1879,7 @@ body.vscode-light {
 
 .model-picker {
 	flex: 0 1 auto;
-	min-width: 72px;
+	min-width: 40px;
 	max-width: 260px;
 }
 
@@ -1530,15 +1889,16 @@ body.vscode-light {
 	width: 100%;
 	min-width: 0;
 	height: 24px;
-	padding: 0 6px;
+	padding: 0 5px;
 	border: none;
-	border-radius: 4px;
+	border-radius: var(--aab-radius-m);
 	background: transparent;
 	color: var(--vscode-descriptionForeground);
 	font-family: inherit;
 	font-size: 12px;
 	text-align: left;
 	cursor: pointer;
+	transition: background-color var(--aab-fast) ease, color var(--aab-fast) ease;
 }
 
 .picker-trigger:hover,
@@ -1549,10 +1909,14 @@ body.vscode-light {
 
 .picker-trigger::after {
 	flex: 0 0 auto;
-	margin-left: 4px;
-	font-size: 9px;
+	width: 4px;
+	height: 4px;
+	margin: -3px 1px 0 5px;
+	border-right: 1.5px solid currentColor;
+	border-bottom: 1.5px solid currentColor;
 	opacity: 0.8;
-	content: "▼";
+	rotate: 45deg;
+	content: "";
 }
 
 .picker-trigger-name {
@@ -1568,7 +1932,125 @@ body.vscode-light {
 }
 
 .thinking-picker {
+	flex: 0 0 auto;
 	max-width: 150px;
+}
+
+.tool-picker {
+	flex: 0 0 auto;
+}
+
+/* Icon triggers: what they hold is in the icon, the tooltip and the popup's title. */
+.thinking-picker > .picker-trigger,
+.tool-picker > .picker-trigger {
+	position: relative;
+	justify-content: center;
+	gap: 5px;
+	min-width: 24px;
+}
+
+.thinking-picker > .picker-trigger::after,
+.tool-picker > .picker-trigger::after {
+	content: none;
+}
+
+.tool-trigger-dot {
+	position: absolute;
+	top: 3px;
+	right: 2px;
+	width: 5px;
+	height: 5px;
+	border-radius: 50%;
+	background: var(--vscode-progressBar-background, var(--vscode-focusBorder));
+}
+
+.level-bars rect {
+	fill: currentColor;
+}
+
+.level-bars .level-off {
+	opacity: 0.28;
+}
+
+.level-bars .level-auto {
+	opacity: 0.55;
+}
+
+.picker-title {
+	display: flex;
+	justify-content: space-between;
+	gap: 8px;
+	padding: 2px 8px;
+	color: var(--vscode-foreground);
+	font-size: 12px;
+	font-weight: 600;
+}
+
+.picker-title > span {
+	color: var(--vscode-descriptionForeground);
+	font-weight: 400;
+}
+
+/* The composer's own width decides: a wide one spells out what a narrow one leaves to the icons. */
+.composer-box {
+	position: relative;
+	container: composer / inline-size;
+}
+
+/* The list of / and @: as wide as the input. */
+.composer-menu {
+	right: 0;
+	min-width: 0;
+	max-width: none;
+	max-height: min(300px, 50vh);
+	padding: 4px;
+}
+
+.composer-menu-option {
+	flex: 0 0 auto;
+}
+
+.composer-menu-name {
+	flex: 0 1 auto;
+	min-width: 0;
+	overflow: hidden;
+	white-space: nowrap;
+	text-overflow: ellipsis;
+}
+
+.composer-menu-detail {
+	flex: 1 1 0;
+	min-width: 0;
+	overflow: hidden;
+	white-space: nowrap;
+	text-overflow: ellipsis;
+	color: var(--vscode-descriptionForeground);
+	font-size: 11px;
+}
+
+.picker-option-active .composer-menu-detail {
+	color: inherit;
+}
+
+.composer-wide {
+	display: none;
+}
+
+@container composer (min-width: 560px) {
+	.composer-wide {
+		display: inline;
+	}
+
+	.composer-narrow {
+		display: none;
+	}
+}
+
+/* The model's own name needs the room; the provider stays in the tooltip and the list. */
+@container composer (max-width: 379px) {
+	.picker-trigger-provider {
+		display: none;
+	}
 }
 
 .thinking-popup {
@@ -1607,20 +2089,21 @@ body.vscode-light {
 }
 
 .quota-picker {
-	flex: 0 1 auto;
-	min-width: 0;
+	flex: 0 0 auto;
 	max-width: 180px;
 }
 
 .quota-chip {
-	display: block;
+	display: flex;
+	align-items: center;
+	gap: 5px;
 	width: 100%;
 	min-width: 0;
 	height: 24px;
-	padding: 0 6px;
+	padding: 0 5px;
 	overflow: hidden;
 	border: none;
-	border-radius: 4px;
+	border-radius: var(--aab-radius-m);
 	background: transparent;
 	color: var(--vscode-descriptionForeground);
 	font-family: inherit;
@@ -1712,6 +2195,15 @@ body.vscode-light {
 	font-family: var(--vscode-editor-font-family);
 }
 
+.quota-mini {
+	flex: 0 0 auto;
+	width: 24px;
+	height: 4px;
+	overflow: hidden;
+	border-radius: 2px;
+	background: color-mix(in srgb, currentColor 28%, transparent);
+}
+
 .quota-bar {
 	height: 3px;
 	overflow: hidden;
@@ -1756,12 +2248,12 @@ body.vscode-light {
 	max-width: 95vw;
 	max-height: 60vh;
 	margin-bottom: 4px;
-	padding: 6px;
+	padding: 8px;
 	overflow: auto;
 	border: 1px solid var(--vscode-widget-border, var(--vscode-input-border, transparent));
-	border-radius: 4px;
+	border-radius: var(--aab-radius-l);
 	background: var(--vscode-quickInput-background, var(--vscode-editor-background));
-	box-shadow: 0 2px 8px var(--vscode-widget-shadow, rgba(0, 0, 0, 0.36));
+	box-shadow: 0 8px 28px -6px var(--vscode-widget-shadow, rgba(0, 0, 0, 0.36));
 }
 
 .picker-popup-below {
@@ -1776,9 +2268,9 @@ body.vscode-light {
 	top: 0;
 	z-index: 1;
 	width: 100%;
-	padding: 3px 6px;
+	padding: 5px 8px;
 	border: 1px solid var(--vscode-input-border, var(--vscode-focusBorder));
-	border-radius: 2px;
+	border-radius: var(--aab-radius-m);
 	background: var(--vscode-input-background);
 	color: var(--vscode-input-foreground);
 	font-family: inherit;
@@ -1823,11 +2315,12 @@ body.vscode-light {
 	align-items: baseline;
 	gap: 6px;
 	min-width: 0;
-	padding: 2px 4px;
+	padding: 6px 8px 2px;
 	color: var(--vscode-descriptionForeground);
-	font-size: 11px;
+	font-size: 10px;
 	font-weight: 600;
 	text-transform: uppercase;
+	letter-spacing: 0.03em;
 }
 
 .picker-group-quota {
@@ -1851,7 +2344,7 @@ body.vscode-light {
 }
 
 .picker-group-note {
-	padding: 0 4px 2px;
+	padding: 0 8px 2px;
 	color: var(--aab-error-text);
 	font-size: 11px;
 }
@@ -1881,8 +2374,8 @@ body.vscode-light {
 	align-items: center;
 	gap: 6px;
 	min-width: 0;
-	padding: 3px 6px;
-	border-radius: 2px;
+	padding: 4px 8px;
+	border-radius: var(--aab-radius-m);
 	cursor: pointer;
 }
 
@@ -1905,7 +2398,9 @@ body.vscode-light {
 
 .picker-option-check {
 	flex: 0 0 auto;
-	width: 1em;
+	width: 14px;
+	display: inline-flex;
+	color: var(--aab-accent-text);
 }
 
 .picker-option-star {
@@ -1914,13 +2409,16 @@ body.vscode-light {
 	height: 18px;
 	padding: 0;
 	border: none;
-	border-radius: 3px;
+	border-radius: var(--aab-radius-s);
 	background: none;
 	color: var(--vscode-descriptionForeground);
 	font-size: 13px;
 	line-height: 18px;
 	cursor: pointer;
 	opacity: 0;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
 }
 
 .picker-option:hover .picker-option-star,
@@ -1985,7 +2483,7 @@ body.vscode-light {
 	height: 22px;
 	padding: 0 8px;
 	border: 1px solid var(--vscode-button-border, transparent);
-	border-radius: 4px;
+	border-radius: var(--aab-radius-m);
 	background: var(--vscode-button-secondaryBackground, rgba(128, 128, 128, 0.2));
 	color: var(--vscode-button-secondaryForeground, var(--vscode-foreground));
 	font-family: inherit;
@@ -2004,12 +2502,12 @@ body.vscode-light {
 
 .history-trigger {
 	display: flex;
-	align-items: baseline;
+	align-items: center;
 	gap: 4px;
 	flex: 0 1 auto;
 	min-width: 0;
 	max-width: 100%;
-	padding: 0;
+	padding: 3px 6px;
 	border: none;
 	background: transparent;
 	color: inherit;
@@ -2017,10 +2515,12 @@ body.vscode-light {
 	font-weight: 600;
 	text-align: left;
 	cursor: pointer;
+	border-radius: var(--aab-radius-m);
 }
 
-.history-trigger:hover .history-title {
-	text-decoration: underline;
+.history-trigger:hover,
+.history-trigger[aria-expanded="true"] {
+	background: var(--aab-hover);
 }
 
 .history-trigger:focus-visible {
@@ -2035,14 +2535,10 @@ body.vscode-light {
 	text-overflow: ellipsis;
 }
 
-.history-chevron {
-	flex: 0 0 auto;
-	color: var(--vscode-descriptionForeground);
-	font-size: 10px;
-}
-
 .history {
 	flex: 0 1 auto;
+	/* The trigger's hover padding hangs out, so the title lines up with the messages. */
+	margin-left: -6px;
 	min-width: 0;
 }
 
@@ -2073,9 +2569,9 @@ body.vscode-light {
 
 .history-new {
 	flex: 0 0 auto;
-	padding: 2px 8px;
+	padding: 5px 10px;
 	border: none;
-	border-radius: 2px;
+	border-radius: var(--aab-radius-m);
 	background: var(--vscode-button-background);
 	color: var(--vscode-button-foreground);
 	font-family: inherit;
@@ -2100,6 +2596,7 @@ body.vscode-light {
 	display: flex;
 	align-items: center;
 	border-left: 2px solid transparent;
+	border-radius: var(--aab-radius-m);
 }
 
 .history-row:hover {
@@ -2125,7 +2622,7 @@ body.vscode-light {
 	gap: 8px;
 	flex: 1 1 auto;
 	min-width: 0;
-	padding: 3px 6px;
+	padding: 5px 6px;
 	border: none;
 	background: transparent;
 	color: inherit;
@@ -2158,13 +2655,15 @@ body.vscode-light {
 
 .history-delete {
 	flex: 0 0 auto;
-	padding: 0 6px;
+	padding: 4px;
 	border: none;
 	background: transparent;
 	color: var(--vscode-descriptionForeground);
 	font: inherit;
 	opacity: 0;
 	cursor: pointer;
+	display: inline-flex;
+	align-items: center;
 }
 
 .history-row:hover .history-delete,
@@ -2249,7 +2748,7 @@ body.vscode-light {
 	gap: 6px;
 	min-width: 0;
 	padding: 2px 4px 2px 12px;
-	border-radius: 2px;
+	border-radius: var(--aab-radius-s);
 	cursor: pointer;
 }
 
@@ -2294,11 +2793,11 @@ body.vscode-light {
 }
 
 .approval-card {
-	padding: 8px 10px;
-	border-left: 3px solid var(--vscode-editorWarning-foreground);
-	border-radius: 2px;
+	padding: 10px 12px;
+	border-radius: var(--aab-radius-l);
 	background: var(--vscode-inputValidation-warningBackground, rgba(204, 167, 0, 0.1));
 	font-size: 12px;
+	border: 1px solid color-mix(in srgb, var(--vscode-editorWarning-foreground) 45%, transparent);
 }
 
 .approval-origin {
@@ -2327,7 +2826,7 @@ body.vscode-light {
 	padding: 4px 6px;
 	max-height: 200px;
 	overflow: auto;
-	border-radius: 2px;
+	border-radius: var(--aab-radius-s);
 	background: var(--vscode-textCodeBlock-background);
 	white-space: pre-wrap;
 	font-size: 11px;
@@ -2347,9 +2846,9 @@ body.vscode-light {
 .approval-allow,
 .approval-always,
 .approval-deny {
-	padding: 3px 14px;
+	padding: 4px 14px;
 	border: none;
-	border-radius: 2px;
+	border-radius: var(--aab-radius-m);
 	font-family: inherit;
 	font-size: 12px;
 	cursor: pointer;
@@ -2386,8 +2885,8 @@ body.vscode-light {
 	display: flex;
 	flex-direction: column;
 	gap: 8px;
-	border-left-color: var(--vscode-focusBorder);
 	background: var(--vscode-editorWidget-background, var(--vscode-input-background));
+	border-color: color-mix(in srgb, var(--vscode-focusBorder) 55%, transparent);
 }
 
 .question-card-title {
@@ -2450,7 +2949,7 @@ body.vscode-light {
 
 .question-recommended {
 	padding: 0 5px;
-	border-radius: 8px;
+	border-radius: 999px;
 	background: var(--vscode-badge-background);
 	color: var(--vscode-badge-foreground);
 	font-size: 10px;
@@ -2470,7 +2969,7 @@ body.vscode-light {
 	min-height: 24px;
 	resize: vertical;
 	border: 1px solid var(--vscode-input-border, transparent);
-	border-radius: 2px;
+	border-radius: var(--aab-radius-s);
 	background: var(--vscode-input-background);
 	color: var(--vscode-input-foreground);
 	font-family: inherit;
@@ -2492,9 +2991,9 @@ body.vscode-light {
 	min-height: 0;
 	min-width: 0;
 	margin: 6px var(--aab-gutter, 10px) 0;
-	padding: 4px 8px;
+	padding: 4px 10px;
 	border: 1px solid var(--vscode-widget-border, var(--vscode-panel-border));
-	border-radius: 6px;
+	border-radius: var(--aab-radius-l);
 	background: var(--vscode-editorWidget-background, var(--vscode-input-background));
 	font-size: 12px;
 	overflow-y: auto;
@@ -2519,6 +3018,9 @@ body.vscode-light {
 .open-subagent-detail,
 .open-subagent-mark {
 	color: var(--vscode-descriptionForeground);
+	display: inline-flex;
+	justify-content: center;
+	margin-top: 2px;
 }
 
 .open-subagent-row {
@@ -2593,9 +3095,9 @@ body.vscode-light {
 .todo-panel {
 	flex: 0 0 auto;
 	margin: 6px 10px 0;
-	padding: 3px 6px 3px 8px;
+	padding: 4px 8px 4px 10px;
 	border: 1px solid var(--vscode-input-border, var(--vscode-widget-border, rgba(128, 128, 128, 0.35)));
-	border-radius: 6px;
+	border-radius: var(--aab-radius-l);
 	background: var(--vscode-editorWidget-background, var(--vscode-input-background));
 	font-size: 12px;
 }
@@ -2614,12 +3116,6 @@ body.vscode-light {
 	font-size: 12px;
 	text-align: left;
 	cursor: pointer;
-}
-
-.todo-chevron {
-	flex: 0 0 auto;
-	width: 10px;
-	color: var(--vscode-descriptionForeground);
 }
 
 .todo-count {
@@ -2651,6 +3147,11 @@ body.vscode-light {
 .todo-mark {
 	flex: 0 0 auto;
 	color: var(--vscode-descriptionForeground);
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	width: 12px;
+	height: 1.4em;
 }
 
 .todo-in-progress .todo-mark {
@@ -2669,9 +3170,9 @@ body.vscode-light {
 .queued-messages {
 	flex: 0 0 auto;
 	margin: 6px 10px 0;
-	padding: 4px 8px;
+	padding: 6px 10px;
 	border: 1px solid var(--vscode-widget-border, var(--vscode-panel-border));
-	border-radius: 6px;
+	border-radius: var(--aab-radius-l);
 	background: var(--vscode-editorWidget-background, var(--vscode-input-background));
 	font-size: 12px;
 }
@@ -2724,12 +3225,18 @@ body.vscode-light {
 .changes-panel {
 	flex: 0 0 auto;
 	margin: 6px 10px 0;
-	padding: 3px 6px 3px 8px;
+	padding: 5px 6px 5px 10px;
 	border: 1px solid var(--vscode-input-border, var(--vscode-widget-border, rgba(128, 128, 128, 0.35)));
 	border-bottom: none;
-	border-radius: 6px 6px 0 0;
+	border-radius: var(--aab-radius-l) var(--aab-radius-l) 0 0;
 	background: var(--vscode-editorWidget-background, var(--vscode-input-background));
 	font-size: 12px;
+}
+
+/* With another panel in between, it closes its own frame. */
+.changes-panel:not(:has(+ .composer)) {
+	border-bottom: 1px solid var(--vscode-input-border, var(--vscode-widget-border, rgba(128, 128, 128, 0.35)));
+	border-radius: var(--aab-radius-l);
 }
 
 .changes-panel + .composer {
@@ -2766,12 +3273,6 @@ body.vscode-light {
 	text-decoration: underline;
 }
 
-.changes-chevron {
-	flex: 0 0 auto;
-	width: 10px;
-	color: var(--vscode-descriptionForeground);
-}
-
 .changes-count {
 	overflow: hidden;
 	white-space: nowrap;
@@ -2802,9 +3303,9 @@ body.vscode-light {
 }
 
 .changes-button {
-	padding: 2px 10px;
+	padding: 3px 10px;
 	border: none;
-	border-radius: 2px;
+	border-radius: var(--aab-radius-m);
 	font-family: inherit;
 	font-size: 11px;
 	cursor: pointer;
@@ -2917,13 +3418,16 @@ body.vscode-light {
 	height: 18px;
 	padding: 0;
 	border: none;
-	border-radius: 2px;
+	border-radius: var(--aab-radius-s);
 	background: transparent;
 	color: var(--vscode-descriptionForeground);
 	font-family: inherit;
 	font-size: 11px;
 	line-height: 1;
 	cursor: pointer;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
 }
 
 .change-file-action:hover:not(:disabled) {
@@ -2965,6 +3469,29 @@ body.vscode-light {
 	white-space: nowrap;
 	color: var(--vscode-descriptionForeground);
 	font-size: 11px;
+	display: inline-flex;
+	align-items: center;
+	gap: 5px;
+}
+
+.context-ring {
+	flex: 0 0 auto;
+	fill: none;
+	stroke-width: 2.5;
+	rotate: -90deg;
+}
+
+.context-ring-track {
+	stroke: color-mix(in srgb, currentColor 28%, transparent);
+}
+
+.context-ring-value {
+	stroke: var(--vscode-progressBar-background, var(--vscode-focusBorder));
+	transition: stroke-dashoffset var(--aab-normal) var(--aab-ease);
+}
+
+.context-ring-high .context-ring-value {
+	stroke: var(--vscode-editorWarning-foreground);
 }
 
 .context-picker {
@@ -2972,12 +3499,13 @@ body.vscode-light {
 }
 
 .context-trigger {
-	padding: 1px 3px;
+	padding: 0 5px;
 	border: none;
-	border-radius: 3px;
+	border-radius: var(--aab-radius-m);
 	background: none;
 	font-family: inherit;
 	cursor: pointer;
+	height: 24px;
 }
 
 .context-trigger:hover,
@@ -3001,8 +3529,16 @@ body.vscode-light {
 }
 
 .context-usage {
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
 	color: var(--vscode-descriptionForeground);
 	font-size: 11px;
+}
+
+.context-usage + .context-setting {
+	padding-top: 8px;
+	border-top: 1px solid var(--aab-line);
 }
 
 .context-setting {
@@ -3063,7 +3599,7 @@ body.vscode-light {
 	width: 100%;
 	padding: 2px 4px;
 	border: 1px solid var(--vscode-dropdown-border, var(--vscode-input-border, transparent));
-	border-radius: 2px;
+	border-radius: var(--aab-radius-s);
 	background: var(--vscode-dropdown-background);
 	color: var(--vscode-dropdown-foreground);
 	font: inherit;
@@ -3075,7 +3611,11 @@ body.vscode-light {
 }
 
 .cache-indicator {
+	display: inline-flex;
 	flex: 0 0 auto;
+	align-items: center;
+	gap: 3px;
+	padding: 0 4px;
 	white-space: nowrap;
 	color: var(--vscode-descriptionForeground);
 	font-size: 11px;
@@ -3090,14 +3630,15 @@ body.vscode-light {
 	flex: 0 0 auto;
 	align-items: center;
 	justify-content: center;
-	width: 24px;
-	height: 24px;
+	width: 26px;
+	height: 26px;
 	padding: 0;
 	border: none;
 	border-radius: 50%;
 	background: var(--vscode-button-background);
 	color: var(--vscode-button-foreground);
 	cursor: pointer;
+	transition: background-color var(--aab-fast) ease, color var(--aab-fast) ease, scale var(--aab-fast) var(--aab-ease);
 }
 
 .send-button:hover:not(:disabled) {
@@ -3105,10 +3646,30 @@ body.vscode-light {
 }
 
 .send-button:disabled {
-	background: var(--vscode-button-secondaryBackground, rgba(128, 128, 128, 0.3));
-	color: var(--vscode-button-secondaryForeground, var(--vscode-descriptionForeground));
-	opacity: 0.6;
+	background: color-mix(in srgb, var(--vscode-descriptionForeground) 20%, transparent);
+	color: var(--vscode-descriptionForeground);
+	opacity: 0.65;
 	cursor: default;
+}
+
+.send-button:active:not(:disabled) {
+	scale: 0.92;
+}
+
+.send-button-stop {
+	background: color-mix(in srgb, var(--aab-error-text) 16%, transparent);
+	color: var(--aab-error-text);
+}
+
+/* Beside Send: still at hand, no longer the main action. */
+.send-button-small {
+	width: 22px;
+	height: 22px;
+	background: transparent;
+}
+
+.send-button-stop:hover:not(:disabled) {
+	background: color-mix(in srgb, var(--aab-error-text) 28%, transparent);
 }
 
 .memory {
@@ -3125,7 +3686,7 @@ body.vscode-light {
 	height: 24px;
 	padding: 0;
 	border: none;
-	border-radius: 4px;
+	border-radius: var(--aab-radius-m);
 	background: transparent;
 	color: var(--vscode-descriptionForeground);
 	cursor: pointer;
@@ -3165,9 +3726,9 @@ body.vscode-light {
 
 .memory-new {
 	flex: 0 0 auto;
-	padding: 2px 8px;
+	padding: 5px 10px;
 	border: none;
-	border-radius: 2px;
+	border-radius: var(--aab-radius-m);
 	background: var(--vscode-button-background);
 	color: var(--vscode-button-foreground);
 	font-family: inherit;
@@ -3187,7 +3748,7 @@ body.vscode-light {
 .memory-filter {
 	padding: 1px 8px;
 	border: 1px solid transparent;
-	border-radius: 2px;
+	border-radius: var(--aab-radius-s);
 	background: transparent;
 	color: var(--vscode-descriptionForeground);
 	font-family: inherit;
@@ -3233,7 +3794,7 @@ body.vscode-light {
 }
 
 .memory-entry {
-	border-radius: 2px;
+	border-radius: var(--aab-radius-s);
 }
 
 .memory-entry:hover {
@@ -3257,8 +3818,7 @@ body.vscode-light {
 
 .memory-pin {
 	flex: 0 0 auto;
-	font-size: 11px;
-	line-height: 1;
+	color: var(--aab-accent-text);
 }
 
 .memory-title {
@@ -3298,7 +3858,7 @@ body.vscode-light {
 	max-height: 240px;
 	overflow: auto;
 	border: 1px solid var(--vscode-input-border, var(--vscode-widget-border));
-	border-radius: 3px;
+	border-radius: var(--aab-radius-s);
 	background: var(--vscode-textCodeBlock-background, var(--vscode-editor-background));
 	font-family: var(--vscode-editor-font-family);
 	font-size: 12px;
@@ -3316,7 +3876,7 @@ body.vscode-light {
 .memory-action {
 	padding: 2px 8px;
 	border: 1px solid var(--vscode-input-border, transparent);
-	border-radius: 2px;
+	border-radius: var(--aab-radius-s);
 	background: transparent;
 	color: var(--vscode-foreground);
 	font-family: inherit;
@@ -3373,7 +3933,7 @@ body.vscode-light {
 	width: 100%;
 	padding: 3px 6px;
 	border: 1px solid var(--vscode-input-border, var(--vscode-focusBorder));
-	border-radius: 2px;
+	border-radius: var(--aab-radius-s);
 	background: var(--vscode-input-background);
 	color: var(--vscode-input-foreground);
 	font-family: inherit;
@@ -3395,7 +3955,7 @@ body.vscode-light {
 .memory-save {
 	padding: 3px 10px;
 	border: none;
-	border-radius: 2px;
+	border-radius: var(--aab-radius-s);
 	background: var(--vscode-button-background);
 	color: var(--vscode-button-foreground);
 	font-family: inherit;
@@ -3442,8 +4002,32 @@ body.vscode-light {
 	outline-offset: 1px;
 }
 
+/* In a wide tab the column is centered: the scrollbar's width on both sides keeps it above the composer. */
+@container messages (min-width: 930px) {
+	.message-scroller {
+		scrollbar-gutter: stable both-edges;
+	}
+}
+
+/* Fingers need more room than a pointer. */
+@media (hover: none) {
+	.composer .picker-trigger,
+	.composer .quota-chip,
+	.composer .context-trigger,
+	.composer .attach-button {
+		min-width: 32px;
+		height: 32px;
+	}
+
+	.composer .send-button {
+		width: 32px;
+		height: 32px;
+	}
+}
+
 /* Message list QoL: scroll button, copy, collapse, time */
 .message-list-wrap {
+	container: messages / inline-size;
 	position: relative;
 	display: flex;
 	flex: 1 1 auto;
@@ -3455,8 +4039,8 @@ body.vscode-light {
 	position: absolute;
 	right: 16px;
 	bottom: 10px;
-	width: 28px;
-	height: 28px;
+	width: 30px;
+	height: 30px;
 	padding: 0;
 	border: 1px solid var(--vscode-widget-border, var(--vscode-input-border, transparent));
 	border-radius: 50%;
@@ -3466,6 +4050,9 @@ body.vscode-light {
 	font-size: 14px;
 	line-height: 1;
 	cursor: pointer;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
 }
 
 .message-scroll-bottom:hover {
@@ -3493,19 +4080,22 @@ body.vscode-light {
 .user-copy {
 	/* Left of the bubble, next to the edit glyph, so it never covers the text. */
 	position: absolute;
-	top: 2px;
+	top: 6px;
 	left: -40px;
 	width: 18px;
 	height: 18px;
 	padding: 0;
 	border: none;
-	border-radius: 3px;
+	border-radius: var(--aab-radius-s);
 	background: transparent;
 	color: var(--vscode-descriptionForeground);
 	font-size: 12px;
 	line-height: 1;
 	opacity: 0;
 	cursor: pointer;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
 }
 
 .user-bubble:hover .user-copy,
@@ -3518,11 +4108,10 @@ body.vscode-light {
 	color: var(--vscode-foreground);
 }
 
-.user-expand,
-.message-actions button {
+.user-expand {
 	padding: 0 6px;
 	border: 1px solid var(--vscode-widget-border, var(--vscode-input-border, transparent));
-	border-radius: 3px;
+	border-radius: var(--aab-radius-s);
 	background: transparent;
 	color: var(--vscode-descriptionForeground);
 	font-family: inherit;
@@ -3534,22 +4123,88 @@ body.vscode-light {
 	margin-top: 4px;
 }
 
-.user-expand:hover,
-.message-actions button:hover {
+.user-expand:hover {
 	border-color: var(--vscode-focusBorder);
 	color: var(--vscode-foreground);
 }
 
 .message-actions {
 	display: flex;
+	margin-top: -4px;
 	align-items: center;
-	gap: 8px;
+	gap: 2px;
+	height: 24px;
+	opacity: 0;
+	transition: opacity var(--aab-fast) ease;
+}
+
+.msg-assistant:hover > .message-actions,
+.msg-assistant:focus-within > .message-actions,
+.msg-last > .message-actions {
+	opacity: 1;
+}
+
+@media (hover: none) {
+	.message-actions {
+		opacity: 1;
+	}
+}
+
+.message-actions button {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	width: 24px;
+	height: 24px;
+	padding: 0;
+	border: none;
+	border-radius: var(--aab-radius-m);
+	background: transparent;
+	color: var(--vscode-descriptionForeground);
+	cursor: pointer;
+}
+
+.message-actions button:hover {
+	background: var(--aab-hover);
+	color: var(--vscode-foreground);
+}
+
+.message-actions button:focus-visible {
+	outline: 1px solid var(--vscode-focusBorder);
+	outline-offset: -1px;
+}
+
+.message-actions .copy-copied {
+	color: var(--vscode-testing-iconPassed, var(--vscode-charts-green));
+}
+
+.message-actions .copy-failed {
+	color: var(--aab-error-text);
+}
+
+.message-model {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+.message-model + span {
+	flex: 0 0 auto;
+}
+
+.message-model + span::before {
+	margin: 0 4px;
+	content: "·";
 }
 
 .message-time {
+	display: flex;
+	min-width: 0;
+	white-space: nowrap;
 	color: var(--vscode-descriptionForeground);
 	font-size: 11px;
 	opacity: 0;
+	margin-left: 6px;
 }
 
 .msg-assistant:hover .message-time,
@@ -3562,13 +4217,15 @@ body.vscode-light {
 .history-rename,
 .history-export {
 	flex: 0 0 auto;
-	padding: 0 6px;
+	padding: 4px;
 	border: none;
 	background: transparent;
 	color: var(--vscode-descriptionForeground);
 	font: inherit;
 	opacity: 0;
 	cursor: pointer;
+	display: inline-flex;
+	align-items: center;
 }
 
 .history-row:hover .history-share,
@@ -3600,7 +4257,7 @@ body.vscode-light {
 	flex: 0 0 auto;
 	padding: 0 4px;
 	border: 1px solid var(--vscode-textLink-foreground);
-	border-radius: 3px;
+	border-radius: var(--aab-radius-s);
 	color: var(--vscode-textLink-foreground);
 	font-size: 10px;
 	line-height: 14px;
@@ -3616,7 +4273,7 @@ body.vscode-light {
 	min-width: 0;
 	padding: 2px 6px;
 	border: 1px solid var(--vscode-focusBorder);
-	border-radius: 2px;
+	border-radius: var(--aab-radius-s);
 	background: var(--vscode-input-background);
 	color: var(--vscode-input-foreground);
 	font: inherit;
@@ -3648,3 +4305,107 @@ body.vscode-light {
 	margin-left: var(--aab-gutter);
 }
 
+/*
+ * Motion: short and only where something appears or changes state. Entrances use
+ * opacity and the translate property, so they neither move the layout nor fight
+ * the transforms that place virtual rows and popups. A message animates once,
+ * when it arrives, not when scrolling brings it back.
+ */
+.chat-message-enter > .msg,
+.chat-message-enter > .msg-working,
+.approval-card,
+.queued-message,
+.selection-copy,
+.message-scroll-bottom {
+	animation: aab-rise var(--aab-normal) var(--aab-ease) both;
+}
+
+.picker-popup {
+	animation: aab-popup var(--aab-fast) var(--aab-ease) both;
+}
+
+.picker-popup-below {
+	--aab-popup-from: -4px;
+}
+
+.tool-row-body,
+.subagent-body,
+.subagent-step-body,
+.changes-list,
+.todo-list,
+.open-subagents-list,
+.memory-body,
+.chat-empty,
+.chat-root details[open] > :not(summary) {
+	animation: aab-fade var(--aab-fast) ease-out both;
+}
+
+.send-button-stop,
+.message-actions .copy-copied > .icon,
+.message-actions .copy-failed > .icon {
+	animation: aab-pop var(--aab-fast) var(--aab-ease) both;
+}
+
+.quota-bar-fill {
+	transition: width var(--aab-normal) var(--aab-ease);
+}
+
+.approval-card button,
+.changes-button,
+.message-actions button,
+.picker-option,
+.history-row,
+.memory-trigger,
+.attach-button {
+	transition: background-color var(--aab-fast) ease, color var(--aab-fast) ease;
+}
+
+@keyframes aab-rise {
+	from {
+		opacity: 0;
+		translate: 0 6px;
+	}
+}
+
+@keyframes aab-popup {
+	from {
+		opacity: 0;
+		translate: 0 var(--aab-popup-from, 4px);
+	}
+}
+
+@keyframes aab-fade {
+	from {
+		opacity: 0;
+	}
+}
+
+@keyframes aab-pop {
+	from {
+		opacity: 0;
+		scale: 0.7;
+	}
+}
+
+@keyframes aab-working {
+	0%,
+	60%,
+	100% {
+		opacity: 0.55;
+		translate: 0 0;
+	}
+	30% {
+		opacity: 1;
+		translate: 0 -3px;
+	}
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.chat-root,
+	.chat-root *,
+	.chat-root *::before,
+	.chat-root *::after {
+		animation: none !important;
+		transition: none !important;
+	}
+}

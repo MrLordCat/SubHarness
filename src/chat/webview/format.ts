@@ -57,6 +57,36 @@ export function contextIndicator(latestUsage: ChatUsage | undefined, models: Cha
 	return `${formatTokens(promptTokens)} / ${formatTokens(model.maxInputTokens + (model.maxOutputTokens ?? 0))}`;
 }
 
+/** The share of the model window the last request took, 0 to 1; undefined whenever the indicator has no numbers. */
+export function contextFraction(latestUsage: ChatUsage | undefined, models: ChatModelGroup[], selectedModelId: string | undefined): number | undefined {
+	const promptTokens = latestUsage?.promptTokens;
+	const model = models.flatMap(group => group.models).find(candidate => candidate.id === selectedModelId);
+	if (promptTokens === undefined || !model || model.maxInputTokens <= 0) {
+		return undefined;
+	}
+	return Math.min(1, promptTokens / (model.maxInputTokens + (model.maxOutputTokens ?? 0)));
+}
+
+/** "3%" beside the context ring. */
+export function formatFraction(fraction: number): string {
+	const percent = Math.round(fraction * 100);
+	return percent === 0 && fraction > 0 ? "<1%" : `${percent}%`;
+}
+
+const LEVEL_BARS: Readonly<Record<string, number>> = {
+	off: 0, none: 0, disabled: 0,
+	minimal: 1, light: 1, low: 1,
+	medium: 2, balanced: 2,
+	high: 3, deep: 3,
+	xhigh: 4, max: 4, ultra: 4,
+};
+
+/** How many of the four level bars a reasoning level fills; undefined for "default" and names the chat does not know. */
+export function thinkingBars(value: string | undefined): number | undefined {
+	const key = value?.toLowerCase() ?? "";
+	return Object.hasOwn(LEVEL_BARS, key) ? LEVEL_BARS[key] : undefined;
+}
+
 /** Explains the context indicator and any tokens reserved for the answer. */
 export function contextIndicatorTitle(models: ChatModelGroup[], selectedModelId: string | undefined): string {
 	const model = models.flatMap(group => group.models).find(candidate => candidate.id === selectedModelId);
@@ -89,6 +119,17 @@ export function selectedModelProvider(models: readonly ChatModelGroup[], modelId
 		}
 	}
 	return undefined;
+}
+
+/** "Opus 5.6 · Claude 1" for an answer; the bare id when no provider lists the model any more. */
+export function answerModelLabel(models: readonly ChatModelGroup[], modelId: string | undefined): string | undefined {
+	for (const group of models) {
+		const model = group.models.find(candidate => candidate.id === modelId);
+		if (model) {
+			return `${model.name} · ${group.provider}`;
+		}
+	}
+	return modelId?.split("::").pop() || undefined;
 }
 
 /** Cache hits of the selected model over its turns in this chat, newest streak only. */

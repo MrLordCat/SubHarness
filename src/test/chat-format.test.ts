@@ -1,6 +1,6 @@
 import * as assert from "node:assert";
 import type { ChatMessage, ChatPart, ChatProviderQuota, ChatUsageTotals } from "../chat/shared/protocol";
-import { answerStart, contextIndicator, contextIndicatorTitle, describeToolCall, exhaustedWindow, formatAge, formatCacheHit, formatQuotaExhausted, formatQuotaSummary, formatReset, modelCacheStats, otherSubscriptionModels, parseUriList, selectedModelProvider, sessionGroup } from "../chat/webview/format";
+import { answerModelLabel, answerStart, contextFraction, contextIndicator, contextIndicatorTitle, describeToolCall, exhaustedWindow, formatAge, formatCacheHit, formatFraction, formatQuotaExhausted, formatQuotaSummary, formatReset, modelCacheStats, otherSubscriptionModels, parseUriList, selectedModelProvider, sessionGroup, thinkingBars } from "../chat/webview/format";
 import { groupModels } from "../chat/shared/model-groups";
 
 function time(date: Date): string {
@@ -21,6 +21,19 @@ suite("Chat webview formatting", () => {
 		assert.strictEqual(answerStart([text("Reading."), call("c1"), result("c1")]), undefined, "an answer that ended in a tool round has none");
 		assert.strictEqual(answerStart([call("c1"), result("c1"), { kind: "notice", level: "error", text: "failed", retryable: true }]), undefined);
 	});
+	test("names the model that wrote an answer", () => {
+		const models = [{ provider: "Claude 1", models: [{ id: "claude::opus", name: "Opus 5.6", maxInputTokens: 1 }] }];
+		assert.strictEqual(answerModelLabel(models, "claude::opus"), "Opus 5.6 · Claude 1");
+		assert.strictEqual(answerModelLabel(models, "codex::gpt-6-luna"), "gpt-6-luna", "no longer listed");
+		assert.strictEqual(answerModelLabel(models, undefined), undefined);
+	});
+
+	test("composer icons: context percent and level bars", () => {
+		assert.deepStrictEqual([0, 0.001, 0.034, 1].map(formatFraction), ["0%", "<1%", "3%", "100%"]);
+		assert.deepStrictEqual(["none", "low", "medium", "high", "xhigh", "max"].map(thinkingBars), [0, 1, 2, 3, 4, 4]);
+		assert.deepStrictEqual([undefined, "default", "constructor"].map(thinkingBars), [undefined, undefined, undefined]);
+	});
+
 	test("shows time only for a reset later today", () => {
 		const now = new Date(2026, 10, 18, 9, 0).getTime();
 		const reset = new Date(2026, 10, 18, 14, 30);
@@ -90,6 +103,14 @@ suite("Chat webview context formatting", () => {
 		const models = groupModels([{ id: "codex::model", name: "Model (Codex)", maxInputTokens: 442_232 }]);
 		assert.strictEqual(contextIndicator({ promptTokens: 12_000 }, models, "codex::model"), "12k / 442k");
 		assert.strictEqual(contextIndicatorTitle(models, "codex::model"), "Prompt tokens / context window");
+	});
+
+	test("the context ring shows the share of the whole window and hides without numbers", () => {
+		const models = groupModels([{ id: "codex::model", name: "Model (Codex)", maxInputTokens: 150_000, maxOutputTokens: 50_000 }]);
+		assert.strictEqual(contextFraction({ promptTokens: 50_000 }, models, "codex::model"), 0.25);
+		assert.strictEqual(contextFraction({ promptTokens: 400_000 }, models, "codex::model"), 1);
+		assert.strictEqual(contextFraction(undefined, models, "codex::model"), undefined);
+		assert.strictEqual(contextFraction({ promptTokens: 1 }, models, "other"), undefined);
 	});
 });
 

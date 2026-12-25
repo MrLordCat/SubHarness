@@ -2,6 +2,64 @@
 
 ## Unreleased
 
+## 2.3.12 - 2026-12-25
+
+- Changed: a cleaner chat. Answer actions are quiet icons, **Context cleaned**
+  and **Context compacted** are one line that opens on demand, the final
+  answer has a single accent line instead of a box, and the text symbols are
+  one set of outline icons. The composer has a clear Send button, a red Stop
+  and a ring for the used context. An empty chat shows its keys.
+- Changed: the composer's controls fit one line. The thinking level is four
+  bars, tools a wrench, limits a small bar and the context a ring with a
+  percentage; a wide chat adds the words. The exact token numbers and the
+  prompt cache moved into the context popup, and a lightning icon warns only
+  when the cache rate is low. Send and Stop share one button; with text typed
+  during a run, a smaller Stop stays beside Send.
+- Changed: one line under the newest message says what the agent does and for
+  how long, instead of dots there and a second status elsewhere. In a wide tab
+  the input lines up with the messages.
+- Changed: tool calls and thinking with no text between them fold into one
+  line when they are done, such as "12 actions, 1 error, edited 2, read 7"; a
+  click opens it. While the agent works, the newest four rows stay in view,
+  and rows you opened are not folded away.
+- Changed: Subagents, Shared Memory, Providers Manager, Provider Context and Live
+  Report look like the chat: the same buttons, icons, lines and accent color.
+  Subagents shows one line per model, and its description opens on demand. The
+  Live Report colors only the numbers that need attention.
+- Changed: `llamacpp.chatAccent` applies to these pages too, without a reload.
+- Fixed: saving on the Shared Memory page always wrote to the same wrong entry
+  instead of the edited or a new one. An emptied expiry date is now cleared, a
+  refused save keeps the typed text and shows why, an entry an agent stores no
+  longer closes the open form, and the **source** link opens.
+- Fixed: **Run health check** in the Live Report worked only once until the
+  page was reopened.
+- Added: `/` at the start of a message lists commands: `/new`, `/model`,
+  `/compact`, `/export` and `/memory`. `/compact` cleans the context at once,
+  below the ceiling and with self-cleaning turned off. Linked phones and
+  browsers have `/model` and `/compact`.
+- Added: `@` in a message finds workspace files by name or path and attaches
+  the chosen one. `@` alone lists the open files.
+- Changed: the context ring shows the new size right after a cleaning, not
+  only after the next answer.
+- Added: attached pictures show as thumbnails in the input and in sent
+  messages, and open in the image viewer.
+- Added: hovering an answer shows the model and provider that wrote it, next
+  to the time.
+- Added: images in answers. `![name](path/to/image.png)` shows the picture in
+  the chat, a click enlarges it, and links to pictures open the same viewer.
+  Images of tool results show in the chat too. Linked phones and browsers see
+  them when the window runs 2.3.10; image files only from the window's folders.
+  Pictures on the web stay links.
+- Fixed: the **Open subagents** panel changed only when the chat was opened
+  again.
+- Security: a link in an answer to a network share (`\\server\share`) made
+  the extension check that path, for which Windows signs in to the server.
+  Such paths outside the workspace are no longer touched.
+- Added: `llamacpp.chatAccent`: nodividin's sage green for buttons, selection,
+  focus and progress (default) or the VS Code theme's own accents.
+- Added: short animations for arriving messages, popups, opened blocks and
+  Send/Stop, and moving dots while the model works. Scrolling never replays
+  them, and "reduce motion" turns them off.
 - Changed: releases ship only the Windows x64 package; the macOS and Linux
   packages are gone, so installs there no longer find updates on GitHub. The
   Release workflow runs no tests of its own (the release script and CI on

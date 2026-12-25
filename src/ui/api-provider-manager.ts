@@ -20,6 +20,7 @@ import {
 	type ProviderStatusEntry,
 } from "../providers/provider-directory";
 import { normalizeProviderBaseUrl } from "../transport/openai-http";
+import { followPageAccent, PAGE_SCRIPT, PAGE_STYLE, pageHtmlAttributes, pageIcon } from "./page-style";
 
 function esc(value: unknown): string {
 	return String(value ?? "")
@@ -108,6 +109,8 @@ function renderBuiltinProviders(state: ApiProviderManagerRenderState): string {
 		buttons: Array<{ command: string; label: string; primary?: boolean }>
 	): string => {
 		const status = statusOf(key);
+		// The setup button stands out only while the provider still needs it.
+		const needsSetup = status?.state === "unconfigured";
 		return `
 		<article class="provider-card${enabled ? "" : " disabled"}">
 			<div class="provider-head">
@@ -118,11 +121,9 @@ function renderBuiltinProviders(state: ApiProviderManagerRenderState): string {
 				<span class="status ${esc(status?.state ?? "checking")}">${stateLabelOf(status?.state)}</span>
 			</div>
 			${status?.detail ? `<div class="detail ${esc(status.state)}">${esc(status.detail)}</div>` : ""}
-			<div class="badges">
-				${badges.map(badge => `<span class="${esc(badge.css ?? "")}">${esc(badge.label)}</span>`).join("")}
-			</div>
+			<div class="badges">${badges.map(badge => `<span class="${esc(badge.css ?? "")}">${esc(badge.label)}</span>`).join("")}</div>
 			<div class="actions">
-				${buttons.map(button => `<button class="ctrl-btn${button.primary ? " primary" : ""}" data-command="${escAttr(button.command)}" type="button">${esc(button.label)}</button>`).join("")}
+				${buttons.map(button => `<button class="ctrl-btn${button.primary && needsSetup ? " primary" : ""}" data-command="${escAttr(button.command)}" type="button">${esc(button.label)}</button>`).join("")}
 			</div>
 		</article>`;
 	};
@@ -145,7 +146,7 @@ function renderBuiltinProviders(state: ApiProviderManagerRenderState): string {
 	const cards: string[] = [];
 	if (local) {
 		cards.push(card("local", "Local LLM", `OpenAI-compatible server · ${local.endpoint}`, local.enabled,
-			[{ label: `endpoint ${local.endpoint}` }],
+			[],
 			[
 				{ command: "llamacpp.toggleLocalServer", label: local.enabled ? "Disable source" : "Enable source" },
 				{ command: "llamacpp.setLocalServerUrl", label: "Set endpoint" },
@@ -158,7 +159,7 @@ function renderBuiltinProviders(state: ApiProviderManagerRenderState): string {
 			{ label: deepSeek.peakHours, css: resolveDeepSeekPricingSnapshot().isPeak ? "peak" : "" },
 			{ label: `AI summaries ${deepSeek.compactionSummary ? "on (paid)" : "off"}` },
 		];
-		cards.push(card("deepseek", "DeepSeek", deepSeek.balance ? `API account · ${deepSeek.balance}` : "API account · balance n/a", deepSeek.enabled,
+		cards.push(card("deepseek", "DeepSeek", "API account", deepSeek.enabled,
 			badges,
 			[
 				{ command: "llamacpp.toggleDeepSeek", label: deepSeek.enabled ? "Disable source" : "Enable source" },
@@ -174,7 +175,7 @@ function renderBuiltinProviders(state: ApiProviderManagerRenderState): string {
 				? [{ label: `${codex.usagePercent}% used${codex.usageReset ? ` · resets ${codex.usageReset}` : ""}` }]
 				: []),
 		];
-		cards.push(card("codex", "Codex", codex.summary ?? "ChatGPT subscription account", codex.enabled,
+		cards.push(card("codex", "Codex", "ChatGPT subscription", codex.enabled,
 			badges,
 			[
 				{ command: "llamacpp.toggleCodexSubscription", label: codex.enabled ? "Disable source" : "Enable source" },
@@ -189,7 +190,7 @@ function renderBuiltinProviders(state: ApiProviderManagerRenderState): string {
 			{ label: claude.summary ?? "Checking..." },
 			...claude.limits.map(limit => ({ label: limit.description.split(" / ")[0] ?? limit.label })),
 		];
-		cards.push(card("claude", "Claude", claude.summary ?? "Claude Agent SDK subscription", claude.enabled,
+		cards.push(card("claude", "Claude", "Claude subscription through the Agent SDK", claude.enabled,
 			badges,
 			[
 				{ command: "llamacpp.toggleClaudeSubscription", label: claude.enabled ? "Disable source" : "Enable source" },
@@ -222,7 +223,7 @@ export function renderApiProviderManagerHtml(state: ApiProviderManagerRenderStat
 			<div class="modal" role="dialog" aria-modal="true" aria-label="${editing ? `Edit ${esc(editing.name)}` : "Add API provider"}">
 				<div class="modal-head">
 					<div class="modal-title">${editing ? `Edit ${esc(editing.name)}` : "Add API provider"}</div>
-					<button class="modal-close" id="close-btn" type="button" aria-label="Close">&times;</button>
+					<button class="quiet icon-button" id="close-btn" type="button" aria-label="Close">${pageIcon("cross")}</button>
 				</div>
 				<div class="modal-body">
 				<div class="grid">
@@ -253,7 +254,7 @@ export function renderApiProviderManagerHtml(state: ApiProviderManagerRenderStat
 						${selectOption("openai", editing?.protocol ?? "openai", "OpenAI-compatible")}
 						${selectOption("deepseek", editing?.protocol ?? "openai", "DeepSeek native")}
 						${selectOption("llamacpp", editing?.protocol ?? "openai", "llama.cpp")}
-											${selectOption("cursor", editing?.protocol ?? "openai", "Cursor SDK (VS Code tools)")}
+						${selectOption("cursor", editing?.protocol ?? "openai", "Cursor SDK (VS Code tools)")}
 					</select>
 					<small>Controls request fields. Gateways such as OpenRouter normally use OpenAI-compatible.</small>
 					<small>Even a llama.cpp endpoint reached through a gateway must keep OpenAI-compatible here; tick the llama.cpp option below to restore native thinking.</small>
@@ -320,19 +321,19 @@ export function renderApiProviderManagerHtml(state: ApiProviderManagerRenderStat
 				${profile.llamaCppCompat ? '<span title="Sends cache_prompt, enable_thinking and thinking_budget_tokens.">llama.cpp fields</span>' : ""}
 				<span class="${profile.hasApiKey ? "key-set" : ""}">${profile.hasApiKey ? "key saved" : "no key"}</span>
 			</div>
-			${followsSharedContext(profile) ? `<div class="context-control">
+			${followsSharedContext(profile) ? `<div class="working">
 				<label>Working context: <output>Shared · ${Math.min(resolveSharedContextLimit(), maximum).toLocaleString("en-US")}</output></label>
 				<small>${esc(profile.name)} follows the shared working context of Codex, Claude and Coco. Change it in Provider Context (Quick Access → Models & Context → Context → Shared Context).</small>
-			</div>` : `<div class="context-control">
+			</div>` : `<div class="working">
 				<label>Working context: <output id="context-value-${escAttr(profile.id)}">${profile.contextLength === undefined ? "Auto · " : ""}${working.toLocaleString("en-US")}</output>
-				<input class="working-context" data-id="${escAttr(profile.id)}" type="range" min="4096" max="${maximum}" step="1" value="${working}" style="width:100%" /></label>
+				<input class="working-context" data-id="${escAttr(profile.id)}" type="range" min="4096" max="${maximum}" step="1" value="${working}" /></label>
 				${profile.contextMaximumReported ? "" : '<small>The API has not reported its maximum; the slider uses a safe fallback.</small>'}
-				<button class="context-auto" data-id="${escAttr(profile.id)}" type="button">Use automatic context</button>
+				<button class="context-auto" data-id="${escAttr(profile.id)}" type="button"${profile.contextLength === undefined ? " disabled" : ""}>Use automatic context</button>
 			</div>`}
 			<div class="actions">
 				<button class="toggle-btn" data-id="${escAttr(profile.id)}" data-enabled="${profile.enabled}" type="button">${profile.enabled ? "Disable" : "Enable"}</button>
-				<button class="edit-btn" data-id="${escAttr(profile.id)}" type="button">Edit</button>
-				<button class="delete-btn danger" data-id="${escAttr(profile.id)}" type="button">Delete</button>
+				<button class="edit-btn" data-id="${escAttr(profile.id)}" type="button">${pageIcon("pencil")}Edit</button>
+				<button class="delete-btn danger quiet" data-id="${escAttr(profile.id)}" type="button">${pageIcon("trash")}Delete</button>
 			</div>
 		</article>`;
 		}).join("");
@@ -341,84 +342,67 @@ export function renderApiProviderManagerHtml(state: ApiProviderManagerRenderStat
 	const sourceCount = state.providers.length;
 
 	return `<!DOCTYPE html>
-<html lang="en">
+<html ${pageHtmlAttributes()}>
 <head>
 	<meta charset="UTF-8" />
 	<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-${nonce}';" />
 	<meta name="viewport" content="width=device-width, initial-scale=1.0" />
 	<title>Providers Manager</title>
-	<style>
-		:root { color-scheme: light dark; }
-		body { font-family: var(--vscode-font-family); color: var(--vscode-foreground); background: var(--vscode-editor-background); padding: 20px; max-width: 1000px; margin: 0 auto; }
-		h1 { font-size: 24px; margin: 0; }
-		.subtitle { color: var(--vscode-descriptionForeground); margin: 7px 0 18px; line-height: 1.5; }
-		.toolbar, .provider-head, .actions, .form-options { display: flex; align-items: center; gap: 8px; }
-		.toolbar { justify-content: space-between; margin-bottom: 16px; flex-wrap: wrap; }
-		button, input, select { font: inherit; }
-		button { border: 1px solid var(--vscode-button-border, transparent); background: var(--vscode-button-secondaryBackground); color: var(--vscode-button-secondaryForeground); padding: 6px 11px; border-radius: 3px; cursor: pointer; }
-		button:hover { background: var(--vscode-button-secondaryHoverBackground); }
-		button.primary { background: var(--vscode-button-background); color: var(--vscode-button-foreground); }
-		button.primary:hover { background: var(--vscode-button-hoverBackground); }
-		button.danger { color: var(--vscode-errorForeground); }
-		.notice { border-left: 3px solid var(--vscode-textLink-foreground); background: var(--vscode-textBlockQuote-background); padding: 10px 12px; margin-bottom: 18px; line-height: 1.45; }
-		.provider-card { border: 1px solid var(--vscode-panel-border); background: var(--vscode-sideBar-background); border-radius: 10px; padding: 16px; margin-bottom: 12px; transition: border-color .15s ease, box-shadow .15s ease; }
-		.provider-card:hover { border-color: var(--vscode-textLink-foreground); box-shadow: 0 2px 12px rgba(0, 0, 0, 0.14); }
-		.provider-card.disabled { opacity: .68; }
-		.provider-head { justify-content: space-between; gap: 18px; }
-		.hidden { display: none; }
-		.invalid { border-color: #e51400 !important; outline: 1px solid #e51400; }
-		.provider-name { font-weight: 600; font-size: 15px; }
-		.endpoint { color: var(--vscode-descriptionForeground); margin-top: 4px; overflow-wrap: anywhere; }
-		.detail { color: var(--vscode-descriptionForeground); margin-top: 4px; font-size: 12px; line-height: 1.4; overflow-wrap: anywhere; }
-		.detail.offline, .detail.unsupported { color: var(--vscode-errorForeground); }
-		.badges span { border: 1px solid var(--vscode-panel-border); border-radius: 999px; padding: 2px 9px; font-size: 12px; white-space: nowrap; background: var(--vscode-textBlockQuote-background, transparent); }
-		.status { display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--vscode-panel-border); border-radius: 999px; padding: 3px 10px; font-size: 12px; font-weight: 500; white-space: nowrap; }
-		.status::before { content: ''; width: 7px; height: 7px; border-radius: 50%; background: currentColor; flex-shrink: 0; }
-		.status.on, .key-set, .status.online { color: var(--vscode-testing-iconPassed); }
-		.status.off, .status.unconfigured, .status.checking { color: var(--vscode-descriptionForeground); }
-		.status.offline, .status.unsupported { color: var(--vscode-errorForeground); }
-		.context-control { margin: 12px 0; padding: 10px; border: 1px solid var(--vscode-widget-border); border-radius: 4px; }
-		.context-control label, .context-control small { display: block; margin-bottom: 8px; }
-		.context-control small, .form-note { color: var(--vscode-descriptionForeground); }
-		.status.paused { color: var(--vscode-charts-yellow, #e2c08d); }
-		.status-section { margin-bottom: 20px; }
-		.status-section .provider-card { margin-bottom: 8px; }
-		.badges { display: flex; flex-wrap: wrap; gap: 6px; margin: 12px 0; }
-		.section-title { font-weight: 600; font-size: 13px; letter-spacing: .04em; text-transform: uppercase; color: var(--vscode-descriptionForeground); margin-bottom: 14px; display: flex; align-items: center; gap: 8px; }
-		.section-title::before { content: ''; width: 4px; height: 14px; border-radius: 2px; background: var(--vscode-textLink-foreground); flex-shrink: 0; }
-		.grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 13px; }
-		label > span { display: block; margin-bottom: 6px; font-size: 12px; font-weight: 600; }
-		input, select { box-sizing: border-box; width: 100%; color: var(--vscode-input-foreground); background: var(--vscode-input-background); border: 1px solid var(--vscode-input-border); padding: 8px 10px; border-radius: 6px; transition: border-color .12s ease, box-shadow .12s ease; }
-		input:focus, select:focus { outline: none; border-color: var(--vscode-focusBorder); box-shadow: 0 0 0 1px var(--vscode-focusBorder); }
-		small { display: block; color: var(--vscode-descriptionForeground); margin-top: 5px; line-height: 1.35; }
-		.form-options { margin: 14px 0; flex-wrap: wrap; }
-		.check { display: inline-flex; align-items: center; gap: 6px; }
-		.check input { width: auto; }
-		.danger-text, .error { color: var(--vscode-errorForeground); }
-		.message { min-height: 20px; margin: 8px 0; }
-		.success { color: var(--vscode-testing-iconPassed); }
-		.empty { border: 1px dashed var(--vscode-panel-border); color: var(--vscode-descriptionForeground); padding: 24px; text-align: center; border-radius: 6px; }
-		.modal-backdrop { position: fixed; inset: 0; background: rgba(0, 0, 0, 0.45); display: flex; align-items: flex-start; justify-content: center; padding: 40px 16px; z-index: 100; overflow-y: auto; }
-		.modal { background: var(--vscode-sideBar-background); border: 1px solid var(--vscode-panel-border); border-radius: 12px; width: 100%; max-width: 620px; box-shadow: 0 16px 48px rgba(0, 0, 0, 0.4); }
-		.modal-head { display: flex; align-items: center; justify-content: space-between; padding: 16px 20px; border-bottom: 1px solid var(--vscode-panel-border); }
-		.modal-title { font-size: 17px; font-weight: 600; }
-		.modal-close { background: transparent; border: none; font-size: 24px; line-height: 1; color: var(--vscode-descriptionForeground); cursor: pointer; padding: 0 4px; }
-		.modal-close:hover { color: var(--vscode-foreground); }
-		.modal-body { padding: 20px; }
-		.modal-foot { display: flex; justify-content: flex-end; gap: 10px; padding: 14px 20px; border-top: 1px solid var(--vscode-panel-border); }
-		code { font-family: var(--vscode-editor-font-family); }
+	<style>${PAGE_STYLE}
+		body { max-width: 960px; }
+		.toolbar, .provider-head, .actions, .form-options { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+		.toolbar { justify-content: space-between; }
+		.message { min-height: 20px; margin: 8px 0 12px; font-size: 12px; }
+		.success { color: var(--aab-success-text); }
+		.danger-text, .error { color: var(--aab-error-text); }
+		.status-section { margin-bottom: 28px; }
+		.section-title { margin-bottom: 8px; color: var(--vscode-descriptionForeground); font-size: 12px; }
+		.provider-card { margin-bottom: 8px; padding: 14px 16px; border: 1px solid var(--aab-line); border-radius: var(--aab-radius-l); }
+		.provider-card.disabled .provider-name, .provider-card.disabled .endpoint, .provider-card.disabled .badges { opacity: .6; }
+		.provider-head { justify-content: space-between; align-items: flex-start; gap: 4px 18px; }
+		.provider-name { font-size: 14px; font-weight: 600; }
+		.endpoint, .detail { color: var(--vscode-descriptionForeground); font-size: 12px; overflow-wrap: anywhere; }
+		.detail { margin-top: 4px; }
+		.detail.offline, .detail.unsupported { color: var(--aab-error-text); }
+		.status { display: inline-flex; align-items: center; gap: 6px; color: var(--vscode-descriptionForeground); font-size: 12px; white-space: nowrap; }
+		.status::before { content: ''; flex: 0 0 auto; width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+		.status.on, .status.online { color: var(--aab-success-text); }
+		.status.offline, .status.unsupported { color: var(--aab-error-text); }
+		.status.paused, .badges .peak { color: var(--aab-warning-text); }
+		.badges { display: flex; flex-wrap: wrap; margin: 8px 0 12px; color: var(--vscode-descriptionForeground); font-size: 12px; }
+		.badges span:not(:last-child)::after { content: '·'; margin: 0 7px; color: var(--vscode-descriptionForeground); }
+		.badges:empty { margin: 12px 0 0; }
+		.badges .key-set { color: var(--aab-success-text); }
+		.working { margin: 0 0 12px; font-size: 12px; }
+		.working label { display: block; }
+		.working output { font-variant-numeric: tabular-nums; }
+		.working input { display: block; margin: 8px 0; }
+		.grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 14px; }
+		label > span { display: block; margin-bottom: 4px; color: var(--vscode-descriptionForeground); font-size: 12px; }
+		small { display: block; margin-top: 4px; color: var(--vscode-descriptionForeground); font-size: 11px; line-height: 1.4; }
+		.form-note { margin: 0; color: var(--vscode-descriptionForeground); font-size: 12px; }
+		.form-options { margin-top: 16px; gap: 16px; }
+		.check { display: inline-flex; align-items: center; gap: 7px; font-size: 12px; }
+		.invalid { border-color: var(--vscode-errorForeground); outline: 1px solid var(--vscode-errorForeground); }
+		.modal-backdrop { position: fixed; inset: 0; z-index: 100; display: flex; align-items: flex-start; justify-content: center; padding: 40px 16px; overflow-y: auto; background: rgba(0, 0, 0, .45); animation: fade var(--aab-fast) var(--aab-ease); }
+		.modal { width: 100%; max-width: 620px; border: 1px solid var(--aab-line); border-radius: var(--aab-radius-l); background: var(--vscode-editor-background); box-shadow: 0 12px 36px var(--vscode-widget-shadow, rgba(0, 0, 0, .36)); animation: rise var(--aab-normal) var(--aab-ease); }
+		.modal-head { display: flex; align-items: center; justify-content: space-between; padding: 14px 12px 0 20px; }
+		.modal-title { font-size: 15px; font-weight: 600; }
+		.modal-body { padding: 14px 20px 18px; }
+		.modal-foot { display: flex; justify-content: flex-end; gap: 8px; padding: 12px 20px; border-top: 1px solid var(--aab-line); }
+		@keyframes fade { from { opacity: 0; } }
+		@keyframes rise { from { opacity: 0; translate: 0 8px; } }
 	</style>
 </head>
 <body>
 	<h1>Providers Manager</h1>
-	<p class="subtitle">One place for every model source: Local LLM, DeepSeek, Codex, Claude, and custom API endpoints.</p>
-	<div class="notice"><strong>Availability is checked automatically.</strong> HTTP sources are probed every 5 minutes; subscription states refresh on their own. Offline providers are hidden from Quick Access and their reason is shown here.</div>
+	<p class="lead">Every model source in one place. Availability is checked every 5 minutes; offline providers are hidden from Quick Access, and the reason is shown here.</p>
 	<div class="toolbar">
 		<div>${sourceCount > 0 ? `<strong>${onlineCount}</strong> of ${sourceCount} sources online` : `${state.profiles.length} custom provider${state.profiles.length === 1 ? "" : "s"} configured`}</div>
 		<div class="actions">
-			<button id="refresh-models-btn" type="button">Refresh Models</button>
+			<button id="refresh-models-btn" type="button">${pageIcon("retry")}Refresh Models</button>
 			<button id="recheck-btn" type="button">Recheck availability</button>
-			<button id="add-btn" class="primary" type="button">Add provider</button>
+			<button id="add-btn" class="primary" type="button">${pageIcon("plus")}Add provider</button>
 		</div>
 	</div>
 	<div class="message ${state.error ? "error" : "success"}">${esc(state.error ?? state.status ?? "")}</div>
@@ -430,6 +414,7 @@ export function renderApiProviderManagerHtml(state: ApiProviderManagerRenderStat
 	${form}
 	<script nonce="${nonce}">
 		const vscode = acquireVsCodeApi();
+		${PAGE_SCRIPT.trim()}
 		document.getElementById('add-btn').addEventListener('click', () => vscode.postMessage({ type: 'new' }));
 		document.getElementById('refresh-models-btn').addEventListener('click', () => vscode.postMessage({ type: 'refreshModels' }));
 		document.getElementById('recheck-btn').addEventListener('click', () => vscode.postMessage({ type: 'recheck' }));
@@ -577,6 +562,7 @@ export class ApiProviderManagerPanel {
 		private readonly refreshModels: () => void,
 		private readonly getExtras?: () => ProviderManagerLiveData
 	) {
+		followPageAccent(panel);
 		this.disposables.push(
 			this.service.onDidChange(this.renderUnlessEditing),
 			this.service.onDidChangeContext(this.renderUnlessEditing),

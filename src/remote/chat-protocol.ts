@@ -139,8 +139,8 @@ export interface RemotePong {
  */
 export const REMOTE_VIEWER_COMMANDS: ReadonlySet<WebviewMessage["type"]> = new Set<WebviewMessage["type"]>([
 	"send", "stop", "approve", "answerQuestions", "selectModel", "selectThinking", "retryTurn", "continueOnModel",
-	"editMessage", "removeQueued", "setAutoContinue", "closeSubagent", "loadToolResult", "loadPartText", "refreshQuota",
-	"renameSession", "keepChanges", "undoChanges",
+	"editMessage", "removeQueued", "setAutoContinue", "closeSubagent", "loadToolResult", "loadPartText", "loadImage", "refreshQuota",
+	"renameSession", "keepChanges", "undoChanges", "compactChat",
 	// Files the viewer uploads itself (since 2.2.3); the window keeps them with its pasted files.
 	"pasteFiles",
 ]);

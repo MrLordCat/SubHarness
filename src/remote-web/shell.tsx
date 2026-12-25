@@ -668,7 +668,11 @@ function ChatScreen({ client, target, wide, drafts, onBack, onChatId }: {
 	// A newly created chat gains an ID without replacing its live view. If the screen is later
 	// unmounted by a connection state, the ID passed on remount reopens it instead of creating another.
 	const [openedTarget] = useState(() => target);
-	const store = useMemo(() => new ChatStore(), [openedTarget]);
+	const store = useMemo(() => {
+		const created = new ChatStore();
+		created.remote = true;
+		return created;
+	}, [openedTarget]);
 	const view = useMemo<RemoteChatView>(() => "create" in openedTarget
 		? client.account.newChat(openedTarget.ref) : client.account.openChat(openedTarget.ref, openedTarget.chatId), [client, openedTarget]);
 	const [state, setState] = useState<RemoteChatViewState>(view.state);
@@ -765,6 +769,23 @@ function ChatScreen({ client, target, wide, drafts, onBack, onChatId }: {
 			if (message.type === "openFileReference") {
 				openFile(message.target);
 				return;
+			}
+			if (message.type === "loadImage") {
+				const windowApp = client.account.project(view.ref);
+				const reason = view.state !== "online" ? "Images load only while the chat's VS Code window is online."
+					: windowApp && !windowApp.features.includes("chat.images") ? "Update SubHarness in that VS Code to 2.3.10 or later to see images here."
+						: undefined;
+				if (reason) {
+					store.receive(new MessageEvent("message", { data: { type: "imageLoaded", source: message.source, openable: false, reason } }));
+					return;
+				}
+			}
+			if (message.type === "compactChat") {
+				const windowApp = client.account.project(view.ref);
+				if (windowApp && !windowApp.features.includes("chat.compact")) {
+					setNote("Update SubHarness in that VS Code to 2.3.11 or later to use /compact here.");
+					return;
+				}
 			}
 			// Drafts and the rest of the desktop-only UI stay in this page; the window refuses them otherwise.
 			if (REMOTE_VIEWER_COMMANDS.has(message.type)) {

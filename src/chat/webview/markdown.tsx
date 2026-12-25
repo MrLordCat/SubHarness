@@ -1,8 +1,10 @@
 import { Fragment, type ComponentChildren } from "preact";
 import type { Token, Tokens } from "marked";
 import { postMessage } from "./api";
+import { ChatImage, isPictureTarget, showImage } from "./chat-image";
 import { copyLabel, useCopyFeedback } from "./clipboard";
-import { codeFileTarget, linkFileTarget } from "../shared/file-reference";
+import { Icon } from "./icons";
+import { codeFileTarget, linkFileTarget, parseFileReference } from "../shared/file-reference";
 import { safeHref, tableToHtml, tableToTsv } from "../shared/markdown-copy";
 import { lexMarkdown } from "./markdown-lex";
 
@@ -127,10 +129,35 @@ function renderInline(tokens: Token[] | undefined): ComponentChildren[] {
 	return tokens ? tokens.map((token, index) => renderInlineToken(token, index)) : [];
 }
 
+function fileName(target: string): string {
+	return (parseFileReference(target)?.path ?? target).split(/[\\/]/).pop() ?? target;
+}
+
+const DATA_IMAGE = /^data:image\/(?:png|jpeg|gif|webp|bmp|svg\+xml);base64,[A-Za-z0-9+/=]+$/i;
+
+/** A local image shows in place. One on the web stays a link: loading it would tell its server that the chat was read. */
+function MarkdownImage({ image }: { image: Tokens.Image }) {
+	if (DATA_IMAGE.test(image.href)) {
+		return <span class="chat-image"><img src={image.href} alt={image.text} /></span>;
+	}
+	const href = safeHref(image.href);
+	if (href) {
+		return <a href={href} title={image.title ?? href} target="_blank" rel="noreferrer noopener"><Icon name="image" size={12} /> {image.text || href}</a>;
+	}
+	const target = linkFileTarget(image.href);
+	return target
+		? <ChatImage source={{ kind: "file", target }} label={image.text || fileName(target)} />
+		: <span class="md-image">{image.text}</span>;
+}
+
 function fileHandlers(target: string) {
 	const open = (event: Event) => {
 		event.preventDefault();
 		event.stopPropagation();
+		if (isPictureTarget(target)) {
+			showImage({ kind: "file", target }, fileName(target));
+			return;
+		}
 		postMessage({ type: "openFileReference", target });
 	};
 	return {
@@ -181,7 +208,7 @@ function renderInlineToken(token: Token, key: number): ComponentChildren {
 			);
 		}
 		case "image":
-			return <span key={key} class="md-image">{(token as Tokens.Image).text}</span>;
+			return <MarkdownImage key={key} image={token as Tokens.Image} />;
 		case "html":
 			return <span key={key} class="md-raw">{(token as Tokens.HTML).raw}</span>;
 		case "checkbox":

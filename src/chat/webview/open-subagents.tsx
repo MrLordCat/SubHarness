@@ -1,5 +1,6 @@
 import { useState } from "preact/hooks";
 import { postMessage } from "./api";
+import { Chevron, Icon } from "./icons";
 import type { ChatStore } from "./store";
 
 /** The shown chat's open subagents: each keeps its context for follow-up tasks until the agent or the user closes it. */
@@ -13,7 +14,7 @@ export function OpenSubagentsPanel({ store }: { store: ChatStore }) {
 	return (
 		<section class="open-subagents">
 			<button type="button" class="open-subagents-toggle" aria-expanded={expanded} onClick={() => setExpanded(value => !value)}>
-				<span aria-hidden="true">{expanded ? "▾" : "▸"}</span>
+				<Chevron open={expanded} />
 				<strong>Open subagents {agents.length}</strong>
 				{working > 0 ? <span class="open-subagents-muted">· {working} working</span> : null}
 			</button>
@@ -29,7 +30,8 @@ export function OpenSubagentsPanel({ store }: { store: ChatStore }) {
 					const report = agent.report ? `Report: ${agent.report}` : undefined;
 					const mark = agent.status === "running"
 						? <span class="tool-spinner" />
-						: agent.status === "stopped" ? "■" : agent.status === "failed" ? "!" : "○";
+						: agent.status === "stopped" ? <Icon name="stop" size={12} filled />
+							: <Icon name={agent.status === "failed" ? "exclamation" : "circle"} size={12} />;
 					return (
 						<div class="open-subagent-row" key={agent.id}>
 							<span class="open-subagent-mark" aria-hidden="true">{mark}</span>
@@ -52,7 +54,7 @@ export function OpenSubagentsPanel({ store }: { store: ChatStore }) {
 								if (store.session) {
 									postMessage({ type: "closeSubagent", sessionId: store.session.id, subagentId: agent.id });
 								}
-							}}>×</button>
+							}}><Icon name="cross" size={12} /></button>
 						</div>
 					);
 				})}

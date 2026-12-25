@@ -47,24 +47,48 @@ column. Quick Access stays in the **SubHarness** activity bar container.
   missing for a while (signed out, offline) keeps its star. From the keyboard,
   **Ctrl+D** (**Cmd+D** on macOS) in the search box stars the highlighted model,
   and Tab moves through the stars without closing the list.
-- **Thinking** appears for models with reasoning levels. The choice is
+- **@** and a few letters list workspace files: matches in the file name first,
+  then in its folders. `@` alone lists the open files. ↑ and ↓ choose, Enter or
+  Tab takes the file, Escape closes the list. The path stays in the text and
+  the file is attached like any other. The list is refreshed every 15 seconds
+  and leaves out `node_modules`, `.git`, `out` and `dist`.
+- **/** at the start of a message lists commands. They act on the chat and are
+  never sent to the model:
+  - `/new` starts a new chat;
+  - `/model` opens the model picker;
+  - `/compact` shortens the context now (see Self-cleaning);
+  - `/export` saves the chat as Markdown;
+  - `/memory` opens the memory panel.
+
+  A command that cannot run now is dimmed and says why. Other text that starts
+  with a slash, such as a path, is sent as usual.
+- The row under the text holds, on one line: attach, model, thinking level,
+  tools, limits, context and Send. In a narrow chat they are icons with
+  tooltips; a wide one (from 560px) also writes the level and the numbers.
+  The model shows its provider only when another provider offers a model of
+  the same name and there is room; the tooltip always names it.
+- Send turns into a red **Stop** while the agent works and the input is
+  empty. With text in the input it sends, and a smaller Stop sits beside it.
+- **Thinking level**, the four bars, appears for models with reasoning levels.
+  The choice is
   remembered per model and applies from the next request, also from the next
   tool round of a running turn. Subagents do not use it: they run at the level picked
   on the **Subagents** page, and on Auto Codex and DeepSeek models take the
   deepest level they offer (Extra high for Codex, Max for DeepSeek).
-- **Tools** lists every tool the model may use. The bridge's own tools are on;
+- **Tools**, the wrench, lists every tool the model may use. The bridge's own tools are on;
   tools of other extensions and MCP servers are off until you enable them.
   The choice is remembered. **Always allowed** at the end of the list shows
   the kinds of actions that run without an approval card; **Revoke** makes one
   ask again. **SubHarness: Manage Always Allowed Actions** (also in the chat
   view's **…** menu) lists and revokes them too.
-- The limits chip shows the 5-hour window of the selected Codex, Claude or
+- The limits bar shows the 5-hour window of the selected Codex, Claude or
   OpenCode Go subscription, the weekly (or OpenCode's monthly) window instead
   once it is used up, or the DeepSeek balance. Hover it for every window;
   click it for all providers and reset times.
-- The counter on the right is the last request's prompt size against the
+- The ring on the right is the last request's prompt size against the
   model's full context window; its tooltip names the part reserved for the
-  answer (32,768 tokens for Codex). Click it for two sliders and a list. **Shared context** is the
+  answer (32,768 tokens for Codex). Click it for the exact numbers, the
+  prompt cache, two sliders and a list. **Shared context** is the
   working context of Codex, Claude, Coco and Cursor, each capped by its model
   window. **Follow the Codex Sol window** uses the window of the newest Sol
   that Codex has catalogued or reported and disables the slider once known.
@@ -76,13 +100,14 @@ column. Quick Access stays in the **SubHarness** activity bar container.
   `llamacpp.providerSwitchContextTokens`).
   **Summary by** picks who writes the compaction summary
   (`llamacpp.chat.compactionModel`, see Long chats).
-- **cache N%** is the share of prompt tokens the provider served from its
-  prompt cache, summed over the selected model's turns since it took over the
-  chat. It starts again after a model switch and updates after every request;
-  hover it for token counts and the last request. Only requests that report
-  cached tokens count. `cache n/a` means the provider does not report them.
-  Coco reports its counters once, when its whole answer ends (tool rounds
-  included), so during a Coco answer the label shows the earlier answers.
+- The prompt cache line in that popup is the share of prompt tokens the
+  provider served from its cache, summed over the selected model's turns since
+  it took over the chat, with token counts and the last request. It starts
+  again after a model switch and updates after every request. Only requests
+  that report cached tokens count. A lightning icon appears beside the ring
+  only while the share is low. Coco reports its counters once, when its whole
+  answer ends (tool rounds included), so during a Coco answer the line shows
+  the earlier answers.
 
 While idle, Claude or Codex can refresh their prompt cache with small keep-alive
 turns. The settings are `llamacpp.claudeCacheKeepAliveEnabled`,
@@ -124,8 +149,7 @@ The chat's own tools read, search, create, edit (`replace_string_in_file`,
 pages (`fetch_webpage`), work with symbols through the language servers
 (`list_code_usages`, `rename_symbol`, `workspace_symbols`), report problems and
 start subagents. Images returned by MCP and extension tools also reach the
-model; the chat shows their name and size, and a click on that line opens the
-image in VS Code's image viewer. `send_to_terminal` with
+model; the opened tool line shows them, and a click enlarges one. `send_to_terminal` with
 `interrupt: true` stops the running command with Ctrl+C. Relative paths in tool
 calls start from the first workspace folder.
 
@@ -201,9 +225,8 @@ runs, so the bridge restores it for the note.
 A turn has no limit on tool rounds: it runs until the model answers without a
 tool call or you press **Stop**. A subagent stops after 1000 tool rounds.
 
-When an answer used tools, its text after the last tool round is shown in a
-separate **Answer** block with a tinted background, apart from the commentary
-between the tool calls. It appears once the answer is complete; an answer
+When an answer used tools, its text after the last tool round has an accent
+line at its left, apart from the commentary between the tool calls. It appears once the answer is complete; an answer
 without tools is shown as usual.
 
 For longer work the agent keeps a todo list (`manage_todo_list`), shown above
@@ -307,12 +330,15 @@ only reads the snapshots and starts none.
 
 - When you scroll up, **↓** at the bottom right takes you back to the latest
   message; a dot on it means a new message or more of the answer arrived.
-- Under an answer, **Copy** copies it formatted together with its Markdown:
-  Slack, mail and documents keep bold, lists, links, code and tables, and
-  editors get the Markdown. **Markdown** copies only the Markdown, **Text**
-  the answer without markup. The buttons copy the answer, not the notes the
-  agent wrote between tool calls before it. **⧉** next to a sent message
-  copies that message. Hovering an answer shows when it was written, and the
+- Under an answer are three copy icons. They show under the newest answer, on
+  hover or keyboard focus under older ones, and always on touch screens. The
+  first copies the answer formatted together with its Markdown: Slack, mail
+  and documents keep bold, lists, links, code and tables, and editors get the
+  Markdown. The second copies only the Markdown, the third the answer without
+  markup. They copy the answer, not the notes the agent wrote between tool
+  calls before it. The copy icon next to a sent message copies that message.
+  Hovering an answer shows which model wrote it, from which provider, and
+  when. The
   tooltip of a sent message shows when it was sent.
 - Text selected in the chat copies with Ctrl+C (or Ctrl+Insert) as formatted
   HTML and plain text. The chat runs the copy itself, so it does not depend on
@@ -333,6 +359,32 @@ only reads the snapshots and starts none.
   the chat is an editor tab, the file opens in another editor group. Inline
   code counts as a path only when it ends in a known file extension, so code
   identifiers such as `Promise.all` stay plain text.
+
+- Images in answers: when the agent writes `![what it shows](path/to/image.png)`
+  the chat shows the picture, and a click enlarges it: fit or actual size,
+  **Open in editor**, Escape closes. A link or an inline path to a picture
+  opens the same viewer. PNG, JPEG, GIF, WebP, BMP and embedded SVG up to
+  10 MB are shown; the type is read from the file itself. A picture on the web
+  is never loaded, because the request alone would tell its server about you:
+  it stays a link. Files on network shares (`\\server\share`) are not
+  read either.
+- Tool calls and thinking with no text between them are one chain. A finished
+  chain of two or more calls is one line with the number of actions, the
+  errors and what was done (edited, ran, read, searched); click it for the
+  rows. The chain the agent is working on keeps its newest four rows in view.
+  Rows from one you opened onward are not folded when the chain ends.
+- Attached pictures show as thumbnails in the input and in sent messages; a
+  click enlarges one. A picture that cannot be read shows as a file name.
+- Three moving dots under the newest message mean the model is at work, with
+  the current step and, after five seconds, the time.
+  Animations are short, a message animates only when it arrives, and the
+  system's "reduce motion" setting turns all of them off.
+- `llamacpp.chatAccent` picks the accent colors: `nodividin` (the default)
+  makes buttons, selection, focus and progress sage green on your theme's
+  background, `theme` keeps the theme's own accents. High-contrast themes
+  always keep their colors, and the Remote client uses its host's. The setting
+  also colors the Subagents, Shared Memory, Providers Manager, Provider Context
+  and Live Report pages.
 
 ## Editing a sent message
 
@@ -556,6 +608,12 @@ their compacted snapshot. Until a model answers after the cleaning, a retry
 starts again from the cleaned history too. The provider's own compaction near
 the edge of its window stays a safety net for one very long request.
 
+`/compact` runs the same cleaning at once, whatever the size and also with
+self-cleaning turned off. It keeps about a quarter of the conversation, the
+newest turns, beside the summary, and the last request is never dropped. The
+result is a line of its own in the chat. When the context would shrink by less
+than 10%, the chat says there is nothing to compact.
+
 An open subagent (`keepOpen`) is cleaned the same way before its next task,
 when its history is over the chat budget or half its model's context: its
 earlier tasks are its earlier requests. Its panel then shows **Earlier tasks
@@ -569,9 +627,10 @@ follow. The card then shows **Context cleaned during the run**. Without this, a
 long run reached the provider's own compaction, which rewrote the history on
 every request and broke the prompt cache.
 
-The card **Context cleaned** shows how many results were stubbed, how many
-arguments were shortened, how many messages were summarized, the size before
-and after, and the budget. The full messages stay in the chat and its log.
+The line **Context cleaned** shows the size before and after. Opened, it lists
+how many results were stubbed, how many arguments were shortened, how many
+messages were summarized, and the budget; a warning sign means another
+summary writer had to step in. The full messages stay in the chat and its log.
 Live Report counts the cleanings and the tokens they saved, and its
 **Request breakdown** shows what the first request of each turn spends its
 tokens on: system prompt, tool schemas, summary, memory, user requests, model

@@ -7,6 +7,12 @@ export interface FileReference {
 	endLine?: number;
 }
 
+/**
+ * `\\server\share`, in any mix of slashes. Windows signs in to the server as soon as such a path is checked, so a
+ * path a model wrote must never get that far.
+ */
+export const NETWORK_PATH = /^[\\/]{2}/;
+
 function decode(value: string): string {
 	try { return decodeURIComponent(value); } catch { return value; }
 }
@@ -31,7 +37,7 @@ export function parseFileReference(target: string): FileReference | undefined {
 	if ((value.startsWith("<") && value.endsWith(">")) || (value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'")) || (value.startsWith("`") && value.endsWith("`"))) {
 		value = value.slice(1, -1);
 	}
-	if (!value || value.length > 1024 || /[\0\r\n]/.test(value) || /_vscodecontentref_/i.test(value) || /^(?:\\\\|\/\/)/.test(value)) { return undefined; }
+	if (!value || value.length > 1024 || /[\0\r\n]/.test(value) || /_vscodecontentref_/i.test(value) || NETWORK_PATH.test(value)) { return undefined; }
 	const isFile = /^file:/i.test(value);
 	const pathWithPosition = /^[^:]*[./\\][^:]*:\d+(?::\d+|-\d+)?$/.test(value.split(/[?#]/, 1)[0]);
 	if (!isFile && !pathWithPosition && !/^[a-z]:[\\/]/i.test(value) && /^[a-z][a-z0-9+.-]*:/i.test(value)) { return undefined; }
@@ -54,7 +60,7 @@ export function parseFileReference(target: string): FileReference | undefined {
 		if (pos.line === undefined) { pos = position(suffix[1]); }
 		value = value.slice(0, suffix.index);
 	}
-	if (!value || /^(?:\.{1,2}|[\\/])+$/.test(value) || /^(?:\\\\|\/\/)/.test(value) || /[\0\r\n]/.test(value)) { return undefined; }
+	if (!value || /^(?:\.{1,2}|[\\/])+$/.test(value) || NETWORK_PATH.test(value) || /[\0\r\n]/.test(value)) { return undefined; }
 	return { path: value, ...pos };
 }
 

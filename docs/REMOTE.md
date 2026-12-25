@@ -97,6 +97,12 @@ While the VS Code window is open, a shared chat is live on the phone:
   **Back** through the files opened from it. Only text files inside the
   window's folders open this way, at most 1 MiB, and not files whose names
   suggest secrets (`.env`, keys);
+- see the images of an answer, of tool results and attached ones, and tap one to enlarge it.
+  Image files come only from the window's folders, up to 10 MB each. Needs
+  SubHarness 2.3.10 or later in the window;
+- type `/model` or `/compact`; `/compact` needs SubHarness 2.3.11 or later in
+  the window. `@` files stay in VS Code: a phone does not choose the
+  computer's files;
 - approve or deny a command, and answer the agent's questions. An approval
   from the phone counts once: **Always allow** is granted only in VS Code;
 - Keep or Undo changed files, rename the chat, close open subagents;

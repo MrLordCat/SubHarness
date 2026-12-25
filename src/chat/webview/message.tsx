@@ -1,19 +1,20 @@
 import { Component, type ComponentChildren } from "preact";
 import { useEffect, useState } from "preact/hooks";
-import { attachmentLabel, attachmentTitle, imageMimeType } from "../shared/attachment-label";
 import type { ChatLimitInfo, ChatMessage, ChatPart, ChatSessionMeta, ChatSubagentRun, ChatSubagentStep } from "../shared/protocol";
-import { SUBAGENT_TOOL_NAME } from "../tools/subagent-tool";
 import { postMessage } from "./api";
+import { AttachmentChip } from "./attachment-chip";
+import { ChatImage } from "./chat-image";
 import { EditComposer } from "./edit-composer";
 import { OPEN_MODEL_PICKER_EVENT } from "./events";
 import { answerStart, describeToolCall, formatBytes, formatReset, formatTokens, summarizeInput, toolCommand, type OtherSubscriptionModel } from "./format";
+import { Chevron, Icon, type IconName } from "./icons";
 import { Markdown } from "./markdown";
-import { copyLabel, useCopyFeedback } from "./clipboard";
+import { useCopyFeedback } from "./clipboard";
 import { markdownToHtml, markdownToPlain } from "./markdown-lex";
 import type { ChatStore } from "./store";
+import { chainSummary, foldedItems, groupParts, type ChainItem } from "./tool-chain";
 
 type ToolResultPart = Extract<ChatPart, { kind: "toolResult" }>;
-type ToolCallPart = Extract<ChatPart, { kind: "toolCall" }>;
 type ThinkingPart = Extract<ChatPart, { kind: "thinking" }>;
 type CompactionPart = Extract<ChatPart, { kind: "compaction" }>;
 type ToolRowState = "ok" | "error" | "pending";
@@ -23,6 +24,10 @@ export interface MessageItemProps {
 	message: ChatMessage;
 	version: number;
 	running: boolean;
+	/** The run's status text; given to the newest message only. */
+	runDetail?: string;
+	/** The model that wrote the answer, with its provider. */
+	modelLabel?: string;
 	editing: boolean;
 	/** The latest compaction keeps this message, so the summarized divider sits above it. */
 	compactionBoundary: boolean;
@@ -48,6 +53,8 @@ class MessageItemMemo extends Component<MessageItemProps> {
 		return next.version !== this.props.version
 			|| next.message !== this.props.message
 			|| next.running !== this.props.running
+			|| next.runDetail !== this.props.runDetail
+			|| next.modelLabel !== this.props.modelLabel
 			|| next.editing !== this.props.editing
 			|| next.compactionBoundary !== this.props.compactionBoundary
 			|| next.isLast !== this.props.isLast
@@ -64,7 +71,7 @@ class MessageItemMemo extends Component<MessageItemProps> {
 
 export const MessageItem = MessageItemMemo;
 
-function MessageView({ message, running, editing, compactionBoundary, isLast, autoContinue, subscriptionAlternatives, changedFilesSinceTurn, context, store, onEdit, liveSubagentRun }: Omit<MessageItemProps, "version">) {
+function MessageView({ message, running, runDetail, modelLabel, editing, compactionBoundary, isLast, autoContinue, subscriptionAlternatives, changedFilesSinceTurn, context, store, onEdit, liveSubagentRun }: Omit<MessageItemProps, "version">) {
 	const [expanded, setExpanded] = useState(false);
 	const feedback = useCopyFeedback();
 	const text = message.parts.flatMap(part => part.kind === "text" ? [part.text] : []).join("\n\n");
@@ -80,7 +87,7 @@ function MessageView({ message, running, editing, compactionBoundary, isLast, au
 			<>
 				{divider}
 				<div class="msg msg-continuation" title={message.continuation.error ? `Stopped by: ${message.continuation.error}` : undefined}>
-					<span aria-hidden="true">↻</span> Retry: the answer continues where it stopped
+					<Icon name="retry" size={12} /> Retry: the answer continues where it stopped
 				</div>
 			</>
 		);
@@ -131,7 +138,7 @@ function MessageView({ message, running, editing, compactionBoundary, isLast, au
 							onClick={startEdit}
 							onKeyDown={onBubbleKeyDown}
 						>
-							{editable ? <span class="user-edit-glyph" aria-hidden="true">✎</span> : null}
+							{editable ? <span class="user-edit-glyph" aria-hidden="true"><Icon name="pencil" size={12} /></span> : null}
 							<div class={`user-message-text${long && !expanded ? " user-message-text-collapsed" : ""}`}>{text}</div>
 							{text ? (
 								<button
@@ -144,7 +151,7 @@ function MessageView({ message, running, editing, compactionBoundary, isLast, au
 										copy();
 									}}
 								>
-									{copyState === "idle" ? "⧉" : copyState === "copied" ? "✓" : "!"}
+									<Icon name={copyState === "idle" ? "copy" : copyState === "copied" ? "check" : "exclamation"} size={13} />
 								</button>
 							) : null}
 						</div>
@@ -164,25 +171,13 @@ function MessageView({ message, running, editing, compactionBoundary, isLast, au
 						{message.attachments && message.attachments.length > 0 ? (
 							<div class="message-attachments">
 								{message.attachments.map(attachment => (
-									<span class={`attachment-chip${attachment.error ? " attachment-chip-error" : ""}`} key={attachment.id}>
-										<button
-											type="button"
-											class="attachment-chip-open"
-											title={attachment.error ? `Not included: ${attachment.error}\n${attachmentTitle(attachment)}` : attachmentTitle(attachment)}
-											onClick={event => {
-												event.stopPropagation();
-												postMessage({ type: "openAttachment", attachment });
-											}}
-										>
-											{attachment.error ? "⚠" : attachment.kind === "selection" ? "✂" : imageMimeType(attachment.path) ? "🖼" : "📄"}
-											<span class="attachment-chip-label">{attachmentLabel(attachment)}</span>
-										</button>
-									</span>
+									<AttachmentChip key={attachment.id} attachment={attachment} onOpen={item => postMessage({ type: "openAttachment", attachment: item })} />
 								))}
 							</div>
 						) : null}
 					</div>
 				</div>
+				{running && isLast ? <WorkingRow detail={runDetail} since={message.createdAt} /> : null}
 			</>
 		);
 	}
@@ -207,26 +202,26 @@ function MessageView({ message, running, editing, compactionBoundary, isLast, au
 	// Copy takes the answer, not the notes written between tool calls before it.
 	const answerMarkdown = answerTexts.length > 0 ? answerTexts.map(entry => entry.text).join("\n\n") : text;
 
+	const written = [modelLabel, time].filter(Boolean).join(" · ");
+	const units = groupParts(message.parts);
+
 	return (
 		<>
 			{divider}
-			<div class="msg msg-assistant">
-				{groupParts(message.parts).map(unit => {
-					if (unit.kind === "tools") {
-						const rows = unit.parts.map(part => (
-							<ToolCallCard
-								key={part.callId}
-								name={part.name}
-								input={part.input}
-								result={results.get(part.callId)}
-								running={running}
+			<div class={`msg msg-assistant${isLast ? " msg-last" : ""}`}>
+				{units.map((unit, position) => {
+					if (unit.kind === "chain") {
+						return (
+							<ToolChain
+								key={`chain-${unit.index}`}
+								items={unit.items}
+								active={running && isLast && position === units.length - 1}
+								running={running && isLast}
+								results={results}
 								messageId={message.id}
 								store={store}
 							/>
-						));
-						return unit.parts.length > 1
-							? <div class="tool-group" key={`group-${unit.index}`}>{rows}</div>
-							: rows[0] ?? null;
+						);
 					}
 					const part = unit.part;
 					const index = unit.index;
@@ -235,14 +230,11 @@ function MessageView({ message, running, editing, compactionBoundary, isLast, au
 							if (answerFrom !== undefined && index >= answerFrom) {
 								return index === answerFrom ? (
 									<section key={index} class="msg-answer" aria-label="Answer">
-										<div class="msg-answer-label" aria-hidden="true">Answer</div>
 										{answerTexts.map(entry => <Markdown key={entry.index} text={entry.text} />)}
 									</section>
 								) : null;
 							}
 							return <Markdown key={index} text={part.text} />;
-						case "thinking":
-							return <ThinkingBlock key={index} part={part} index={index} messageId={message.id} store={store} />;
 						case "toolCall":
 							return (
 								<SubagentCard
@@ -260,8 +252,6 @@ function MessageView({ message, running, editing, compactionBoundary, isLast, au
 							return calls.has(part.callId)
 								? null
 								: <ToolResultCard key={index} part={part} messageId={message.id} store={store} />;
-						case "subagent":
-							return null;
 						case "notice":
 							if (part.limit) {
 								return (
@@ -279,6 +269,7 @@ function MessageView({ message, running, editing, compactionBoundary, isLast, au
 							}
 							return (
 								<div key={index} class={`msg-notice notice-${part.level}`}>
+									<Icon name={part.level === "info" ? "info" : part.level === "warning" ? "warning" : "cross"} size={13} />
 									{part.text}
 									{part.retryable && isLast && !running ? (
 										<button
@@ -293,24 +284,40 @@ function MessageView({ message, running, editing, compactionBoundary, isLast, au
 							);
 						case "compaction":
 							return <CompactionCard key={index} part={part} />;
+						default:
+							return null;
 					}
 				})}
+				{running && isLast ? <WorkingRow detail={runDetail} since={message.createdAt} /> : null}
 				{!(running && isLast) && message.parts.some(part => part.kind === "text") ? (
 					<div class="message-actions">
-						<button
-							type="button"
+						<CopyButton
+							icon="copy"
+							label="Copy"
 							title="Copy with formatting: Slack, mail and documents keep it, editors get Markdown"
-							onClick={() => feedback.copy({ plain: answerMarkdown, html: markdownToHtml(answerMarkdown) }, "rich")}
-						>
-							{copyLabel(feedback, "rich", "Copy")}
-						</button>
-						<button type="button" title="Copy the answer as Markdown" onClick={() => feedback.copy({ plain: answerMarkdown }, "markdown")}>
-							{copyLabel(feedback, "markdown", "Markdown")}
-						</button>
-						<button type="button" title="Copy the answer as plain text without formatting" onClick={() => feedback.copy({ plain: markdownToPlain(answerMarkdown) }, "plain")}>
-							{copyLabel(feedback, "plain", "Text")}
-						</button>
-						{time ? <span class="message-time" title={time}>{time}</span> : null}
+							state={feedback.key === "rich" ? feedback.state : "idle"}
+							onCopy={() => feedback.copy({ plain: answerMarkdown, html: markdownToHtml(answerMarkdown) }, "rich")}
+						/>
+						<CopyButton
+							icon="markdown"
+							label="Copy as Markdown"
+							title="Copy the answer as Markdown"
+							state={feedback.key === "markdown" ? feedback.state : "idle"}
+							onCopy={() => feedback.copy({ plain: answerMarkdown }, "markdown")}
+						/>
+						<CopyButton
+							icon="text"
+							label="Copy as plain text"
+							title="Copy the answer as plain text without formatting"
+							state={feedback.key === "plain" ? feedback.state : "idle"}
+							onCopy={() => feedback.copy({ plain: markdownToPlain(answerMarkdown) }, "plain")}
+						/>
+						{written ? (
+							<span class="message-time" title={written}>
+								{modelLabel ? <span class="message-model">{modelLabel}</span> : null}
+								{time ? <span>{time}</span> : null}
+							</span>
+						) : null}
 					</div>
 				) : null}
 			</div>
@@ -318,31 +325,94 @@ function MessageView({ message, running, editing, compactionBoundary, isLast, au
 	);
 }
 
-type PartUnit =
-	| { kind: "part"; index: number; part: ChatPart }
-	| { kind: "tools"; index: number; parts: ToolCallPart[] };
+/** The model is at work: shown under the newest message until the answer ends. */
+function WorkingRow({ detail, since }: { detail: string | undefined; since: number }) {
+	const elapsed = useNow(true) - since;
+	return (
+		<div class="msg-working">
+			<span class="working-dots" aria-hidden="true"><span /><span /><span /></span>
+			<span class="working-detail" role="status">{detail}</span>
+			{elapsed >= WORKING_TIME_FROM_MS ? <span class="working-time" aria-hidden="true">{formatDuration(elapsed)}</span> : null}
+		</div>
+	);
+}
 
-/** Consecutive tool calls share one list; the subagent card stays a card of its own. */
-function groupParts(parts: ChatPart[]): PartUnit[] {
-	const units: PartUnit[] = [];
-	let group: ToolCallPart[] | undefined;
-	for (let index = 0; index < parts.length; index += 1) {
-		const part = parts[index];
-		if (part.kind === "toolCall" && part.name !== SUBAGENT_TOOL_NAME) {
-			group ??= [];
-			group.push(part);
-			continue;
-		}
-		if (group) {
-			units.push({ kind: "tools", index: index - group.length, parts: group });
-			group = undefined;
-		}
-		units.push({ kind: "part", index, part });
-	}
-	if (group) {
-		units.push({ kind: "tools", index: parts.length - group.length, parts: group });
-	}
-	return units;
+/** A quick answer needs no clock. */
+const WORKING_TIME_FROM_MS = 5_000;
+
+interface CopyButtonProps {
+	icon: IconName;
+	label: string;
+	title: string;
+	state: "idle" | "copied" | "failed";
+	onCopy: () => void;
+}
+
+function CopyButton({ icon, label, title, state, onCopy }: CopyButtonProps) {
+	const result = state === "copied" ? "Copied" : state === "failed" ? "Copy failed" : undefined;
+	return (
+		<button type="button" class={`copy-${state}`} aria-label={result ?? label} title={result ?? title} onClick={onCopy}>
+			<Icon key={state} name={state === "copied" ? "check" : state === "failed" ? "exclamation" : icon} />
+		</button>
+	);
+}
+
+interface ToolChainProps {
+	items: ChainItem[];
+	/** The agent is still adding to it. */
+	active: boolean;
+	running: boolean;
+	results: ReadonlyMap<string, ToolResultPart>;
+	messageId: string;
+	store: ChatStore;
+}
+
+/**
+ * The work between two texts of an answer. Finished, it is one line that opens on demand; while the agent works its
+ * newest rows stay in view. Rows the user has opened are never folded away.
+ */
+function ToolChain({ items, active, running, results, messageId, store }: ToolChainProps) {
+	const [open, setOpen] = useState(false);
+	const [pinned, setPinned] = useState<number>();
+	const names = items.flatMap(item => item.part.kind === "toolCall" ? [item.part.name] : []);
+	const folded = foldedItems({ items: items.length, tools: names.length, active, open, pinned });
+	const errors = items.filter(item => item.part.kind === "toolCall" && results.get(item.part.callId)?.isError).length;
+	const summary = chainSummary(names);
+	const expanded = folded === 0;
+	const toggle = () => {
+		setOpen(!expanded);
+		setPinned(undefined);
+	};
+	return (
+		<div class="tool-chain">
+			{names.length > 1 && (!active || !expanded || open) ? (
+				<button type="button" class="tool-row-toggle tool-chain-head" aria-expanded={expanded} onClick={toggle}>
+					<span class="tool-row-glyph" aria-hidden="true"><Icon name="wrench" size={12} /></span>
+					<span class="tool-chain-count">{`${names.length} actions`}</span>
+					{errors > 0 ? <span class="tool-chain-errors">{`${errors} ${errors === 1 ? "error" : "errors"}`}</span> : null}
+					{summary ? <span class="tool-row-detail">{summary}</span> : null}
+					<Chevron open={expanded} class="tool-row-chevron" />
+				</button>
+			) : null}
+			{folded < items.length ? (
+				<div class={names.length > 1 ? "tool-group" : "tool-chain-plain"} onClickCapture={() => setPinned(value => value ?? folded)}>
+					{items.slice(folded).map(({ index, part }) => part.kind === "thinking"
+						? <ThinkingBlock key={index} part={part} index={index} messageId={messageId} store={store} />
+						: (
+							<ToolCallCard
+								key={part.callId}
+								name={part.name}
+								input={part.input}
+								result={results.get(part.callId)}
+								running={running}
+								messageId={messageId}
+								store={store}
+							/>
+						))}
+				</div>
+			) : null}
+		</div>
+	);
 }
 
 function firstTextLine(text: string): string {
@@ -370,6 +440,7 @@ function ThinkingBlock({ part, index, messageId, store }: { part: ThinkingPart; 
 	return (
 		<details class="msg-thinking" open={open} onToggle={event => setOpen((event.currentTarget as HTMLDetailsElement).open)}>
 			<summary>
+				<Chevron />
 				<span class="thinking-label">Thinking</span>
 				{progress ? <span class="thinking-progress" title={progress}>{progress}</span> : null}
 			</summary>
@@ -407,23 +478,47 @@ function CleaningCard({ part, cleaning }: { part: CompactionPart; cleaning: NonN
 		...(cleaning.summary ? [`${summarizedText(cleaning.summarizedMessages, part.trimmedTurn)} summarized`] : []),
 	].join(" · ");
 	return (
-		<div class="compaction-card">
-			<div class="compaction-line">
-				<span class="compaction-label">Context cleaned:</span>
-				{` ${removed || "older context shortened"} · ${formatTokens(part.tokensBefore)} → ${formatTokens(part.tokensAfter)} tokens, budget ${formatTokens(cleaning.budgetTokens)}`}
+		<CompactionDetails label="Context cleaned" part={part} fallback={cleaning.summary ? part.fallbackReason : undefined}>
+			<div class="compaction-text">
+				{`${removed || "older context shortened"} · budget ${formatTokens(cleaning.budgetTokens)}`}
 				{cleaning.summary ? <span class="compaction-method">{` (${compactionMethod(part)})`}</span> : null}
 			</div>
 			<div class="compaction-note">The full history stays in this chat; the model starts a new session from the cleaned one.</div>
-			{cleaning.summary && part.fallbackReason ? <div class="compaction-fallback">{`Fallback: ${part.fallbackReason}`}</div> : null}
 			{cleaning.summary ? <CompactionSummary part={part} /> : null}
-		</div>
+		</CompactionDetails>
+	);
+}
+
+interface CompactionDetailsProps {
+	label: string;
+	part: CompactionPart;
+	/** Why the preferred summary writer was not used; it also marks the closed line. */
+	fallback: string | undefined;
+	children: ComponentChildren;
+}
+
+/** One quiet line with the token change; what was removed and the summary open on demand. */
+function CompactionDetails({ label, part, fallback, children }: CompactionDetailsProps) {
+	return (
+		<details class="compaction-card">
+			<summary class="compaction-line">
+				<Chevron />
+				<span class="compaction-label">{label}</span>
+				<span class="compaction-tokens">{`${formatTokens(part.tokensBefore)} → ${formatTokens(part.tokensAfter)} tokens`}</span>
+				{fallback ? <span class="compaction-warning" role="img" aria-label="A fallback was used" title={`Fallback: ${fallback}`}><Icon name="warning" size={13} /></span> : null}
+			</summary>
+			<div class="compaction-body">
+				{children}
+				{fallback ? <div class="compaction-fallback">{`Fallback: ${fallback}`}</div> : null}
+			</div>
+		</details>
 	);
 }
 
 function CompactionSummary({ part }: { part: CompactionPart }) {
 	return (
 		<details class="compaction-summary">
-			<summary>Summary</summary>
+			<summary><Chevron />Summary</summary>
 			<Markdown text={part.summary} />
 			{part.requests?.length ? (
 				<div class="compaction-requests">
@@ -440,15 +535,13 @@ function CompactionCard({ part }: { part: CompactionPart }) {
 		return <CleaningCard part={part} cleaning={part.cleaning} />;
 	}
 	return (
-		<div class="compaction-card">
-			<div class="compaction-line">
-				<span class="compaction-label">Context compacted:</span>
-				{` ${summarizedText(part.summarizedMessages, part.trimmedTurn)} summarized · ${formatTokens(part.tokensBefore)} → ${formatTokens(part.tokensAfter)} tokens`}
+		<CompactionDetails label="Context compacted" part={part} fallback={part.fallbackReason}>
+			<div class="compaction-text">
+				{`${summarizedText(part.summarizedMessages, part.trimmedTurn)} summarized`}
 				<span class="compaction-method">{` (${compactionMethod(part)})`}</span>
 			</div>
-			{part.fallbackReason ? <div class="compaction-fallback">{`Fallback: ${part.fallbackReason}`}</div> : null}
 			<CompactionSummary part={part} />
-		</div>
+		</CompactionDetails>
 	);
 }
 
@@ -557,7 +650,7 @@ function ToolRow({ state, running, title, detail, summary, children }: ToolRowPr
 				<span class="tool-row-glyph" aria-hidden="true">{toolGlyph(state, running)}</span>
 				<span class="tool-row-title">{title}</span>
 				{detail ? <span class="tool-row-detail">{detail}</span> : null}
-				<span class="tool-row-chevron" aria-hidden="true">{open ? "▾" : "▸"}</span>
+				<Chevron open={open} class="tool-row-chevron" />
 			</button>
 			{open ? <div class="tool-row-body">{children}</div> : null}
 		</div>
@@ -566,12 +659,12 @@ function ToolRow({ state, running, title, detail, summary, children }: ToolRowPr
 
 function toolGlyph(state: ToolRowState, running: boolean): ComponentChildren {
 	if (state === "ok") {
-		return "✓";
+		return <Icon name="check" size={12} />;
 	}
 	if (state === "error") {
-		return "✗";
+		return <Icon name="cross" size={12} />;
 	}
-	return running ? <span class="tool-spinner" /> : "–";
+	return running ? <span class="tool-spinner" /> : <Icon name="minus" size={12} />;
 }
 
 function prettyInput(input: unknown): string {
@@ -643,11 +736,16 @@ function ToolResultDetails({ part, messageId, store, report, openByDefault }: To
 			open={open}
 			onToggle={event => setOpen((event.currentTarget as HTMLDetailsElement).open)}
 		>
-			<summary>{toolResultLabel(part, markdown)}</summary>
+			<summary><Chevron />{toolResultLabel(part, markdown)}</summary>
 			{markdown ? <div class="tool-report"><Markdown text={part.text} /></div> : <pre class="tool-output">{part.text}</pre>}
-			{part.images?.map((image, index) => (
-				<button type="button" class="tool-result-image" title="Open image" key={`${index}-${image.name ?? image.mimeType}`} onClick={() => postMessage({ type: "openToolImage", messageId, callId: part.callId, index })}>🖼 {image.name ?? image.mimeType} · {formatBytes(image.byteLength)}</button>
-			))}
+			{open ? part.images?.map((image, index) => (
+				<ChatImage
+					key={`${index}-${image.name ?? image.mimeType}`}
+					source={{ kind: "tool", messageId, callId: part.callId, index }}
+					label={image.name ?? "Image from the tool"}
+					title={`${image.name ?? image.mimeType} · ${formatBytes(image.byteLength)}`}
+				/>
+			)) : null}
 			{loading && part.preview ? <div class="part-loading">Loading full output…</div> : null}
 		</details>
 	);
@@ -760,7 +858,7 @@ function SubagentToolStep({ step }: { step: Extract<ChatSubagentStep, { kind: "t
 				<button type="button" class="subagent-step-toggle" aria-expanded={open} onClick={() => setOpen(value => !value)}>
 					<span class="subagent-step-name">{title}</span>
 					<span class="subagent-step-summary">{detail}</span>
-					<span class="subagent-step-chevron" aria-hidden="true">{open ? "▾" : "▸"}</span>
+					<Chevron open={open} class="subagent-step-chevron" />
 				</button>
 			) : (
 				<>
@@ -817,10 +915,10 @@ function subagentStatus(run: ChatSubagentRun | undefined, result: ToolResultPart
 function subagentGlyph(status: SubagentStatus): ComponentChildren {
 	switch (status) {
 		case "running": return <span class="tool-spinner" />;
-		case "done": return "✓";
-		case "failed": return "✗";
-		case "stopped": return "■";
-		default: return "–";
+		case "done": return <Icon name="check" size={12} />;
+		case "failed": return <Icon name="cross" size={12} />;
+		case "stopped": return <Icon name="stop" size={12} filled />;
+		default: return <Icon name="minus" size={12} />;
 	}
 }
 
@@ -860,7 +958,7 @@ function SubagentCard({ input, result, part, liveRun, running, messageId, store 
 					{model ? <span class="subagent-model">{model}</span> : null}
 					{description ? <span class="subagent-desc" title={description}>{description}</span> : null}
 					<span class="subagent-meta">{meta}</span>
-					<span class="subagent-chevron" aria-hidden="true">{open ? "▾" : "▸"}</span>
+					<Chevron open={open} class="subagent-chevron" />
 				</button>
 				{status === "running" && run && !run.remote ? (
 					<button

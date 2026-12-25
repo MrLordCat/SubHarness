@@ -34,6 +34,7 @@ import {
 	type ChatToolGroup,
 	type ChatToolImage,
 	type HostMessage,
+	type ChatImageSource,
 } from "../chat/shared/protocol";
 import { createChatToolSource, DENIED_TOOL_RESULT, type ChatToolSource } from "../chat/tool-executor";
 import { ASK_QUESTIONS_TOOL_NAME, createAskQuestionsTool, createTodoTool, TODO_TOOL_NAME } from "../chat/tools/interaction-tools";
@@ -580,7 +581,7 @@ function createHarness(
 	backend: FakeBackend,
 	tools?: ChatToolSource,
 	changes?: ChatChangeTrackerLike,
-	extra?: Pick<ChatControllerDeps, "prompt" | "compaction" | "abandonConversation" | "quota" | "accounts" | "log" | "confirm" | "notify" | "osNotify" | "alwaysAllow" | "attachments" | "memory" | "memoryStore" | "contextSettings" | "globalState" | "saveExport" | "openImage" | "openFileReference" | "terminals" | "now" | "setTimer" | "maxRequests" | "remoteInitBytes" | "subagentStandIn" | "subagentBlocked" | "subagentModels" | "remote" | "remoteTasks">,
+	extra?: Pick<ChatControllerDeps, "prompt" | "compaction" | "abandonConversation" | "quota" | "accounts" | "log" | "confirm" | "notify" | "osNotify" | "alwaysAllow" | "attachments" | "memory" | "memoryStore" | "contextSettings" | "globalState" | "saveExport" | "openImage" | "readImage" | "openFileReference" | "terminals" | "now" | "setTimer" | "maxRequests" | "remoteInitBytes" | "subagentStandIn" | "subagentBlocked" | "subagentModels" | "remote" | "remoteTasks">,
 ): Harness {
 	const store = new ChatSessionStore(root);
 	const state = new FakeMemento();
@@ -1439,6 +1440,43 @@ suite("chat controller", () => {
 		current.webview.receive({ type: "ready" });
 		await waitFor(() => current.webview.ofType("init").length === 1, "controller still responds");
 		assert.strictEqual(calls.length, 2);
+	});
+
+	test("loadImage answers with a tool's image, a file, or the reason there is none", async () => {
+		const backend = new FakeBackend([
+			progress => progress.report(new vscode.LanguageModelToolCallPart("call-img", "llamacpp_view", {})),
+			progress => progress.report(new vscode.LanguageModelTextPart("Seen.")),
+		]);
+		const data = Buffer.from([1, 2, 3]).toString("base64");
+		const reads: Array<[string, boolean]> = [];
+		const current = createHarness(root, backend, fakeTools(() => ({ text: "Image", isError: false, images: [{ mimeType: "image/png", data, byteLength: 3, name: "a.png" }] })).executor, undefined, {
+			readImage: async (target, workspaceOnly) => {
+				reads.push([target, workspaceOnly]);
+				if (target === "broken.png") {
+					throw new Error("disk failed");
+				}
+				return { image: { mimeType: "image/png", data: "AAAA" } };
+			},
+		});
+		harness = current;
+		current.webview.receive({ type: "send", text: "Look" });
+		await waitFor(() => current.webview.ofType("partAdded").some(item => item.part.kind === "toolResult"), "tool result");
+		const messageId = current.webview.ofType("partAdded").find(item => item.part.kind === "toolResult")?.messageId ?? "";
+		const load = async (source: ChatImageSource): Promise<unknown> => {
+			const before = current.webview.ofType("imageLoaded").length;
+			current.webview.receive({ type: "loadImage", source });
+			await waitFor(() => current.webview.ofType("imageLoaded").length > before, "image answer");
+			return current.webview.ofType("imageLoaded").at(-1);
+		};
+		const tool: ChatImageSource = { kind: "tool", messageId, callId: "call-img", index: 0 };
+		assert.deepStrictEqual(await load(tool), { type: "imageLoaded", source: tool, openable: true, image: { mimeType: "image/png", data } });
+		const missing: ChatImageSource = { ...tool, index: 1 };
+		assert.deepStrictEqual(await load(missing), { type: "imageLoaded", source: missing, openable: true, reason: "The image is no longer kept." });
+		const file: ChatImageSource = { kind: "file", target: "shots/a.png" };
+		assert.deepStrictEqual(await load(file), { type: "imageLoaded", source: file, openable: true, image: { mimeType: "image/png", data: "AAAA" } });
+		const broken: ChatImageSource = { kind: "file", target: "broken.png" };
+		assert.deepStrictEqual(await load(broken), { type: "imageLoaded", source: broken, openable: true, reason: "The image could not be read." });
+		assert.deepStrictEqual(reads, [["shots/a.png", false], ["broken.png", false]]);
 	});
 
 	test("openFileReference passes a valid target to the opener and survives failures", async () => {
@@ -2552,6 +2590,13 @@ suite("chat controller", () => {
 			{ type: "send", text: "   " },
 			{ type: "selectModel" },
 			{ type: "loadToolResult", messageId: "m1" },
+			{ type: "loadImage" },
+			{ type: "searchFiles", query: "a" },
+			{ type: "searchFiles", query: "x".repeat(201), seq: 1 },
+			{ type: "loadImage", source: { kind: "file" } },
+			{ type: "loadImage", source: { kind: "attachment", uri: "" } },
+			{ type: "loadImage", source: { kind: "file", target: "" } },
+			{ type: "loadImage", source: { kind: "tool", messageId: "m1", callId: "c1", index: -1 } },
 			{ type: "loadPartText", messageId: "m1" },
 			{ type: "loadPartText", messageId: "m1", index: -1 },
 			{ type: "loadPartText", messageId: "m1", index: 1.5 },
@@ -3695,6 +3740,81 @@ suite("chat controller", () => {
 
 		assert.deepStrictEqual(plans, []);
 		assert.deepStrictEqual(backend.requests[1].messages.map(messageText), ["First question", longReply, "Second question"]);
+	});
+
+	test("/compact cleans the chat at once, below its ceiling and with self-cleaning off", async () => {
+		const reply = "x".repeat(40_000);
+		const backend = new FakeBackend([
+			...Array.from({ length: 6 }, (): Round => progress => progress.report(new vscode.LanguageModelTextPart(reply))),
+			progress => progress.report(new vscode.LanguageModelTextPart("done")),
+		]);
+		const current = createHarness(root, backend, undefined, undefined, {
+			compaction: { summarize: async () => ({ summary: "MANUAL SUMMARY", method: "deepseek" }), limits: () => ({ triggerTokens: 1_000_000, targetTokens: 1_000_000 }), cleaningBudget: () => 0 },
+		});
+		harness = current;
+		const finished = (): number => current.webview.ofType("run").filter(message => !message.run.running).length;
+		const last = () => current.webview.ofType("messageAdded").at(-1)?.message;
+		for (let turn = 1; turn <= 6; turn++) {
+			current.webview.receive({ type: "send", text: `Question ${turn}` });
+			await waitFor(() => finished() === turn, `turn ${turn}`);
+		}
+		current.webview.receive({ type: "compactChat" });
+		await waitFor(() => finished() >= 7, "compacted");
+		const answer = last();
+		assert.ok(answer);
+		assert.strictEqual(answer.modelId, undefined, "the chat still knows which model answered last");
+		const part = current.webview.ofType("partAdded").filter(event => event.messageId === answer.id).map(event => event.part).at(-1);
+		assert.ok(part?.kind === "compaction" && part.cleaning?.summary && part.tokensAfter < part.tokensBefore / 2, JSON.stringify(part)?.slice(0, 300));
+		assert.strictEqual(backend.requests.length, 6, "no request to the chat model");
+
+		current.webview.receive({ type: "send", text: "Go on" });
+		await waitFor(() => backend.requests.length === 7, "next request");
+		assert.strictEqual(backend.requests[6].options.modelOptions?._aabHistoryReset, true, "the provider starts from the cleaned history");
+		assert.strictEqual(messageText(backend.requests[6].messages[0]), compactionSummaryText(part));
+		const sent = backend.requests[6].messages.map(messageText);
+		assert.ok(!sent.includes("Question 1") && sent.includes("Question 6"));
+		await waitFor(() => finished() >= 8, "last turn");
+
+		await current.store.flush();
+		const stored = await new ChatSessionStore(root).load(current.state.get<string>(ACTIVE_SESSION_KEY) ?? "");
+		assert.deepStrictEqual(stored.find(message => message.id === answer.id)?.parts.map(item => item.kind), ["compaction"], "kept with the chat, and not as an interrupted answer");
+	});
+
+	test("/compact says when there is nothing to gain, and does nothing in an empty chat", async () => {
+		const backend = new FakeBackend([progress => progress.report(new vscode.LanguageModelTextPart("short"))]);
+		const current = createHarness(root, backend, undefined, undefined, {
+			compaction: { summarize: async () => { throw new Error("not needed"); }, limits: () => ({ triggerTokens: 1_000_000, targetTokens: 1_000_000 }) },
+		});
+		harness = current;
+		current.webview.receive({ type: "ready" });
+		await waitFor(() => current.webview.ofType("init").length === 1, "init");
+		current.webview.receive({ type: "compactChat" });
+		current.webview.receive({ type: "send", text: "Hi" });
+		await waitFor(() => current.webview.ofType("run").some(message => !message.run.running), "turn");
+		assert.strictEqual(current.webview.ofType("messageAdded").length, 2, "nothing was added to the empty chat");
+		current.webview.receive({ type: "compactChat" });
+		await waitFor(() => current.webview.ofType("partAdded").some(event => event.part.kind === "notice" && event.part.text.startsWith("Nothing to compact")), "notice");
+	});
+
+	test("searchFiles answers with its own number, and with no files when the search fails", async () => {
+		const attachments = Object.assign(new FakeAttachments(), {
+			search: async (query: string) => {
+				if (query === "bad") {
+					throw new Error("search failed");
+				}
+				return [{ path: `src/${query}.ts`, uri: `file:///src/${query}.ts` }];
+			},
+		});
+		const current = createHarness(root, new FakeBackend(), undefined, undefined, { attachments });
+		harness = current;
+		current.webview.receive({ type: "searchFiles", query: "app", seq: 4 });
+		await waitFor(() => current.webview.ofType("fileMatches").length === 1, "files");
+		current.webview.receive({ type: "searchFiles", query: "bad", seq: 5 });
+		await waitFor(() => current.webview.ofType("fileMatches").length === 2, "failed search");
+		assert.deepStrictEqual(current.webview.ofType("fileMatches"), [
+			{ type: "fileMatches", seq: 4, files: [{ path: "src/app.ts", uri: "file:///src/app.ts" }] },
+			{ type: "fileMatches", seq: 5, files: [] },
+		]);
 	});
 
 	test("cleans an oversized running turn before the next tool round", async () => {
@@ -6161,6 +6281,57 @@ suite("chat controller remote viewers", () => {
 		const result = current.webview.ofType("partAdded").map(message => message.part).find(part => part.kind === "toolResult" && part.callId === "remote-task");
 		assert.ok(result && result.kind === "toolResult" && /Remote is off in this window/.test(result.text));
 		assert.strictEqual(calls, 0);
+	});
+
+	test("a viewer's image request reads only the window's folders and only that viewer gets it", async () => {
+		const reads: Array<[string, boolean]> = [];
+		const current = start(new FakeBackend([textRound("first")]), undefined, {
+			readImage: async (target, workspaceOnly) => { reads.push([target, workspaceOnly]); return { reason: "The image is not in that window's folders." }; },
+		});
+		const { shared } = await sharedAndLocal(current);
+		const viewer = new FakeRemoteViewer();
+		const connection = current.controller.connectRemote(viewer);
+		try {
+			assert.strictEqual(await connection.subscribe(shared), true);
+			const source: ChatImageSource = { kind: "file", target: "C:/Users/me/private.png" };
+			assert.strictEqual(await connection.handle({ type: "loadImage", source }), true);
+			await waitFor(() => viewer.ofType("imageLoaded").length === 1, "answer");
+			assert.deepStrictEqual(viewer.ofType("imageLoaded"), [{ type: "imageLoaded", source, openable: false, reason: "The image is not in that window's folders." }]);
+			assert.deepStrictEqual(reads, [["C:/Users/me/private.png", true]]);
+			assert.strictEqual(current.webview.ofType("imageLoaded").length, 0);
+		} finally {
+			connection.dispose();
+		}
+	});
+
+	test("a viewer sees attached pictures only when its chat names them", async () => {
+		const attachments = new FakeAttachments();
+		const shot: ChatAttachment = { id: "a1", kind: "file", path: "shot.png", uri: "file:///c%3A/tmp/shot.png" };
+		attachments.contents = [{ attachment: shot, image: { mimeType: "image/png", data: "AAAA", byteLength: 3 } }];
+		const current = start(new FakeBackend([textRound("first"), textRound("second")]), undefined, { attachments });
+		const { shared } = await sharedAndLocal(current);
+		await current.store.flush();
+		current.webview.receive({ type: "openSession", sessionId: shared });
+		await waitFor(() => current.webview.ofType("init").at(-1)?.session.id === shared, "shared chat open");
+		current.webview.receive({ type: "send", text: "look", attachments: [shot] });
+		await waitFor(() => current.webview.ofType("messageAdded").some(item => item.message.attachments?.[0]?.uri === shot.uri), "sent");
+		await waitFor(() => current.webview.ofType("run").at(-1)?.run.running === false, "turn done");
+		const viewer = new FakeRemoteViewer();
+		const connection = current.controller.connectRemote(viewer);
+		try {
+			assert.strictEqual(await connection.subscribe(shared), true);
+			const reads = attachments.reads.length;
+			const source: ChatImageSource = { kind: "attachment", uri: shot.uri };
+			await connection.handle({ type: "loadImage", source });
+			await waitFor(() => viewer.ofType("imageLoaded").length === 1, "picture");
+			assert.deepStrictEqual(viewer.ofType("imageLoaded")[0], { type: "imageLoaded", source, openable: false, image: { mimeType: "image/png", data: "AAAA" } });
+			await connection.handle({ type: "loadImage", source: { kind: "attachment", uri: "file:///c%3A/private.png" } });
+			await waitFor(() => viewer.ofType("imageLoaded").length === 2, "refusal");
+			assert.strictEqual(viewer.ofType("imageLoaded")[1].image, undefined);
+			assert.strictEqual(attachments.reads.length, reads + 1, "the other file was never read");
+		} finally {
+			connection.dispose();
+		}
 	});
 
 	test("a refused command is logged once per viewer and type", async () => {

@@ -7,6 +7,7 @@ import {
 	type ChatChangeSet,
 	type ChatContextSettings,
 	type ChatDraft,
+	type ChatFileMatch,
 	type ChatMemoryEntry,
 	type ChatMessage,
 	type ChatModelGroup,
@@ -27,6 +28,7 @@ import {
 } from "../shared/protocol";
 import { latestTodoList } from "../shared/todo";
 import { postMessage } from "./api";
+import { images } from "./image-cache";
 
 const HOST_MESSAGE_TYPES = new Set([
 	"init",
@@ -53,7 +55,10 @@ const HOST_MESSAGE_TYPES = new Set([
 	"questionsResolved",
 	"toolResultFull",
 	"partTextFull",
+	"imageLoaded",
+	"fileMatches",
 	"subagent",
+	"subagents",
 	"activity",
 	"attachmentsAdded",
 	"queued",
@@ -159,7 +164,11 @@ export class ChatStore {
 	/** Subagents kept open in the shown chat; the panel above the input lists them. */
 	openSubagents: ChatOpenSubagent[] = [];
 	run: ChatRunState = { running: false };
+	/** The chat is open on a phone or in a browser, away from the window's files and panels. */
+	remote = false;
 	latestUsage: ChatUsage | undefined;
+	/** The newest answer to an `@` search. */
+	fileMatches: { seq: number; files: ChatFileMatch[] } | undefined;
 
 	private readonly versions = new Map<string, number>();
 	private readonly messageById = new Map<string, ChatMessage>();
@@ -375,6 +384,7 @@ export class ChatStore {
 				// Another chat: the old one's pending draft goes out first, then the new one's comes in.
 				if (update.session.id !== this.draftSessionId) {
 					this.flushDraft();
+					images.clear();
 					this.draftSessionId = update.session.id;
 					this.replaceDraft(update.draft);
 				}
@@ -521,8 +531,17 @@ export class ChatStore {
 				}
 				return;
 			}
+			case "imageLoaded":
+				images.receive(update.source, update, update.openable);
+				return;
+			case "fileMatches":
+				this.fileMatches = { seq: update.seq, files: update.files };
+				return;
 			case "partAdded":
 				applyHostUpdate(this.messages, update);
+				if (update.part.kind === "compaction" && update.part.cleaning) {
+					this.latestUsage = { promptTokens: update.part.tokensAfter };
+				}
 				if (update.part.kind === "subagent") {
 					this.liveSubagentRuns.delete(update.part.callId);
 				}
@@ -593,6 +612,12 @@ export class ChatStore {
 			const message = this.messages[index];
 			if (message.role === "assistant" && message.usage) {
 				latest = message.usage;
+				break;
+			}
+			// Cleaned by /compact, or before a request that has not reported yet.
+			const cleaned = [...message.parts].reverse().find(part => part.kind === "compaction" && part.cleaning);
+			if (cleaned?.kind === "compaction") {
+				latest = { promptTokens: cleaned.tokensAfter };
 				break;
 			}
 		}

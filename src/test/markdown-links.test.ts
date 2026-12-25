@@ -2,6 +2,7 @@ import * as assert from "node:assert";
 import * as vscode from "vscode";
 import {
 	ChatMarkdownLinkStream,
+	createFileLinkResolver,
 	sanitizeChatMarkdown,
 	type LinkResolver,
 } from "../providers/markdown-links";
@@ -110,6 +111,17 @@ suite("Chat markdown links", () => {
 		);
 	});
 
+	test("an image of an existing file stays an image", () => {
+		assert.strictEqual(sanitizeChatMarkdown("![report](docs/report.md)", resolver), `!${fileLink("report", REPORT)}`);
+	});
+
+	test("network paths are never checked on disk", () => {
+		const resolve = createFileLinkResolver([ROOT]);
+		for (const target of ["\\\\server\\share\\a.png", "//server/share/a.png", "/\\server/share/a.png"]) {
+			assert.strictEqual(resolve(target), undefined);
+		}
+	});
+
 	test("plain text is returned without work", () => {
 		const text = "No links here, only prose and a [bracket].";
 		assert.strictEqual(sanitizeChatMarkdown(text, resolver), text);
@@ -132,6 +144,13 @@ suite("Chat markdown link stream", () => {
 		assert.strictEqual(collect([text.slice(0, 9), text.slice(9, 30), text.slice(30)]), expected);
 		// One character per delta is the worst case.
 		assert.strictEqual(collect([...text]), expected);
+	});
+
+	test("an image split across deltas keeps its mark", () => {
+		const text = "Look! ![report](docs/report.md) done!";
+		const expected = `Look! !${fileLink("report", REPORT)} done!`;
+		assert.strictEqual(collect([...text]), expected);
+		assert.strictEqual(collect([text]), expected);
 	});
 
 	test("ordinary prose is released immediately", () => {

@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "preact/hooks";
 import type { ChatThinkingOptions } from "../shared/protocol";
+import { thinkingBars } from "./format";
+import { Icon, LevelBars } from "./icons";
 import { popupPlacement, useDismiss, useKeepInView } from "./popup";
 
 interface ThinkingPickerProps {
@@ -102,10 +104,12 @@ export function ThinkingPicker({ thinking, selected, onSelect }: ThinkingPickerP
 				class="picker-trigger"
 				aria-haspopup="listbox"
 				aria-expanded={open}
+				aria-label={`Thinking level: ${selectedIndex >= 0 ? activeLabel : "Default"}`}
 				title={selectedIndex >= 0 ? `Thinking: ${thinking.levels[selectedIndex].label}` : "Thinking: Default"}
 				onClick={() => (open ? setOpen(false) : openPopup())}
 			>
-				<span class="picker-trigger-name">{activeLabel}</span>
+				<LevelBars level={thinkingBars(effective)} />
+				<span class="picker-trigger-name composer-wide">{activeLabel}</span>
 			</button>
 			{open ? (
 				<div
@@ -116,6 +120,7 @@ export function ThinkingPicker({ thinking, selected, onSelect }: ThinkingPickerP
 					tabIndex={-1}
 					onKeyDown={onPopupKeyDown}
 				>
+					<div class="picker-title" aria-hidden="true">Thinking level</div>
 					{thinking.levels.map((level, index) => (
 						<div
 							key={level.value}
@@ -125,11 +130,12 @@ export function ThinkingPicker({ thinking, selected, onSelect }: ThinkingPickerP
 							aria-selected={level.value === effective}
 							onClick={() => choose(level.value)}
 						>
+							<LevelBars level={thinkingBars(level.value)} />
 							<span class="thinking-option-text">
 								<span class="thinking-option-label">{level.label}</span>
 								{level.description ? <span class="thinking-option-desc">{level.description}</span> : null}
 							</span>
-							<span class="picker-option-check" aria-hidden="true">{level.value === effective ? "✓" : ""}</span>
+							<span class="picker-option-check" aria-hidden="true">{level.value === effective ? <Icon name="check" /> : null}</span>
 						</div>
 					))}
 				</div>

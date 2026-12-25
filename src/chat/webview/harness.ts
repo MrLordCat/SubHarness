@@ -169,6 +169,7 @@ const harnessTheme = HARNESS_THEMES[themeKey];
 for (const [key, value] of Object.entries({ ...HARNESS_FONTS, ...harnessTheme.colors })) {
 	document.documentElement.style.setProperty(`--vscode-${key}`, value);
 }
+document.documentElement.dataset.accent = harnessParams.get("accent") === "theme" ? "theme" : "nodividin";
 document.body.classList.add(harnessTheme.kind);
 if (harnessTheme.kind === "vscode-high-contrast-light") {
 	document.body.classList.add("vscode-high-contrast");
@@ -338,12 +339,30 @@ function handleWebviewMessage(message: WebviewMessage): void {
 		case "addAttachments":
 			emitDroppedAttachments(message.uris, message.target);
 			break;
+		case "searchFiles": {
+			const paths = ["src/chat/webview/composer.tsx", "src/chat/webview/composer-menu.tsx", "src/chat/webview/composer-tokens.ts", "src/chat/webview/composer-actions.ts", "docs/CHAT.md", "README.md"];
+			emit({ type: "fileMatches", seq: message.seq, files: paths.filter(path => path.toLowerCase().includes(message.query.toLowerCase())).map(path => ({ path, uri: `file:///${path}` })) });
+			break;
+		}
+		case "compactChat":
+			console.info("harness: compact");
+			break;
 		case "pasteFiles":
 			emitDroppedAttachments(message.files.map(file => file.name), message.target);
 			break;
 		case "openFileReference":
 			console.info(`harness: open file ${message.target}`);
 			break;
+		case "loadImage": {
+			const { source } = message;
+			if (source.kind === "file" && source.target.includes("missing")) {
+				emit({ type: "imageLoaded", source, openable: true, reason: "The image file was not found." });
+				break;
+			}
+			const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="700"><rect width="1200" height="700" fill="#507d68"/><rect x="60" y="60" width="1080" height="580" rx="24" fill="#f2f7f4"/><text x="120" y="380" font-size="90" font-family="sans-serif" fill="#1a221d">Screenshot</text></svg>`;
+			setTimeout(() => emit({ type: "imageLoaded", source, openable: true, image: { mimeType: "image/svg+xml", data: btoa(svg) } }), 60);
+			break;
+		}
 		case "openToolImage":
 			console.info(`harness: open image ${message.messageId} ${message.callId} ${message.index}`);
 			break;
@@ -715,6 +734,7 @@ function emitPickerAttachments(target?: ChatAttachmentTarget): void {
 		type: "attachmentsAdded",
 		...(target ? { target } : {}),
 		attachments: [
+			{ id: `attachment-${nextId++}`, kind: "file", path: "artifacts/shot.png", uri: "file:///artifacts/shot.png" },
 			{
 				id: `attachment-${nextId++}`,
 				kind: "file",
@@ -1106,6 +1126,11 @@ function createMessages(count: number): ChatMessage[] {
 	const attachedFile = result[2];
 	if (attachedFile?.role === "user") {
 		attachedFile.attachments = [{
+			id: "message-attachment-image",
+			kind: "file",
+			path: "artifacts/shot.png",
+			uri: "file:///artifacts/shot.png",
+		}, {
 			id: "message-attachment-file",
 			kind: "file",
 			path: "src/chat/webview/store.ts",
@@ -1332,6 +1357,9 @@ function assistantMarkdown(index: number, random: () => number): string {
 		"| Metric | Budget | Notes |\n| --- | ---: | --- |\n| Typing latency | 16 ms | measured with **long** messages |\n| Rendered messages | ~20 | `OVERSCAN` keeps a margin |\n| Estimates | 80 px | |\n\n- [x] Tables copy as cells\n- [ ] Selection toolbar",
 		"1. First step\n2. Second step\n   - nested bullet\n   - another bullet\n3. Third step",
 	];
+	if (harnessParams.get("images") === "1" && index % 8 === 7) {
+		return "Before and after:\n\n![The narrow panel](artifacts/after.png)\n\n![Lost shot](artifacts/missing.png)\n\n![A chart on the web](https://example.com/chart.png)\n\nThe same file as a link: [after.png](artifacts/after.png).";
+	}
 	const sample = samples[Math.floor(index / 2) % samples.length];
 	if (index % 13 === 3) {
 		return `${sample}\n\nA little extra text to vary the measured height: ${"word ".repeat(Math.floor(random() * 40) + 5)}`;

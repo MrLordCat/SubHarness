@@ -1,4 +1,5 @@
 import type { ChatQueuedMessage } from "../shared/protocol";
+import { Icon } from "./icons";
 
 interface QueuedMessagesProps {
 	queued: ChatQueuedMessage[];
@@ -25,7 +26,7 @@ export function QueuedMessages({ queued, onRemove }: QueuedMessagesProps) {
 						title="Remove"
 						onClick={() => onRemove(message.id)}
 					>
-						×
+						<Icon name="cross" size={12} />
 					</button>
 				</div>
 			))}

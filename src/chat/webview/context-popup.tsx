@@ -1,14 +1,19 @@
 import { useCallback, useEffect, useRef, useState } from "preact/hooks";
 import type { ChatContextSettings, ChatContextSettingsChange, ChatModelGroup } from "../shared/protocol";
 import { postMessage } from "./api";
-import { formatTokens } from "./format";
+import { formatFraction, formatTokens, type CacheHitLabel } from "./format";
+import { ContextRing } from "./icons";
 import { popupPlacement, useDismiss, useKeepInView } from "./popup";
 
 interface ContextIndicatorProps {
 	/** Prompt tokens of the last request over the model window, once both are known. */
 	context: string | undefined;
+	/** Prompt cache hits of the selected model, named in the popup. */
+	cache?: CacheHitLabel;
+	/** Share of the model window, drawn as a ring. */
+	fraction?: number;
 	title?: string;
-	/** Absent when the host offers no settings; the indicator is then plain text. */
+	/** Absent when the host offers no settings; the popup then shows only the numbers. */
 	settings: ChatContextSettings | undefined;
 	/** The models that may write the compaction summary. */
 	models?: readonly ChatModelGroup[];
@@ -20,8 +25,8 @@ const SUMMARY_CHAT = "chat";
 
 const SLIDER_STEP = 1_024;
 
-/** The context indicator; a click opens the shared-context and model-switch sliders. */
-export function ContextIndicator({ context, settings, models = [], title = "Prompt tokens / context window" }: ContextIndicatorProps) {
+/** The context indicator; a click opens the exact numbers, the shared-context and the model-switch sliders. */
+export function ContextIndicator({ context, cache, fraction, settings, models = [], title = "Prompt tokens / context window" }: ContextIndicatorProps) {
 	const [open, setOpen] = useState(false);
 	const [placement, setPlacement] = useState<"above" | "below">("above");
 	// Values while a slider is dragged; they are saved when it is released.
@@ -41,21 +46,9 @@ export function ContextIndicator({ context, settings, models = [], title = "Prom
 		}
 	}, [settings?.shared, settings?.switchTokens]);
 
-	if (!settings) {
-		return context ? <span class="context-indicator" title={title}>{context}</span> : null;
+	if (!settings && !context) {
+		return null;
 	}
-
-	const save = (change: ChatContextSettingsChange) => postMessage({ type: "saveContextSettings", change });
-	// Until Codex reports a window the slider value applies, so it stays editable.
-	const following = settings.followCodex && settings.codexWindow !== undefined;
-	const sharedShown = following ? settings.codexWindow ?? shared : shared;
-	// A chosen model no longer listed (its provider is off) stays selectable, so the choice is not lost silently.
-	const summaryModel = settings.compactionModel;
-	const summaryListed = summaryModel === SUMMARY_AUTO || summaryModel === SUMMARY_CHAT
-		|| models.some(group => group.models.some(model => model.id === summaryModel));
-	const codexLabel = settings.codexWindow === undefined
-		? "no Codex Sol window known yet"
-		: `${formatTokens(settings.codexWindow)}${settings.codexModel ? `, ${settings.codexModel}` : ""}`;
 	const onKeyDown = (event: KeyboardEvent) => {
 		if (event.key !== "Escape" || !open) {
 			return;
@@ -73,7 +66,8 @@ export function ContextIndicator({ context, settings, models = [], title = "Prom
 				class="context-indicator context-trigger"
 				aria-haspopup="dialog"
 				aria-expanded={open}
-				title={`${title}. Click for the shared context and the model-switch limit.`}
+				aria-label={context ? `Context: ${context} tokens` : "Context"}
+				title={`${context ? `${context}. ` : ""}${title}${settings ? ". Click for the shared context and the model-switch limit." : ""}`}
 				onClick={() => {
 					if (open) {
 						setOpen(false);
@@ -83,11 +77,50 @@ export function ContextIndicator({ context, settings, models = [], title = "Prom
 					setOpen(true);
 				}}
 			>
-				{context ?? "Context"}
+				<ContextRing fraction={fraction ?? 0} />
+				{fraction === undefined ? null : <span class="composer-narrow">{formatFraction(fraction)}</span>}
+				<span class="composer-wide">{context ?? "Context"}</span>
 			</button>
 			{open ? (
-				<div ref={popupRef} class={`picker-popup context-popup picker-popup-${placement}`} role="dialog" aria-label="Context settings" tabIndex={-1}>
-					{context ? <div class="context-usage">{`Last request: ${context} tokens`}</div> : null}
+				<div ref={popupRef} class={`picker-popup context-popup picker-popup-${placement}`} role="dialog" aria-label="Context" tabIndex={-1}>
+					{context || cache ? (
+						<div class="context-usage">
+							{context ? <div>{`Last request: ${context} tokens${fraction === undefined ? "" : ` (${formatFraction(fraction)})`}`}</div> : null}
+							{cache ? <div class={`cache-${cache.level}`}>{cache.title}</div> : null}
+						</div>
+					) : null}
+					{settings ? (
+						<ContextSettings settings={settings} models={models} shared={shared} setShared={setShared} switchTokens={switchTokens} setSwitchTokens={setSwitchTokens} />
+					) : null}
+				</div>
+			) : null}
+		</div>
+	);
+}
+
+interface ContextSettingsProps {
+	settings: ChatContextSettings;
+	models: readonly ChatModelGroup[];
+	shared: number;
+	setShared: (value: number) => void;
+	switchTokens: number;
+	setSwitchTokens: (value: number) => void;
+}
+
+function ContextSettings({ settings, models, shared, setShared, switchTokens, setSwitchTokens }: ContextSettingsProps) {
+	const save = (change: ChatContextSettingsChange) => postMessage({ type: "saveContextSettings", change });
+	// Until Codex reports a window the slider value applies, so it stays editable.
+	const following = settings.followCodex && settings.codexWindow !== undefined;
+	const sharedShown = following ? settings.codexWindow ?? shared : shared;
+	// A chosen model no longer listed (its provider is off) stays selectable, so the choice is not lost silently.
+	const summaryModel = settings.compactionModel;
+	const summaryListed = summaryModel === SUMMARY_AUTO || summaryModel === SUMMARY_CHAT
+		|| models.some(group => group.models.some(model => model.id === summaryModel));
+	const codexLabel = settings.codexWindow === undefined
+		? "no Codex Sol window known yet"
+		: `${formatTokens(settings.codexWindow)}${settings.codexModel ? `, ${settings.codexModel}` : ""}`;
+	return (
+				<>
 					<div class="context-setting">
 						<div class="context-setting-head">
 							<span class="context-setting-label">Shared context</span>
@@ -156,8 +189,6 @@ export function ContextIndicator({ context, settings, models = [], title = "Prom
 									: "This model writes it, the chat model when it cannot; DeepSeek's API is not used."}
 						</div>
 					</div>
-				</div>
-			) : null}
-		</div>
+				</>
 	);
 }

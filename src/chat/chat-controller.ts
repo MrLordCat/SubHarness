@@ -9,7 +9,7 @@ import { RemotePreviewCache } from "./remote-preview-cache";
 import { buildRemotePreview } from "./remote-preview-text";
 import type { ChatWebviewBridge } from "./chat-view";
 import { accountlessModelId, compactChatHistory, COMPACTION_MODEL_CHAT, estimateTextTokens, pickLocalSummaryModel, planChatCompaction, previousModelId, withSummaryTimeout, type ChatCompactionLimits, type ChatSummarizer, type ChatSummaryWriter } from "./compaction";
-import { cleaningPaysOff, cleaningReplayTokens, CONTEXT_CLEANING_MIN_SAVING_RATIO, CONTEXT_CLEANING_REPLAY_RATIO, estimateRequestTokens, measuredTokenScale, modelCleaningBudget, planContextCleaning, providerTokenScale, staleOnlyCompaction, type ChatCleaningEvent } from "./context-cleaning";
+import { cleaningPaysOff, cleaningReplayTokens, CONTEXT_CLEANING_MAX_BUDGET, CONTEXT_CLEANING_MIN_SAVING_RATIO, CONTEXT_CLEANING_REPLAY_RATIO, estimateRequestTokens, measuredTokenScale, modelCleaningBudget, planContextCleaning, providerTokenScale, reportedTokenScale, staleOnlyCompaction, type ChatCleaningEvent } from "./context-cleaning";
 import { chatRequestBreakdown, type ChatRequestBreakdownEvent } from "./request-breakdown";
 import { activeCompaction, systemMessage, type ChatCompactionPart } from "./lm-messages";
 import { MEMORY_INDEX_ID, type ChatMemoryContext, type ChatMemorySource } from "./memory-context";
@@ -29,6 +29,7 @@ import {
 	appendChatText,
 	CHAT_MEMORY_CONTENT_MAX_CHARS,
 	CHAT_MEMORY_TITLE_MAX_CHARS,
+	FILE_QUERY_MAX_CHARS,
 	PASTED_FILE_MAX_BYTES,
 	PASTED_FILES_LIMIT,
 	WEBVIEW_THINKING_PREVIEW_CHARS,
@@ -43,6 +44,7 @@ import type {
 	ChatContextSettingsChange,
 	ChatContinuation,
 	ChatDraft,
+	ChatFileMatch,
 	ChatMemoryEntry,
 	ChatMemorySaveInput,
 	ChatMessage,
@@ -66,6 +68,8 @@ import type {
 	ChatSubagentRun,
 	ChatTextKind,
 	ChatToolGroup,
+	ChatImageAnswer,
+	ChatImageSource,
 	ChatToolImage,
 	ChatUsage,
 	ChatUsageTotals,
@@ -102,6 +106,8 @@ export interface ChatControllerDeps {
 	saveExport?: (suggestedName: string, content: string) => Promise<string | undefined>;
 	/** Opens an image of a tool result in VS Code; key names the message, call and image uniquely. */
 	openImage?: (image: { mimeType: string; data: string; name?: string }, key: string) => Promise<void>;
+	/** Reads an image file a message shows; workspaceOnly limits it to the workspace folders. */
+	readImage?: (target: string, workspaceOnly: boolean) => Promise<ChatImageAnswer>;
 	/** Opens a file or folder a message links to or names in inline code. */
 	openFileReference?: (target: string) => Promise<void>;
 	/** System prompt and per-turn host context; without it requests carry only the history. */
@@ -153,6 +159,8 @@ export interface ChatAttachmentsDeps {
 	savePasted?(files: readonly ChatPastedFile[]): Promise<ChatAttachment[]>;
 	read(attachments: readonly ChatAttachment[]): Promise<AttachmentContent[]>;
 	open(attachment: ChatAttachment): Promise<void>;
+	/** Workspace files for an `@` mention, best match first; an empty query lists the open files. */
+	search?(query: string): Promise<ChatFileMatch[]>;
 }
 
 export interface ChatContextSettingsSource {
@@ -221,6 +229,7 @@ const NO_MODEL_NOTICE = "No model is available. Configure a provider first.";
 const COMPACTING_DETAIL = "Compacting context…";
 const CLEANING_DETAIL = "Cleaning context…";
 const STOPPING_DETAIL = "Stopping…";
+const NOTHING_TO_COMPACT_NOTICE = "Nothing to compact: the context would not get noticeably smaller.";
 /** Longest file reference a message may ask to open. */
 const FILE_REFERENCE_MAX_CHARS = 2048;
 const SEND_ATTACHMENT_LIMIT = 20;
@@ -434,6 +443,8 @@ function readDrafts(value: unknown): Map<string, StoredDraft> {
 	return drafts;
 }
 
+const ATTACHMENT_URI_MAX_CHARS = 4_096;
+
 function asAttachment(value: unknown, allowText: boolean): ChatAttachment | undefined {
 	if (!isRecord(value) || typeof value.id !== "string" || typeof value.path !== "string" || typeof value.uri !== "string"
 		|| (value.kind !== "file" && value.kind !== "selection")) {
@@ -613,6 +624,11 @@ export function parseWebviewMessage(value: unknown): WebviewMessage | undefined 
 			return Array.isArray(value.uris) && value.uris.length <= ADD_ATTACHMENT_LIMIT && value.uris.every(uri => typeof uri === "string")
 				? { type: "addAttachments", uris: value.uris as string[], ...(value.target === "draft" || value.target === "edit" ? { target: value.target } : {}) }
 				: undefined;
+		case "searchFiles":
+			return typeof value.query === "string" && value.query.length <= FILE_QUERY_MAX_CHARS && typeof value.seq === "number" && Number.isSafeInteger(value.seq)
+				? { type: "searchFiles", query: value.query, seq: value.seq }
+				: undefined;
+		case "compactChat": return { type: "compactChat" };
 		case "pasteFiles": {
 			if (!Array.isArray(value.files) || value.files.length === 0 || value.files.length > PASTED_FILES_LIMIT) {
 				return undefined;
@@ -633,6 +649,26 @@ export function parseWebviewMessage(value: unknown): WebviewMessage | undefined 
 				&& typeof value.index === "number" && Number.isInteger(value.index) && value.index >= 0
 				? { type: "openToolImage", messageId: value.messageId, callId: value.callId, index: value.index }
 				: undefined;
+		case "loadImage": {
+			const image = value.source;
+			if (!isRecord(image)) {
+				return undefined;
+			}
+			if (image.kind === "file") {
+				return typeof image.target === "string" && image.target.length > 0 && image.target.length <= FILE_REFERENCE_MAX_CHARS
+					? { type: "loadImage", source: { kind: "file", target: image.target } }
+					: undefined;
+			}
+			if (image.kind === "attachment") {
+				return typeof image.uri === "string" && image.uri.length > 0 && image.uri.length <= ATTACHMENT_URI_MAX_CHARS
+					? { type: "loadImage", source: { kind: "attachment", uri: image.uri } }
+					: undefined;
+			}
+			return image.kind === "tool" && typeof image.messageId === "string" && typeof image.callId === "string"
+				&& typeof image.index === "number" && Number.isInteger(image.index) && image.index >= 0
+				? { type: "loadImage", source: { kind: "tool", messageId: image.messageId, callId: image.callId, index: image.index } }
+				: undefined;
+		}
 		case "openFileReference":
 			return typeof value.target === "string" && value.target.length > 0 && value.target.length <= FILE_REFERENCE_MAX_CHARS
 				? { type: "openFileReference", target: value.target }
@@ -1852,6 +1888,19 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 				}
 				return;
 			}
+			case "searchFiles": {
+				let files: ChatFileMatch[] = [];
+				try {
+					files = await this._deps.attachments?.search?.(message.query) ?? [];
+				} catch (error) {
+					this._log("chat.files.search_failed", { message: errorMessage(error) });
+				}
+				this._reply(source, { type: "fileMatches", seq: message.seq, files });
+				return;
+			}
+			case "compactChat":
+				await this._compactChat(await target());
+				return;
 			case "pasteFiles": {
 				const added = await this._deps.attachments?.savePasted?.(message.files) ?? [];
 				if (source.kind === "remote") {
@@ -1875,6 +1924,11 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 						this._log("chat.image.open_failed", { message: errorMessage(error) });
 					}
 				}
+				return;
+			}
+			case "loadImage": {
+				const answer = await this._loadImage(await target(), message.source, source);
+				this._reply(source, { type: "imageLoaded", source: message.source, openable: source.kind === "local", ...answer });
 				return;
 			}
 			case "openAttachment":
@@ -2273,6 +2327,86 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 		} finally {
 			runtime.busy = false;
 			this._deliverQueued(runtime);
+		}
+	}
+
+	/**
+	 * /compact: cleans the context now instead of at its ceiling. The result stands in an answer of its own without a
+	 * model, so the chat still knows which model answered last; the next request starts from the cleaned history.
+	 */
+	private async _compactChat(runtime: SessionRuntime | undefined): Promise<void> {
+		if (!runtime || runtime.busy || runtime.running || runtime.messages.length === 0) {
+			return;
+		}
+		runtime.busy = true;
+		const cts = new vscode.CancellationTokenSource();
+		runtime.preparing = cts;
+		let started = false;
+		try {
+			await this._ensureModels();
+			const modelId = this._modelFor(runtime);
+			const model = this._models.find(candidate => candidate.id === modelId);
+			if (!model) {
+				await this._appendErrorNotice(runtime);
+				return;
+			}
+			const history = runtime.messages.slice();
+			const message: ChatMessage = { id: randomUUID(), role: "assistant", turn: Math.max(1, maxTurn(history)), createdAt: Date.now(), parts: [] };
+			await this._appendMessage(runtime, message);
+			if (this._runtimes.get(runtime.meta.id) !== runtime) {
+				return;
+			}
+			const running: RunningTurn = { runtime, sessionId: runtime.meta.id, message, model, cts, persistedParts: 0, buffer: undefined, timer: undefined, detail: CLEANING_DETAIL };
+			runtime.running = running;
+			runtime.preparing = undefined;
+			started = true;
+			this._emit(runtime, { type: "run", run: this._runState(runtime) });
+			this._broadcastActivity();
+			runtime.completion = this._runCompaction(running, history);
+			await runtime.completion;
+		} finally {
+			if (!started) {
+				runtime.preparing = undefined;
+				cts.dispose();
+			}
+			runtime.busy = false;
+			this._deliverQueued(runtime);
+		}
+	}
+
+	private async _runCompaction(running: RunningTurn, history: readonly ChatMessage[]): Promise<void> {
+		const { runtime, model, cts } = running;
+		let notice: Extract<ChatPart, { kind: "notice" }> | undefined;
+		try {
+			const tools = this._deps.tools.tools;
+			const system = await this._systemPrompt({ subagents: tools.some(tool => tool.name === SUBAGENT_TOOL_NAME) });
+			const fixedTokens = requestFixedTokens(system, tools);
+			const added = await this._cleanContext(running, model, history, fixedTokens, { manual: true, scale: reportedTokenScale(history, fixedTokens) });
+			if (added.length === 0) {
+				notice = { kind: "notice", level: "info", text: NOTHING_TO_COMPACT_NOTICE };
+			}
+		} catch (error) {
+			if (!cts.token.isCancellationRequested) {
+				this._log("chat.cleaning.manual_failed", { message: errorMessage(error) });
+				notice = { kind: "notice", level: "error", text: `The context was not compacted: ${errorMessage(error)}` };
+			}
+		} finally {
+			if (cts.token.isCancellationRequested) {
+				notice = { kind: "notice", level: "info", text: "Stopped." };
+			}
+			if (runtime.running === running) {
+				runtime.running = undefined;
+			}
+			cts.dispose();
+			this._emit(runtime, { type: "run", run: { running: false } });
+			if (notice) {
+				this._addPart(running, notice);
+			}
+			await this._persistEnd(running);
+			if (runtime.meta.id !== this._activeId) {
+				runtime.finished = true;
+			}
+			this._broadcastActivity();
 		}
 	}
 
@@ -3435,17 +3569,19 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 	 * CONTEXT_CLEANING_TRIGGER_RATIO of the model's context window, or llamacpp.chatContextBudget when lower. A new
 	 * request is measured before it is sent, a running turn before each later tool round (`during`); then the summary
 	 * may also cover the answer's earlier rounds. The next request starts the provider's session again from the cleaned
-	 * history, so the cache is rebuilt once per cleaning.
+	 * history, so the cache is rebuilt once per cleaning. `during.manual` is /compact: it runs below the ceiling and
+	 * with self-cleaning turned off.
 	 */
 	private async _cleanContext(
 		running: RunningTurn,
 		model: vscode.LanguageModelChatInformation,
 		history: readonly ChatMessage[],
 		fixedTokens: number,
-		during?: { scale?: number },
+		during?: { scale?: number; manual?: boolean },
 	): Promise<ChatPart[]> {
 		const compaction = this._deps.compaction;
-		const budget = modelCleaningBudget(compaction?.cleaningBudget?.() ?? 0, model);
+		const configured = compaction?.cleaningBudget?.() ?? 0;
+		const budget = modelCleaningBudget(during?.manual && configured <= 0 ? CONTEXT_CLEANING_MAX_BUDGET : configured, model);
 		if (!compaction || budget <= 0) {
 			return [];
 		}
@@ -3454,7 +3590,7 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 		const plan = planContextCleaning(history, {
 			budgetTokens: budget, fixedTokens,
 			...(replayTokens !== undefined ? { replayTokens } : {}),
-			...(during ? { duringTurn: true, ...(during.scale !== undefined ? { scale: during.scale } : {}) } : {}),
+			...(during ? { duringTurn: true, ...(during.manual ? { manual: true } : {}), ...(during.scale !== undefined ? { scale: during.scale } : {}) } : {}),
 		});
 		if (!plan) {
 			return [];
@@ -3509,14 +3645,14 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 			}
 		}
 		part ??= plan.newStale > 0 || plan.newStaleMemoryIndex > 0 || plan.freshArguments.length > 0 ? staleOnlyCompaction(history, plan) : undefined;
-		if (!part || !cleaningPaysOff(part, budget)) {
+		if (!part || !cleaningPaysOff(part, during?.manual ? part.tokensBefore : budget)) {
 			if (during) {
 				// Every later round would plan the same cleaning again; it is retried once the chat grows by the saving it needs.
 				running.cleaningRetryAt = scaled(plan.tokensBefore) + Math.floor(budget * CONTEXT_CLEANING_MIN_SAVING_RATIO);
 			}
 			this._log("chat.cleaning.skipped", {
 				reason: part ? "small_saving" : "nothing_to_clean",
-				...(during ? { duringTurn: true } : {}),
+				...(during?.manual ? { manual: true } : during ? { duringTurn: true } : {}),
 				budget,
 				tokensBefore: scaled(plan.tokensBefore),
 				...(part ? { tokensAfter: part.tokensAfter } : {}),
@@ -3528,7 +3664,7 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 		running.cleaningRetryAt = undefined;
 		this._log("chat.cleaning.done", {
 			model: model.id,
-			...(during ? { duringTurn: true } : {}),
+			...(during?.manual ? { manual: true } : during ? { duringTurn: true } : {}),
 			budget,
 			scale: Number(plan.scale.toFixed(3)),
 			tokensBefore: part.tokensBefore,
@@ -4230,6 +4366,35 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 			entries,
 			...(failure === undefined ? {} : { notice: failure }),
 		};
+	}
+
+	/**
+	 * An image for a view of the chat. A viewer on another device gets files only from the workspace folders, and
+	 * attachments only when a message of its chat or its own upload names them.
+	 */
+	private async _loadImage(runtime: SessionRuntime | undefined, source: ChatImageSource, asker: ChatSource): Promise<ChatImageAnswer> {
+		if (source.kind === "attachment") {
+			const attachment: ChatAttachment | undefined = asker.kind === "local"
+				? { id: source.uri, kind: "file", path: source.uri, uri: source.uri }
+				: asker.client.uploads?.get(source.uri)
+					?? runtime?.messages.flatMap(message => message.attachments ?? []).find(item => item.kind === "file" && item.uri === source.uri);
+			const content = attachment ? (await this._deps.attachments?.read([attachment]))?.[0] : undefined;
+			return content?.image?.data
+				? { image: { mimeType: content.image.mimeType, data: content.image.data } }
+				: { reason: "The attached image could not be read." };
+		}
+		if (source.kind === "file") {
+			try {
+				return await this._deps.readImage?.(source.target, asker.kind === "remote") ?? { reason: "Images are not available here." };
+			} catch (error) {
+				this._log("chat.image.read_failed", { message: errorMessage(error) });
+				return { reason: "The image could not be read." };
+			}
+		}
+		const part = runtime?.messages.find(item => item.id === source.messageId)?.parts
+			.find(item => item.kind === "toolResult" && item.callId === source.callId);
+		const image = part?.kind === "toolResult" ? part.images?.[source.index] : undefined;
+		return image?.data ? { image: { mimeType: image.mimeType, data: image.data } } : { reason: "The image is no longer kept." };
 	}
 
 	private _sendFullToolResult(source: ChatSource, runtime: SessionRuntime | undefined, messageId: string, callId: string): void {

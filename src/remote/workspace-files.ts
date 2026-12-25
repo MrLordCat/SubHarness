@@ -21,13 +21,13 @@ const MARKDOWN = /\.(md|markdown|mdx)$/i;
 /** Bytes searched for a NUL, which marks a binary file. */
 const SNIFF_BYTES = 8_000;
 
-function inside(folder: string, target: string): boolean {
+export function insideFolder(folder: string, target: string): boolean {
 	const relative = path.relative(folder, target);
 	return relative.length > 0 && !relative.startsWith("..") && !path.isAbsolute(relative);
 }
 
 function folderOf(folders: readonly string[], target: string): string | undefined {
-	return folders.find(folder => inside(folder, target));
+	return folders.find(folder => insideFolder(folder, target));
 }
 
 /** The workspace path as the chat writes it: relative to its folder, forward slashes. */
@@ -99,7 +99,7 @@ async function read(folders: readonly string[], folder: string, file: string, li
 	// A link inside the workspace may point anywhere on the disk.
 	const real = await fs.realpath(file).catch(() => file);
 	const roots = await Promise.all(folders.map(root => fs.realpath(root).catch(() => root)));
-	if (!roots.some(root => inside(root, real))) {
+	if (!roots.some(root => insideFolder(root, real))) {
 		return { reason: "The file links to a place outside that window's folders." };
 	}
 	const handle = await fs.open(real, "r");

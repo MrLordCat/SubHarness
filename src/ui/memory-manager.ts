@@ -4,6 +4,7 @@ import * as vscode from "vscode";
 import { getCurrentWorkspaceScopeId } from "../memory/scope";
 import type { SharedMemoryEntry, SharedMemoryKind, SharedMemoryScope } from "../memory/types";
 import type { SharedMemoryService } from "../memory/shared-memory-service";
+import { followPageAccent, PAGE_SCRIPT, PAGE_STYLE, pageHtmlAttributes, pageIcon } from "./page-style";
 
 /**
  * Estimates the context tokens a memory entry contributes to a request.
@@ -61,6 +62,8 @@ export interface MemoryManagerRenderState {
 	entries: SharedMemoryEntry[];
 	editingId?: string;
 	currentWorkspaceScopeId?: string;
+	/** Result of the last action; the page is rebuilt after it, so a message alone would be lost. */
+	status?: string;
 }
 
 export function renderMemoryManagerHtml(state: MemoryManagerRenderState): string {
@@ -83,22 +86,19 @@ export function renderMemoryManagerHtml(state: MemoryManagerRenderState): string
 			&& entry.scopeId !== state.currentWorkspaceScopeId;
 		const filterBucket = entry.scope === "global" ? "global" : otherProject ? "other" : "current";
 		cards += '<article class="entry' + (expired ? " expired" : "") + '" data-scope="' + filterBucket + '">';
-		cards += '<div class="entry-head"><div class="entry-title">' + esc(entry.title) + '</div><div class="entry-actions">';
-		cards += '<button class="btn edit-btn" data-id="' + escAttr(entry.id) + '" type="button">Edit</button>';
-		cards += '<button class="btn danger delete-btn" data-id="' + escAttr(entry.id) + '" type="button">Delete</button>';
+		cards += '<div class="entry-head"><div class="entry-title">' + (entry.pinned ? '<span class="pin" title="Pinned">' + pageIcon("pin") + '</span>' : '') + esc(entry.title) + '</div><div class="entry-actions">';
+		cards += '<button class="btn quiet icon-button edit-btn" data-id="' + escAttr(entry.id) + '" type="button" title="Edit" aria-label="Edit">' + pageIcon("pencil") + '</button>';
+		cards += '<button class="btn danger quiet icon-button delete-btn" data-id="' + escAttr(entry.id) + '" type="button" title="Delete" aria-label="Delete">' + pageIcon("trash") + '</button>';
 		cards += '</div></div>';
-		cards += '<div class="badges"><span class="badge badge-kind">' + esc(entry.kind) + '</span>'
-			+ '<span class="badge badge-scope">' + esc(entry.scope + (entry.scopeId ? ":" + humanScopeLabel(entry.scope, entry.scopeId) : "")) + '</span>'
-			+ (otherProject ? '<span class="badge badge-expired">other project</span>' : '')
-			+ (entry.pinned ? '<span class="badge badge-pinned">pinned</span>' : '')
-			+ (expired ? '<span class="badge badge-expired">expired</span>' : '')
+		cards += '<div class="badges"><span class="badge accent">' + esc(entry.kind) + '</span>'
+			+ '<span class="badge">' + esc(entry.scope + (entry.scopeId ? ":" + humanScopeLabel(entry.scope, entry.scopeId) : "")) + '</span>'
+			+ (otherProject ? '<span class="badge warning">other project</span>' : '')
+			+ (expired ? '<span class="badge warning">expired</span>' : '')
+			+ entry.tags.map(tag => '<span class="tag">' + esc(tag) + '</span>').join("")
 			+ '</div>';
-		if (entry.tags.length > 0) {
-			cards += '<div class="tags">' + entry.tags.map(tag => '<span class="tag">' + esc(tag) + '</span>').join("") + '</div>';
-		}
 		cards += '<div class="content">' + esc(entry.content) + '</div>';
 		cards += '<div class="meta">~' + formatTokens(entryTokens) + ' tokens · updated ' + formatDate(entry.updatedAt)
-			+ (entry.sourceUrl ? ' · <a href="#" class="source-link" data-url="' + escAttr(entry.sourceUrl) + '">source</a>' : '')
+			+ (entry.sourceUrl ? ' · <a href="' + escAttr(entry.sourceUrl) + '">source</a>' : '')
 			+ (entry.expiresAt ? ' · expires ' + formatDate(entry.expiresAt) : '')
 			+ '</div>';
 		cards += '</article>';
@@ -141,74 +141,71 @@ export function renderMemoryManagerHtml(state: MemoryManagerRenderState): string
 	}
 
 	return `<!DOCTYPE html>
-<html lang="en">
+<html ${pageHtmlAttributes()}>
 <head>
 	<meta charset="UTF-8">
 	<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${'vscode-webview:'} 'unsafe-inline'; script-src 'nonce-${nonce}';">
 	<meta name="viewport" content="width=device-width, initial-scale=1.0">
 	<title>Shared Memory</title>
-	<style>
-		body { color: var(--vscode-foreground); background: var(--vscode-editor-background); font: var(--vscode-font-size) var(--vscode-font-family); padding: 18px 22px; max-width: 860px; margin: 0 auto; }
-		h1 { font-size: 20px; margin: 0 0 4px; }
-		.lead { color: var(--vscode-descriptionForeground); margin: 0 0 18px; }
-		.toolbar { display: flex; align-items: center; gap: 10px; margin-bottom: 14px; flex-wrap: wrap; }
-		.badge { display: inline-block; padding: 1px 7px; border-radius: 9px; font-size: 10px; font-weight: 600; margin-right: 5px; }
-		.badge-kind { background: rgba(55,148,255,.15); color: #7db9ff; }
-		.badge-scope { background: rgba(70,201,111,.14); color: #7de0a0; }
-		.badge-pinned { background: rgba(245,158,11,.16); color: #f6c45f; }
-		.badge-expired { background: rgba(239,98,98,.16); color: #ef8484; }
-		.entry { border: 1px solid var(--vscode-widget-border); background: var(--vscode-sideBar-background); border-radius: 7px; padding: 12px 14px; margin: 10px 0; }
-		.entry.expired { opacity: .6; }
-		.entry-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 6px; }
-		.entry-title { font-size: 14px; font-weight: 650; }
-		.entry-actions { display: flex; gap: 6px; }
-		.tags { margin: 6px 0 2px; }
-		.tag { display: inline-block; padding: 0 8px; border-radius: 9px; font-size: 10px; background: rgba(127,127,127,.14); margin-right: 4px; }
-		.content { margin: 8px 0; white-space: pre-wrap; word-break: break-word; line-height: 1.45; color: var(--vscode-foreground); }
-		.meta { color: var(--vscode-descriptionForeground); font-size: 11px; }
-		.empty { color: var(--vscode-descriptionForeground); padding: 18px 0; }
-		.card { border: 1px solid var(--vscode-widget-border); background: var(--vscode-sideBar-background); border-radius: 7px; padding: 14px 16px; margin: 12px 0; }
-		.card h2 { font-size: 14px; margin: 0 0 10px; }
-		label { display: block; margin: 8px 0; font-size: 12px; color: var(--vscode-descriptionForeground); }
-		input[type=text], textarea, select { width: 100%; box-sizing: border-box; margin-top: 3px; padding: 5px 8px; background: var(--vscode-input-background); color: var(--vscode-input-foreground); border: 1px solid var(--vscode-input-border); border-radius: 3px; font: inherit; }
-		.form-row { display: flex; gap: 12px; }
-		.form-row > label { flex: 1; }
-		.checkbox-label { display: flex; align-items: center; gap: 7px; }
-		.form-actions { display: flex; gap: 8px; margin-top: 12px; }
-		.btn { border: 0; padding: 5px 14px; border-radius: 3px; cursor: pointer; color: var(--vscode-button-secondaryForeground); background: var(--vscode-button-secondaryBackground); font: inherit; }
-		.btn:hover { background: var(--vscode-button-secondaryHoverBackground); }
-		.btn.primary { color: var(--vscode-button-foreground); background: var(--vscode-button-background); }
-		.btn.primary:hover { background: var(--vscode-button-hoverBackground); }
-		.btn.danger { color: #ffb4b4; background: rgba(239,98,98,.2); }
-		.btn.danger:hover { background: rgba(239,98,98,.32); }
-		.chips { display: inline-flex; gap: 5px; flex-wrap: wrap; }
-		.chip { border: 1px solid var(--vscode-widget-border); background: transparent; color: var(--vscode-descriptionForeground); padding: 2px 10px; border-radius: 10px; cursor: pointer; font-size: 11px; }
+	<style>${PAGE_STYLE}
+		body { max-width: 860px; }
+		.toolbar { display: flex; align-items: center; gap: 8px; margin-bottom: 18px; flex-wrap: wrap; }
+		.chips { display: inline-flex; gap: 2px; margin-left: auto; flex-wrap: wrap; }
+		.chip { border-color: transparent; color: var(--vscode-descriptionForeground); }
 		.chip:hover { color: var(--vscode-foreground); }
-		.chip.active { color: var(--vscode-foreground); border-color: var(--vscode-focusBorder); background: rgba(55,148,255,.12); }
-		.warn { padding: 7px 10px; border: 1px solid rgba(245,158,11,.4); border-radius: 5px; color: #f6c45f; font-size: 12px; margin: 8px 0; }
-		.entry.hidden { display: none; }
-		#status { margin-left: 10px; color: var(--vscode-testing-iconPassed); font-size: 12px; }
+		.chip.active { border-color: var(--vscode-contrastActiveBorder, transparent); color: var(--vscode-list-activeSelectionForeground, var(--vscode-foreground)); background: var(--vscode-list-activeSelectionBackground); }
+		#status { flex-basis: 100%; color: var(--aab-success-text); font-size: 12px; }
+		#status:empty { display: none; }
+		#status.error { color: var(--aab-error-text); }
+		.form-card { margin-bottom: 18px; }
+		.form-card h2 { margin-bottom: 10px; }
+		label { display: block; margin: 10px 0; color: var(--vscode-descriptionForeground); font-size: 12px; }
+		label > input:not([type=checkbox]), label > textarea, label > select { display: block; margin-top: 4px; }
+		.form-row { display: flex; gap: 12px; }
+		.form-row > label { flex: 1; min-width: 0; }
+		.checkbox-label { display: flex; align-items: center; gap: 8px; color: var(--vscode-foreground); }
+		.form-actions { display: flex; gap: 8px; margin-top: 14px; }
+		.warn { margin: 8px 0; color: var(--aab-warning-text); font-size: 12px; }
+		.entry { padding: 14px 8px 14px 12px; border-top: 1px solid var(--aab-line); transition: background-color var(--aab-fast) var(--aab-ease); }
+		.entry:hover { background: color-mix(in srgb, var(--vscode-foreground) 3%, transparent); }
+		.entry.expired .entry-title, .entry.expired .content { opacity: .6; }
+		.entry-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+		.entry-title { min-width: 0; font-size: 14px; font-weight: 600; overflow-wrap: anywhere; }
+		.pin { margin-right: 6px; color: var(--aab-accent-text); }
+		.entry-actions { display: flex; gap: 2px; opacity: .55; transition: opacity var(--aab-fast) var(--aab-ease); }
+		.entry:hover .entry-actions, .entry:focus-within .entry-actions { opacity: 1; }
+		.badges { display: flex; flex-wrap: wrap; align-items: center; gap: 5px 6px; margin: 4px 0 8px; }
+		.badge { max-width: 100%; overflow-wrap: anywhere; }
+		.tag { color: var(--vscode-descriptionForeground); font-size: 11px; }
+		.tag::before { content: "#"; opacity: .6; }
+		.content { margin: 0 0 8px; white-space: pre-wrap; overflow-wrap: anywhere; }
+		.meta { color: var(--vscode-descriptionForeground); font-size: 11px; }
+		@media (max-width: 620px) {
+			.chips { margin-left: 0; }
+			.form-row { flex-direction: column; gap: 0; }
+		}
 	</style>
 </head>
 <body>
 	<h1>Shared Memory</h1>
 	<p class="lead">Durable reference context injected into requests. ${esc(state.entries.length)} entries · ~${esc(formatTokens(totalTokens))} tokens of context.</p>
 	<div class="toolbar">
-		<button class="btn primary" id="new-btn" type="button">New entry</button>
-		<button class="btn" id="refresh-btn" type="button">Refresh</button>
-		<button class="btn" id="open-file-btn" type="button">Open JSON file</button>
+		<button class="btn primary" id="new-btn" type="button">${pageIcon("plus")}New entry</button>
+		<button class="btn" id="refresh-btn" type="button">${pageIcon("retry")}Refresh</button>
+		<button class="btn" id="open-file-btn" type="button">${pageIcon("file")}Open JSON file</button>
 		<span class="chips" id="filter-chips">
 			<button class="chip active" data-filter="all" type="button">All</button>
 			<button class="chip" data-filter="global" type="button">Global</button>
 			<button class="chip" data-filter="current" type="button">This project</button>
 			<button class="chip" data-filter="other" type="button">Other projects</button>
 		</span>
-		<span id="status"></span>
+		<span id="status" role="status">${esc(state.status ?? "")}</span>
 	</div>
 	${form}
 	<div id="entries">${cards}</div>
 	<script nonce="${nonce}">
 		const vscode = acquireVsCodeApi();
+		${PAGE_SCRIPT.trim()}
 		document.getElementById('new-btn').addEventListener('click', () => vscode.postMessage({ type: 'new' }));
 		document.getElementById('refresh-btn').addEventListener('click', () => vscode.postMessage({ type: 'refresh' }));
 		document.getElementById('open-file-btn').addEventListener('click', () => vscode.postMessage({ type: 'openFile' }));
@@ -230,7 +227,7 @@ export function renderMemoryManagerHtml(state: MemoryManagerRenderState): string
 			vscode.postMessage({
 				type: 'save',
 				entry: {
-					id: ' + (editing?.id ? JSON.stringify(editing.id) : "undefined") + ',
+					id: ${editing ? JSON.stringify(editing.id).replace(/</g, "\\u003c") : "undefined"},
 					title: document.getElementById('fm-title').value,
 					content: document.getElementById('fm-content').value,
 					tags: tags,
@@ -242,9 +239,11 @@ export function renderMemoryManagerHtml(state: MemoryManagerRenderState): string
 			});
 		});
 		window.addEventListener('message', event => {
-			if (event.data?.type === 'saved') document.getElementById('status').textContent = 'Saved';
-			if (event.data?.type === 'deleted') document.getElementById('status').textContent = 'Deleted';
-			if (event.data?.type === 'error') document.getElementById('status').textContent = 'Error: ' + event.data.message;
+			if (event.data?.type !== 'error') return;
+			const status = document.getElementById('status');
+			status.className = 'error';
+			status.textContent = 'Error: ' + event.data.message;
+			status.scrollIntoView({ block: 'nearest' });
 		});
 	</script>
 </body>
@@ -258,10 +257,12 @@ export class MemoryManagerPanel {
 	private readonly _panel: vscode.WebviewPanel;
 	private readonly _memory: SharedMemoryService;
 	private _editingId: string | undefined;
+	private _status: string | undefined;
 
 	private constructor(panel: vscode.WebviewPanel, memory: SharedMemoryService) {
 		this._panel = panel;
 		this._memory = memory;
+		followPageAccent(panel);
 		this._panel.onDidDispose(() => {
 			MemoryManagerPanel.current = undefined;
 		});
@@ -270,6 +271,7 @@ export class MemoryManagerPanel {
 				return;
 			}
 			const data = message as { type?: string; id?: string; entry?: Record<string, unknown> };
+			this._status = undefined;
 			try {
 				if (data.type === "new") {
 					this._editingId = "new";
@@ -294,9 +296,8 @@ export class MemoryManagerPanel {
 						if (this._editingId === id) {
 							this._editingId = undefined;
 						}
-						void this._panel.webview.postMessage({ type: "deleted" });
+						this._status = "Deleted.";
 					}
-					return;
 				} else if (data.type === "save") {
 					const entry = data.entry ?? {};
 					const scope = String(entry.scope ?? "workspace") as SharedMemoryScope;
@@ -324,16 +325,19 @@ export class MemoryManagerPanel {
 						scope,
 						...(scopeId ? { scopeId } : {}),
 						pinned: entry.pinned === true,
-						...(expiresAt ? { expiresAt } : {}),
+						// An empty date clears the stored one; leaving it out would keep it.
+						expiresAt: expiresAt ?? "",
 					});
 					this._editingId = undefined;
-					void this._panel.webview.postMessage({ type: "saved" });
+					this._status = "Saved.";
 				}
 			} catch (error) {
 				void this._panel.webview.postMessage({
 					type: "error",
 					message: error instanceof Error ? error.message : String(error),
 				});
+				// Rebuilding the page would drop the typed text and this message.
+				return;
 			}
 			this.render();
 		}, undefined);
@@ -343,7 +347,7 @@ export class MemoryManagerPanel {
 	public static createOrShow(extensionUri: vscode.Uri, memory: SharedMemoryService): void {
 		if (MemoryManagerPanel.current) {
 			MemoryManagerPanel.current._panel.reveal(vscode.ViewColumn.Active);
-			MemoryManagerPanel.current.render();
+			MemoryManagerPanel.refreshIfOpen();
 			return;
 		}
 		const panel = vscode.window.createWebviewPanel(
@@ -365,19 +369,20 @@ export class MemoryManagerPanel {
 	}
 
 	public static refreshIfOpen(): void {
-		MemoryManagerPanel.current?.render();
+		const current = MemoryManagerPanel.current;
+		// Agents store memory at any time; a rebuild would drop what the user types in the form.
+		if (current && current._editingId === undefined) {
+			current.render();
+		}
 	}
 
 	public render(): void {
 		const entries = this._memory.list();
-		const html = renderMemoryManagerHtml({
+		this._panel.webview.html = renderMemoryManagerHtml({
 			entries,
 			editingId: this._editingId,
 			currentWorkspaceScopeId: getCurrentWorkspaceScopeId(),
+			status: this._status,
 		});
-		if (this._panel.webview.html === html) {
-			return;
-		}
-		this._panel.webview.html = html;
 	}
 }

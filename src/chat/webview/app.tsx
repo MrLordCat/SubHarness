@@ -5,9 +5,12 @@ import { postMessage } from "./api";
 import { ApprovalCard } from "./approval-card";
 import { ChangesPanel } from "./changes-panel";
 import { ChatHistory } from "./chat-history";
+import { ImageViewer } from "./chat-image";
 import { Composer } from "./composer";
 import { useComposerActions } from "./composer-actions";
-import { contextIndicator, contextIndicatorTitle, formatCacheHit, modelCacheStats, selectedModelProvider } from "./format";
+import { slashCommands, type SlashCommandName } from "./composer-tokens";
+import { OPEN_MEMORY_EVENT, OPEN_MODEL_PICKER_EVENT } from "./events";
+import { contextFraction, contextIndicator, contextIndicatorTitle, formatCacheHit, modelCacheStats, selectedModelProvider } from "./format";
 import { MemoryPanel } from "./memory-panel";
 import { MessageList } from "./message-list";
 import { OpenSubagentsPanel } from "./open-subagents";
@@ -17,6 +20,7 @@ import type { ChatStore } from "./store";
 import { TodoPanel } from "./todo-panel";
 
 export function App({ store }: { store: ChatStore }) {
+	const remote = store.remote;
 	const [, setRevision] = useState(0);
 	const [badgeOpens, setBadgeOpens] = useState(0);
 	// Layout effect: subscribe before the host's init message can be delivered.
@@ -44,6 +48,7 @@ export function App({ store }: { store: ChatStore }) {
 		onSetToolsEnabled,
 		onPickAttachments,
 		onAddAttachments,
+		onSearchFiles,
 		onPasteFiles,
 		onSignIn,
 		onOpenAttachment,
@@ -67,6 +72,19 @@ export function App({ store }: { store: ChatStore }) {
 		store.flushDraft();
 		postMessage({ type: "newChat" });
 	}, [store]);
+	const onCommand = useCallback((name: SlashCommandName) => {
+		switch (name) {
+			case "new": onNewChat(); break;
+			case "model": window.dispatchEvent(new CustomEvent(OPEN_MODEL_PICKER_EVENT)); break;
+			case "compact": postMessage({ type: "compactChat" }); break;
+			case "export":
+				if (store.session) {
+					postMessage({ type: "exportSession", sessionId: store.session.id });
+				}
+				break;
+			case "memory": window.dispatchEvent(new CustomEvent(OPEN_MEMORY_EVENT)); break;
+		}
+	}, [store, onNewChat]);
 	const onRemoveQueued = useCallback((id: string) => postMessage({ type: "removeQueued", id }), []);
 
 	const title = store.session?.title ?? "Chat";
@@ -99,15 +117,25 @@ export function App({ store }: { store: ChatStore }) {
 				<ActivityBadge activity={store.activity} onClick={onShowActivity} />
 			</header>
 			{store.messages.length === 0 ? (
-				<div class="chat-empty">Ask anything. Enter sends, Shift+Enter adds a line.</div>
+				<div class="chat-empty">
+					<div class="chat-empty-title">What are we working on?</div>
+					<div class="chat-empty-hints">
+						<span><kbd>Enter</kbd> sends</span>
+						<span><kbd>Shift</kbd>+<kbd>Enter</kbd> adds a line</span>
+						<span><kbd>↑</kbd> edits the last message</span>
+						<span><kbd>/</kbd> lists commands</span>
+						{remote ? null : <span><kbd>@</kbd> attaches a file</span>}
+					</div>
+				</div>
 			) : (
 				<MessageList
 					store={store}
 					running={store.run.running}
+					runDetail={store.run.detail}
 					context={context}
 				/>
 			)}
-			{store.run.running && store.run.detail ? <div class="run-status" role="status">{store.run.detail}</div> : null}
+			{store.messages.length === 0 && store.run.running && store.run.detail ? <div class="run-status" role="status">{store.run.detail}</div> : null}
 			{store.todoList && store.todoList.length > 0 && (store.run.running || store.todoList.some(todo => todo.status !== "completed")) ? (
 				<TodoPanel todos={store.todoList} running={store.run.running} />
 			) : null}
@@ -140,6 +168,7 @@ export function App({ store }: { store: ChatStore }) {
 				quota={store.quota}
 				context={context}
 				contextTitle={contextTitle}
+				contextFraction={contextFraction(store.latestUsage, store.models, store.selectedModelId)}
 				contextSettings={store.contextSettings}
 				attachments={store.pendingAttachments}
 				draft={store.draftRequest}
@@ -155,12 +184,22 @@ export function App({ store }: { store: ChatStore }) {
 				onSetToolsEnabled={onSetToolsEnabled}
 				onPickAttachments={onPickAttachments}
 				onAddAttachments={onAddAttachments}
+				commands={slashCommands({
+					remote,
+					running: store.run.running,
+					empty: store.messages.length === 0,
+					continues: store.session?.autoContinue?.enabled === true,
+				})}
+				onCommand={onCommand}
+				onSearchFiles={remote ? undefined : onSearchFiles}
+				fileMatches={store.fileMatches}
 				onPasteFiles={onPasteFiles}
 				signIn={store.signIn}
 				onSignIn={onSignIn}
 				onOpenAttachment={onOpenAttachment}
 				onRemoveAttachment={onRemoveAttachment}
 			/>
+			<ImageViewer key={`images-${store.session?.id ?? ""}`} />
 		</div>
 	);
 }

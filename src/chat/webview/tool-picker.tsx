@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "preact/hooks";
 import type { ChatApprovalKind, ChatToolGroup, ChatToolInfo } from "../shared/protocol";
 import { postMessage } from "./api";
+import { Icon } from "./icons";
 import { matchesQuery, popupPlacement, useDismiss, useKeepInView } from "./popup";
 
 interface ToolPickerProps {
@@ -91,13 +92,16 @@ export function ToolPicker({ tools, alwaysAllowed, onSetToolsEnabled }: ToolPick
 				ref={triggerRef}
 				class="picker-trigger"
 				aria-expanded={open}
-				title="Choose which tools the model can use"
+				aria-label={`Tools: ${enabledTotal} of ${total} on`}
+				title={`Tools: ${enabledTotal} of ${total} on. Choose which ones the model can use.`}
 				onClick={() => (open ? setOpen(false) : openPopup())}
 			>
-				<span class="picker-trigger-name">Tools {enabledTotal}/{total}</span>
+				<Icon name="wrench" />
+				{enabledTotal < total ? <span class="tool-trigger-dot" aria-hidden="true" /> : null}
 			</button>
 			{open ? (
 				<div ref={popupRef} class={`picker-popup tool-popup picker-popup-${placement}`} onKeyDown={onPopupKeyDown}>
+					<div class="picker-title">Tools <span>{enabledTotal} of {total} on</span></div>
 					<input
 						ref={searchRef}
 						class="picker-search"

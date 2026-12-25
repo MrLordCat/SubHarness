@@ -6,15 +6,24 @@ export interface ChatWebviewBridge {
 	attach(webview: vscode.Webview): vscode.Disposable;
 }
 
+/** Whose accent colors the chat uses: nodividin's green on the theme's background, or the theme's own. */
+export type ChatAccent = "nodividin" | "theme";
+
+export const ACCENT_SETTING = "llamacpp.chatAccent";
+
+export function readChatAccent(): ChatAccent {
+	return vscode.workspace.getConfiguration().get<string>(ACCENT_SETTING) === "theme" ? "theme" : "nodividin";
+}
+
 function webviewAsset(webview: vscode.Webview, extensionUri: vscode.Uri, fileName: string): vscode.Uri {
 	return webview.asWebviewUri(vscode.Uri.joinPath(extensionUri, "out", "webview", fileName));
 }
 
-export function renderChatHtml(webview: vscode.Webview, extensionUri: vscode.Uri, nonce: string): string {
+export function renderChatHtml(webview: vscode.Webview, extensionUri: vscode.Uri, nonce: string, accent: ChatAccent = "nodividin"): string {
 	const script = webviewAsset(webview, extensionUri, "chat.js");
 	const style = webviewAsset(webview, extensionUri, "chat.css");
 	return `<!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-accent="${accent}">
 <head>
 	<meta charset="UTF-8">
 	<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'nonce-${nonce}'; style-src ${webview.cspSource}; img-src ${webview.cspSource} data:; font-src ${webview.cspSource};">
@@ -37,12 +46,20 @@ export class ChatViewHost implements vscode.WebviewViewProvider, vscode.Disposab
 	private readonly _extensionUri: vscode.Uri;
 	private readonly _bridge: ChatWebviewBridge;
 	private readonly _attachments = new Map<vscode.Webview, vscode.Disposable>();
+	private readonly _configuration: vscode.Disposable;
 	private _panel: vscode.WebviewPanel | undefined;
 	private _disposed = false;
 
 	constructor(extensionUri: vscode.Uri, bridge: ChatWebviewBridge) {
 		this._extensionUri = extensionUri;
 		this._bridge = bridge;
+		this._configuration = vscode.workspace.onDidChangeConfiguration(event => {
+			if (event.affectsConfiguration(ACCENT_SETTING)) {
+				for (const webview of this._attachments.keys()) {
+					void webview.postMessage({ type: "appearance", accent: readChatAccent() });
+				}
+			}
+		});
 	}
 
 	resolveWebviewView(view: vscode.WebviewView): void {
@@ -80,6 +97,7 @@ export class ChatViewHost implements vscode.WebviewViewProvider, vscode.Disposab
 			return;
 		}
 		this._disposed = true;
+		this._configuration.dispose();
 		for (const attachment of this._attachments.values()) {
 			attachment.dispose();
 		}
@@ -98,7 +116,7 @@ export class ChatViewHost implements vscode.WebviewViewProvider, vscode.Disposab
 			enableScripts: true,
 			localResourceRoots: [vscode.Uri.joinPath(this._extensionUri, "out", "webview")],
 		};
-		webview.html = renderChatHtml(webview, this._extensionUri, randomBytes(16).toString("hex"));
+		webview.html = renderChatHtml(webview, this._extensionUri, randomBytes(16).toString("hex"), readChatAccent());
 		this._attachments.set(webview, this._bridge.attach(webview));
 	}
 

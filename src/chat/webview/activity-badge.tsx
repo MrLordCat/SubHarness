@@ -1,4 +1,5 @@
 import type { ChatSessionActivity } from "../shared/protocol";
+import { Icon } from "./icons";
 
 interface ActivityBadgeProps {
 	activity: ChatSessionActivity[];
@@ -42,9 +43,9 @@ export function ActivityBadge({ activity, onClick }: ActivityBadgeProps) {
 	const label = activityLabel(running, approval, finished);
 	return (
 		<button type="button" class="activity-badge" aria-label={label} title={label} onClick={onClick}>
-			{running > 0 ? <span class="activity-running"><span class="activity-dot" aria-hidden="true">●</span> {running}</span> : null}
-			{approval > 0 ? <span class="activity-approval">! {approval}</span> : null}
-			{finished > 0 ? <span class="activity-finished">✓ {finished}</span> : null}
+			{running > 0 ? <span class="activity-running"><Icon name="dot" size={10} filled class="activity-dot" />{running}</span> : null}
+			{approval > 0 ? <span class="activity-approval"><Icon name="exclamation" size={11} />{approval}</span> : null}
+			{finished > 0 ? <span class="activity-finished"><Icon name="check" size={11} />{finished}</span> : null}
 		</button>
 	);
 }

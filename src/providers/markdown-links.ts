@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import * as path from "node:path";
 import * as vscode from "vscode";
-import { parseFileReference } from "../chat/shared/file-reference";
+import { NETWORK_PATH, parseFileReference } from "../chat/shared/file-reference";
 
 /**
  * Chat prompts carry attachments as `http://_vscodecontentref_/N` placeholders.
@@ -56,8 +56,13 @@ export function createFileLinkResolver(roots: readonly string[]): LinkResolver {
 		if (!candidate || PLACEHOLDER.test(candidate)) {
 			return undefined;
 		}
-		const absolute = isAbsolutePath(candidate);
-		if (absolute) {
+		if (NETWORK_PATH.test(candidate) && !usable.some(root => {
+			const relative = path.relative(root, candidate);
+			return !relative.startsWith("..") && !path.isAbsolute(relative);
+		})) {
+			return undefined;
+		}
+		if (isAbsolutePath(candidate)) {
 			try {
 				return existsSync(candidate) ? path.resolve(candidate) : undefined;
 			} catch {
@@ -156,7 +161,7 @@ export function sanitizeChatMarkdown(text: string, resolve: LinkResolver = resol
 			return match;
 		}
 		// An image link with a broken destination becomes its readable label.
-		return bang === "!" && !replacement.startsWith("[") ? codeSpan(label) : replacement;
+		return bang === "!" ? replacement.startsWith("[") ? `!${replacement}` : codeSpan(label) : replacement;
 	});
 	return rewritten.replace(BARE_PLACEHOLDER, "");
 }
@@ -171,7 +176,7 @@ function safeCut(text: string): number {
 	// its destination, so holding the destination would split the whole link.
 	const open = text.lastIndexOf("[");
 	if (open >= 0 && PARTIAL_LINK_TAIL.test(text.slice(open))) {
-		return open;
+		return text[open - 1] === "!" ? open - 1 : open;
 	}
 	const partialPlaceholder = PARTIAL_PLACEHOLDER_TAIL.exec(text);
 	if (partialPlaceholder) {

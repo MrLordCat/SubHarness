@@ -126,8 +126,8 @@ async function checkPhoneChatLayout() {
     "message font size changed");
   assert(parseFloat(getComputedStyle(document.querySelector(".user-bubble")).borderLeftWidth) === 0, "user message has an outer frame");
   const row = document.querySelector(".chat-root > .composer .composer-row").getBoundingClientRect();
-  assert(row.height <= 52, "composer controls take more than two rows");
-  for (const selector of [".model-picker", ".thinking-picker", ".tool-picker", ".quota-picker", ".cache-indicator", ".context-indicator", ".composer-buttons", ".user-copy"]) {
+  assert(row.height <= 36, "composer controls take more than one row");
+  for (const selector of [".model-picker", ".thinking-picker", ".tool-picker", ".quota-picker", ".context-indicator", ".composer-buttons", ".user-copy"]) {
     const element = document.querySelector(selector);
     assert(element && visible(selector), selector + " is missing");
     const rect = element.getBoundingClientRect();
@@ -136,7 +136,7 @@ async function checkPhoneChatLayout() {
   for (const [trigger, popup] of [
     [".history-trigger", ".history-popup"], [".model-picker .picker-trigger", ".model-popup"],
     [".thinking-picker .picker-trigger", ".thinking-popup"], [".tool-picker .picker-trigger", ".tool-popup"],
-    [".quota-chip", ".quota-popup"],
+    [".quota-chip", ".quota-popup"], [".context-trigger", ".context-popup"],
   ]) {
     document.querySelector(trigger).click();
     await wait(() => document.querySelector(popup), popup + " did not open");

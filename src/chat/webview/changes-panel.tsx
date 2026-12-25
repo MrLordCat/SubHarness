@@ -1,6 +1,7 @@
 import { useState } from "preact/hooks";
 import type { ChatChangedFile, ChatChangeSet } from "../shared/protocol";
 import { postMessage } from "./api";
+import { Chevron, Icon } from "./icons";
 
 const STATUS_LETTER: Record<ChatChangedFile["status"], string> = {
 	added: "A",
@@ -55,7 +56,7 @@ export function ChangesPanel({ changes, running }: ChangesPanelProps) {
 					aria-expanded={expanded}
 					onClick={() => setExpanded(value => !value)}
 				>
-					<span class="changes-chevron" aria-hidden="true">{expanded ? "▾" : "▸"}</span>
+					<Chevron open={expanded} class="changes-chevron" />
 					<span class="changes-count">{`${pluralFiles(count)} changed`}</span>
 				</button>
 				{additions !== undefined ? <span class="change-additions">+{additions}</span> : null}
@@ -112,7 +113,7 @@ export function ChangesPanel({ changes, running }: ChangesPanelProps) {
 								disabled={running}
 								onClick={() => postMessage({ type: "keepChanges", ids: [file.id] })}
 							>
-								✓
+								<Icon name="check" size={13} />
 							</button>
 							<button
 								type="button"
@@ -122,7 +123,7 @@ export function ChangesPanel({ changes, running }: ChangesPanelProps) {
 								disabled={running}
 								onClick={() => postMessage({ type: "undoChanges", ids: [file.id] })}
 							>
-								↶
+								<Icon name="undo" size={13} />
 							</button>
 						</li>
 					))}

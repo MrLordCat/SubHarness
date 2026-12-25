@@ -1,11 +1,13 @@
 import { useState } from "preact/hooks";
 import type { ChatTodoItem } from "../shared/protocol";
+import { Chevron, Icon } from "./icons";
 
-const STATUS_MARKS: Record<ChatTodoItem["status"], string> = {
-	"not-started": "○",
-	"in-progress": "◐",
-	completed: "✓",
-};
+function todoMark(status: ChatTodoItem["status"], running: boolean) {
+	if (status === "in-progress") {
+		return running ? <span class="tool-spinner" /> : <Icon name="dot" size={12} filled />;
+	}
+	return <Icon name={status === "completed" ? "check" : "circle"} size={12} />;
+}
 
 /** The agent's plan above the composer; collapsed by default and only expanded state is remembered. */
 export function TodoPanel({ todos, running }: { todos: readonly ChatTodoItem[]; running: boolean }) {
@@ -15,7 +17,7 @@ export function TodoPanel({ todos, running }: { todos: readonly ChatTodoItem[]; 
 	return (
 		<section class="todo-panel" aria-busy={running}>
 			<button type="button" class="todo-toggle" aria-expanded={expanded} onClick={() => setExpanded(value => !value)}>
-				<span class="todo-chevron" aria-hidden="true">{expanded ? "▾" : "▸"}</span>
+				<Chevron open={expanded} class="todo-chevron" />
 				<span class="todo-count">Todos {done}/{todos.length}</span>
 				{current ? <span class="todo-current">{current.title}</span> : null}
 			</button>
@@ -23,7 +25,7 @@ export function TodoPanel({ todos, running }: { todos: readonly ChatTodoItem[]; 
 				<ol class="todo-list">
 					{todos.map(todo => (
 						<li class={`todo-item todo-${todo.status}`} key={todo.id}>
-							<span class="todo-mark" aria-hidden="true">{STATUS_MARKS[todo.status]}</span>
+							<span class="todo-mark" aria-hidden="true">{todoMark(todo.status, running)}</span>
 							<span class="todo-title">{todo.title}</span>
 						</li>
 					))}

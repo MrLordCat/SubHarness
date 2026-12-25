@@ -2,8 +2,9 @@ import { randomUUID } from "node:crypto";
 import * as vscode from "vscode";
 import { ATTACHMENT_MAX_CHARS, attachmentLabel, IMAGE_ATTACHMENT_MAX_BYTES, looksBinary, type AttachmentContent } from "./attachments";
 import type { ChatAttachmentsDeps } from "./chat-controller";
+import { rankFiles } from "./file-search";
 import { imageExtension, imageMimeType } from "./shared/attachment-label";
-import { PASTED_FILE_MAX_BYTES, PASTED_FILES_LIMIT, type ChatAttachment, type ChatPastedFile } from "./shared/protocol";
+import { PASTED_FILE_MAX_BYTES, PASTED_FILES_LIMIT, type ChatAttachment, type ChatFileMatch, type ChatPastedFile } from "./shared/protocol";
 
 /** Pasted files stay this long; a sent message keeps its images in the chat log. */
 const PASTED_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
@@ -20,6 +21,11 @@ export function pastedFileName(name: string, mimeType: string, now = new Date())
 	const stamp = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
 	return `pasted-${stamp}.${extension ?? "bin"}`;
 }
+
+const SEARCH_EXCLUDE = "{**/node_modules/**,**/.git/**,**/out/**,**/dist/**,**/.vscode-test/**}";
+const SEARCH_MAX_FILES = 20_000;
+/** Typing an `@` word reuses one listing of the workspace this long. */
+const SEARCH_LIST_MS = 15_000;
 
 interface AttachmentPickItem extends vscode.QuickPickItem {
 	attachment?: ChatAttachment;
@@ -52,6 +58,8 @@ function dedupe(attachments: readonly ChatAttachment[]): ChatAttachment[] {
 /** Feeds the chat window with editor selections and files. */
 export class ChatAttachmentSource implements ChatAttachmentsDeps {
 	private readonly _options: { log?: (event: string, data: Record<string, unknown>) => void; pasteDir?: vscode.Uri };
+
+	private _listing: { at: number; files: Promise<ChatFileMatch[]> } | undefined;
 
 	/** pasteDir: where pasted screenshots and files are saved; without it pasting attaches nothing. */
 	constructor(options: { log?: (event: string, data: Record<string, unknown>) => void; pasteDir?: vscode.Uri } = {}) {
@@ -234,6 +242,36 @@ export class ChatAttachmentSource implements ChatAttachmentsDeps {
 			return;
 		}
 		await vscode.window.showTextDocument(uri, { preview: true, selection });
+	}
+
+	async search(query: string): Promise<ChatFileMatch[]> {
+		const open = new Map<string, ChatFileMatch>();
+		for (const group of vscode.window.tabGroups.all) {
+			for (const tab of group.tabs) {
+				if (tab.input instanceof vscode.TabInputText && tab.input.uri.scheme === "file") {
+					open.set(tab.input.uri.toString(), { path: this._path(tab.input.uri), uri: tab.input.uri.toString() });
+				}
+			}
+		}
+		// An open file outside the workspace is offered too.
+		const files = query ? (await this._workspaceFiles()).filter(file => !open.has(file.uri)) : [];
+		return rankFiles([...open.values(), ...files], query, new Set(open.keys()));
+	}
+
+	private _workspaceFiles(): Promise<ChatFileMatch[]> {
+		if (this._listing && Date.now() - this._listing.at < SEARCH_LIST_MS) {
+			return this._listing.files;
+		}
+		const files = Promise.resolve(vscode.workspace.findFiles("**/*", SEARCH_EXCLUDE, SEARCH_MAX_FILES))
+			.then(uris => uris.map(uri => ({ path: this._path(uri), uri: uri.toString() })));
+		const listing = { at: Date.now(), files };
+		this._listing = listing;
+		files.catch(() => {
+			if (this._listing === listing) {
+				this._listing = undefined;
+			}
+		});
+		return files;
 	}
 
 	private async _search(): Promise<ChatAttachment[]> {

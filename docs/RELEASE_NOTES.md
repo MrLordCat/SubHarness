@@ -1,11 +1,12 @@
-# SubHarness 2.3.7
+# SubHarness 2.3.12
 
-Patch 2.3.7 stops self-cleaning from cutting HTTP models' chats far below the
-documented 60% of the ceiling, makes the thinking level apply from the next
-request (also when picked on the phone), sends nodividin models only the
-reasoning values their templates take, and fits the Remote chat to a phone.
+Patch 2.3.12 gives the chat and the extension's pages a cleaner look with
+nodividin's accent color, adds `/` commands, `@` files and images in answers,
+and fixes saving on the Shared Memory page. It includes the unreleased builds
+2.3.8 to 2.3.11.
 
-Earlier notes: [2.3.6](https://github.com/MrLordCat/SubHarness/blob/6121b18/docs/RELEASE_NOTES.md),
+Earlier notes: [2.3.7](https://github.com/MrLordCat/SubHarness/blob/e275b8c/docs/RELEASE_NOTES.md),
+[2.3.6](https://github.com/MrLordCat/SubHarness/blob/6121b18/docs/RELEASE_NOTES.md),
 [2.3.5](https://github.com/MrLordCat/SubHarness/blob/e2b5265/docs/RELEASE_NOTES.md),
 [2.3.4](https://github.com/MrLordCat/SubHarness/blob/82dea8e/docs/RELEASE_NOTES.md),
 [2.3.3](https://github.com/MrLordCat/SubHarness/blob/5e50872/docs/RELEASE_NOTES.md),
@@ -26,41 +27,56 @@ Every change is listed in the [changelog](https://github.com/MrLordCat/SubHarnes
 
 ## Upgrade notes
 
-- 2.0.5 and later offer 2.3.7 at their next update check; Quick Access →
+- **Windows x64 only.** GitHub releases no longer carry macOS and Linux
+  packages, so installs there find no update.
+- 2.0.5 and later offer 2.3.12 at their next update check; Quick Access →
   **Updates** → **Install Update** installs it right away. Versions before
   2.0.5 need one manual install from
   https://github.com/MrLordCat/SubHarness/releases/latest
-  (`llama-vscode-chat-v2.3.7-<platform>.vsix`), then **Developer: Reload
+  (`llama-vscode-chat-v2.3.12-win32-x64.vsix`), then **Developer: Reload
   Window**.
-- The Remote web client changed (phone layout). nodividin.ee shows it once it
-  serves the 2.3.7 client; nothing else in the protocol changed.
-- No new settings.
+- If you saved entries on the Shared Memory page before, check them: every
+  save there replaced the previous one (see Fixes). The memory popup in the
+  chat was not affected.
+- New setting `llamacpp.chatAccent`: `nodividin` (default) uses sage green for
+  buttons, selection, focus and progress; `theme` keeps the VS Code theme's
+  accents. High-contrast themes always keep their colors.
+- The Remote web client changed (new look, images, `/model`, `/compact`).
+  nodividin.ee shows it once it serves the 2.3.12 client.
+
+## Chat
+
+- The composer's controls fit one line of icons: thinking level, tools, limits
+  and a ring for the used context. Send and Stop share one button.
+- Finished tool calls and thinking fold into one line, such as "12 actions,
+  1 error, edited 2, read 7"; a click opens it.
+- `/` at the start of a message lists commands: `/new`, `/model`, `/compact`,
+  `/export` and `/memory`. `/compact` cleans the context at once.
+- `@` finds workspace files by name or path and attaches the chosen one.
+- Answers and tool results show images, and attached pictures have thumbnails.
+  A click enlarges them. Pictures on the web stay links.
+- Hovering an answer shows the model that wrote it next to the time.
+- Short animations for messages, popups and opened blocks; "reduce motion"
+  turns them off.
+
+## Pages
+
+- Subagents, Shared Memory, Providers Manager, Provider Context and Live
+  Report share the chat's look. Subagents shows one line per model, and its
+  description opens on demand.
 
 ## Fixes
 
-- Self-cleaning kept every chat within 70% of
-  `llamacpp.providerSwitchContextTokens` (175,000 estimated tokens by
-  default), a limit only Claude, Codex, Cursor and Coco need because they
-  replay a new session within it. On a nodividin model, which counts about
-  half the chat's estimate, a 236K context came down to 75K. HTTP models
-  (llama.cpp, nodividin, OpenCode, DeepSeek, API profiles) are now cleaned to
-  60% of the ceiling; the native agents keep the replay limit.
-- The thinking level picked during a long turn now applies from the turn's
-  next tool round instead of the next message.
-- A thinking level picked on the phone is stored for the model of the chat
-  open on the phone, not for the window's active chat model.
-- nodividin models no longer receive `reasoning_effort: "medium"`, which the
-  Qwen4 and NemoChonk templates reject (the request failed as
-  MODEL_UNAVAILABLE). High is `xhigh` on Qwen4 and `max` on NemoChonk, Medium
-  keeps the template default there, and None turns NemoChonk's reasoning off
-  through a budget of 0. See "Thinking level" in [nodividin models](NODIVIDIN.md).
-- A subagent call that names this window's own project as `project` is told to
-  leave `project` out, so the model starts the task here instead of repeating
-  it.
+- Saving on the Shared Memory page always wrote to the same wrong entry
+  instead of the edited or a new one. An emptied expiry date is now cleared,
+  and a refused save keeps the typed text.
+- **Run health check** in the Live Report worked only once until the page was
+  reopened.
+- The **Open subagents** panel changed only when the chat was opened again.
+- The context ring shows the new size right after a cleaning.
 
-## Remote on a phone
+## Security
 
-- On screens up to 600px wide the chat title and the project line share one
-  header row next to Back, messages and the composer go edge to edge without
-  frames, and the model, thinking, tools and status controls are smaller and
-  take two rows. Desktop and the VS Code chat view are unchanged.
+- A link in an answer to a network share (`\\server\share`) made the extension
+  check that path, for which Windows signs in to the server. Such paths
+  outside the workspace are no longer touched.

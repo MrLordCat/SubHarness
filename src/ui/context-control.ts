@@ -18,6 +18,7 @@ import {
 } from "../context/provider-handoff";
 import { clampInteger, formatTokenCount } from "../utils";
 import type { ProviderRuntimeMetrics } from "../provider-metrics";
+import { followPageAccent, PAGE_SCRIPT, PAGE_STYLE, pageHtmlAttributes } from "./page-style";
 
 const DEEPSEEK_CONTEXT_MIN = 32_768;
 const DEEPSEEK_CONTEXT_MAX = 1_048_576;
@@ -173,6 +174,7 @@ export function registerContextControlCommand(
 			vscode.ViewColumn.Active,
 			{ enableScripts: true }
 		);
+		followPageAccent(panel);
 		panel.webview.html = renderContextControl(panel.webview, currentState());
 		panel.webview.onDidReceiveMessage(async (message: unknown) => {
 			if (!message || typeof message !== "object" || (message as { type?: unknown }).type !== "save") {
@@ -269,37 +271,35 @@ function renderCodexWindows(state: ContextControlState): string {
 	</section>`;
 }
 
-function renderContextControl(webview: vscode.Webview, state: ContextControlState): string {
+export function renderContextControl(webview: vscode.Webview, state: ContextControlState): string {
 	const nonce = randomBytes(16).toString("base64");
 	const followedLabel = escapeHtml(formatFollowedLabel(state));
 	return `<!DOCTYPE html>
-<html lang="en">
+<html ${pageHtmlAttributes()}>
 <head>
 	<meta charset="UTF-8">
 	<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${webview.cspSource} 'unsafe-inline'; script-src 'nonce-${nonce}';">
 	<meta name="viewport" content="width=device-width, initial-scale=1.0">
 	<title>Provider Context</title>
-	<style>
-		body { color: var(--vscode-foreground); background: var(--vscode-editor-background); font: var(--vscode-font-size) var(--vscode-font-family); padding: 24px; max-width: 760px; margin: 0 auto; }
-		h1 { font-size: 22px; margin: 0 0 8px; }
-		.lead { color: var(--vscode-descriptionForeground); margin: 0 0 24px; }
-		.card { border: 1px solid var(--vscode-widget-border); background: var(--vscode-sideBar-background); border-radius: 8px; padding: 18px; margin: 14px 0; }
+	<style>${PAGE_STYLE}
+		body { max-width: 760px; }
+		.card { margin: 12px 0; }
 		.row { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; }
-		h2 { font-size: 16px; margin: 0; }
-		.value { font-size: 20px; font-weight: 600; color: var(--vscode-textLink-foreground); }
-		input[type=range] { width: 100%; margin: 18px 0 8px; accent-color: var(--vscode-progressBar-background); }
-		.bounds { display: flex; justify-content: space-between; color: var(--vscode-descriptionForeground); font-size: 12px; }
-		p { line-height: 1.5; color: var(--vscode-descriptionForeground); }
-		button { margin-top: 14px; border: 0; padding: 8px 18px; color: var(--vscode-button-foreground); background: var(--vscode-button-background); border-radius: 2px; cursor: pointer; }
-		button:hover { background: var(--vscode-button-hoverBackground); }
-		#status { margin-left: 12px; color: var(--vscode-testing-iconPassed); }
-		.toggle { display: flex; align-items: center; gap: 8px; margin-top: 12px; color: var(--vscode-foreground); cursor: pointer; }
+		.value { font-size: 18px; font-weight: 600; font-variant-numeric: tabular-nums; color: var(--aab-accent-text); white-space: nowrap; }
+		input[type=range] { margin: 14px 0 4px; }
 		input[type=range]:disabled { opacity: .5; }
-		table { width: 100%; border-collapse: collapse; margin-top: 12px; }
-		th, td { text-align: left; padding: 4px 8px; border-bottom: 1px solid var(--vscode-widget-border); }
+		.bounds { display: flex; justify-content: space-between; color: var(--vscode-descriptionForeground); font-size: 11px; font-variant-numeric: tabular-nums; }
+		p { margin: 10px 0 0; color: var(--vscode-descriptionForeground); font-size: 12px; }
+		p:empty { display: none; }
+		.lead { font-size: inherit; }
+		.toggle { display: flex; align-items: center; gap: 10px; margin-top: 14px; cursor: pointer; }
+		table { width: 100%; margin-top: 10px; border-collapse: collapse; font-size: 12px; }
+		th, td { padding: 6px 8px 6px 0; border-bottom: 1px solid var(--aab-line); text-align: left; }
 		th { color: var(--vscode-descriptionForeground); font-weight: normal; }
-		tr.current td { color: var(--vscode-textLink-foreground); }
-		.tag, small { color: var(--vscode-descriptionForeground); font-size: 12px; font-weight: normal; }
+		tr.current td { color: var(--aab-accent-text); }
+		.tag, small { color: var(--vscode-descriptionForeground); font-size: 11px; font-weight: normal; }
+		.save-bar { position: sticky; bottom: 0; display: flex; align-items: center; gap: 12px; padding: 12px 0; background: var(--vscode-editor-background); }
+		#status { color: var(--aab-success-text); font-size: 12px; }
 	</style>
 </head>
 <body>
@@ -309,7 +309,7 @@ function renderContextControl(webview: vscode.Webview, state: ContextControlStat
 		<div class="row"><h2>Shared context: Codex, Claude, Coco, Cursor</h2><span class="value" id="sharedValue"></span></div>
 		<input id="shared" type="range" min="${state.sharedMinimum}" max="${state.sharedMaximum}" step="1" value="${state.sharedTarget}">
 		<div class="bounds"><span>${formatTokenCount(state.sharedMinimum)}</span><span>${formatTokenCount(state.sharedMaximum)}</span></div>
-		<label class="toggle"><input id="followCodex" type="checkbox"${state.followCodex ? " checked" : ""}> Follow the Codex Sol window (<span id="followedLabel">${followedLabel}</span>)</label>
+		<label class="toggle"><input id="followCodex" class="switch" type="checkbox"${state.followCodex ? " checked" : ""}> <span>Follow the Codex Sol window (<span id="followedLabel">${followedLabel}</span>)</span></label>
 		<p id="followNote"></p>
 		<p>One working context for every native agent, so a switch after a rate limit keeps the same history budget. Each provider uses min(limit, its real model window) as its window and native auto-compaction threshold.</p>
 		<p id="effective"></p>
@@ -333,9 +333,10 @@ function renderContextControl(webview: vscode.Webview, state: ContextControlStat
 		<div class="bounds"><span>${formatTokenCount(state.deepSeekMaxOutputMinimum)}</span><span>${formatTokenCount(state.deepSeekMaxOutputMaximum)}</span></div>
 		<p>Default max_tokens per DeepSeek request when the chat does not provide an explicit limit. Reasoning tokens count toward this budget; raise only if long answers get cut.</p>
 	</section>
-	<button id="save">Apply</button><span id="status"></span>
+	<div class="save-bar"><button id="save" class="primary" type="button">Apply</button><span id="status" role="status"></span></div>
 	<script nonce="${nonce}">
 		const vscode = acquireVsCodeApi();
+		${PAGE_SCRIPT.trim()}
 		const shared = document.getElementById('shared');
 		const deepSeekContext = document.getElementById('deepSeekContext');
 		const deepSeekOutput = document.getElementById('deepSeekOutput');

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import type { ChatSessionActivity, ChatSessionActivityState, ChatSessionMeta } from "../shared/protocol";
 import { formatAge, sessionGroup, type SessionGroup } from "./format";
+import { Chevron, Icon, type IconName } from "./icons";
 import { matchesQuery, useDismiss, useKeepInView } from "./popup";
 
 interface ChatHistoryProps {
@@ -37,10 +38,10 @@ const STATUS_LABELS: Record<ChatSessionActivityState, string> = {
 	finished: "Finished",
 };
 
-const STATUS_GLYPHS: Record<ChatSessionActivityState, string> = {
-	running: "●",
-	approval: "!",
-	finished: "✓",
+const STATUS_ICONS: Record<ChatSessionActivityState, IconName> = {
+	running: "dot",
+	approval: "exclamation",
+	finished: "check",
 };
 
 const GROUP_ORDER: SessionGroup[] = ["Today", "Yesterday", "Last 7 days", "Older"];
@@ -234,7 +235,7 @@ export function ChatHistory({ title, sessions, activeId, activity, activeRunning
 				onClick={() => (open ? setOpen(false) : openPopup())}
 			>
 				<span class="history-title">{title}</span>
-				<span class="history-chevron" aria-hidden="true">▾</span>
+				<Chevron open class="history-chevron" />
 			</button>
 			{open ? (
 				<div ref={popupRef} class="picker-popup history-popup picker-popup-below" role="dialog" aria-label="Chats" onKeyDown={onPopupKeyDown}>
@@ -300,7 +301,7 @@ export function ChatHistory({ title, sessions, activeId, activity, activeRunning
 												) : <button type="button" class="history-open" onClick={() => choose(entry.session)}>
 													{state ? (
 														<span class={`history-status history-status-${state}`} title={STATUS_LABELS[state]} aria-label={STATUS_LABELS[state]}>
-															{STATUS_GLYPHS[state]}
+															<Icon name={STATUS_ICONS[state]} size={12} filled={state === "running"} />
 														</span>
 													) : (
 														<span class="history-status" aria-hidden="true" />
@@ -318,7 +319,7 @@ export function ChatHistory({ title, sessions, activeId, activity, activeRunning
 														title={shareHint}
 														onClick={() => onSetRemote(entry.session.id, entry.session.remote !== true)}
 													>
-														⇅
+														<Icon name="sync" />
 													</button>
 												) : null}
 												<button
@@ -331,7 +332,7 @@ export function ChatHistory({ title, sessions, activeId, activity, activeRunning
 														setRenaming(entry.session.id);
 													}}
 												>
-													✎
+													<Icon name="pencil" />
 												</button>
 												<button
 													type="button"
@@ -340,7 +341,7 @@ export function ChatHistory({ title, sessions, activeId, activity, activeRunning
 													title="Export to Markdown"
 													onClick={() => onExport(entry.session.id)}
 												>
-													⤓
+													<Icon name="download" />
 												</button>
 												<button
 													type="button"
@@ -349,7 +350,7 @@ export function ChatHistory({ title, sessions, activeId, activity, activeRunning
 													title="Delete chat"
 													onClick={() => onDelete(entry.session.id)}
 												>
-													×
+													<Icon name="trash" />
 												</button>
 											</div>
 										);

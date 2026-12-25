@@ -2,7 +2,8 @@ import type { ComponentChildren } from "preact";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import type { ChatMessage } from "../shared/protocol";
 import { VirtualLayout } from "../shared/virtual-layout";
-import { otherSubscriptionModels } from "./format";
+import { answerModelLabel, otherSubscriptionModels } from "./format";
+import { Icon } from "./icons";
 import { MessageItem } from "./message";
 import { SelectionCopy } from "./selection-toolbar";
 import type { ChatStore } from "./store";
@@ -12,11 +13,15 @@ const OVERSCAN = 800;
 const STICK_THRESHOLD = 40;
 // Each scroll correction can change the rendered range; past this, wait a frame so the ResizeObserver measures first.
 const MAX_SYNC_SCROLL_PASSES = 4;
+/** How long a message that just arrived keeps its entrance class; a message scrolled into view never gets it. */
+const ENTER_MS = 400;
 const SCROLL_UP_KEYS = new Set(["ArrowUp", "PageUp", "Home"]);
 
 interface MessageListProps {
 	store: ChatStore;
 	running: boolean;
+	/** What the run does now when it is not simply answering, e.g. compacting. */
+	runDetail: string | undefined;
 	context: string | undefined;
 }
 
@@ -35,7 +40,7 @@ function compactionBoundaryId(messages: ChatMessage[]): string | undefined {
 	return undefined;
 }
 
-export function MessageList({ store, running, context }: MessageListProps) {
+export function MessageList({ store, running, runDetail, context }: MessageListProps) {
 	const scrollerRef = useRef<HTMLDivElement>(null);
 	const observerRef = useRef<ResizeObserver | null>(null);
 	const observedRef = useRef(new Set<Element>());
@@ -47,6 +52,8 @@ export function MessageList({ store, running, context }: MessageListProps) {
 	const frameRef = useRef(0);
 	const passesRef = useRef(0);
 	const passesFrameRef = useRef(0);
+	const enteringRef = useRef(new Map<string, number>());
+	const tailRef = useRef<{ source: ChatMessage[]; count: number; id: string | undefined } | undefined>(undefined);
 	const [viewportHeight, setViewportHeight] = useState(0);
 	const [scrollTop, setScrollTop] = useState(0);
 	const [away, setAway] = useState(false);
@@ -267,6 +274,21 @@ export function MessageList({ store, running, context }: MessageListProps) {
 	const { start, end } = layout.range(scrollTop, viewport, OVERSCAN);
 	const boundaryId = compactionBoundaryId(store.messages);
 	const editingId = store.editing?.messageId;
+	const entering = enteringRef.current;
+	const tail = tailRef.current;
+	const now = Date.now();
+	for (const [id, since] of entering) {
+		if (now - since > ENTER_MS) {
+			entering.delete(id);
+		}
+	}
+	// Only messages appended to the chat on screen enter; opening a chat or loading its history does not animate.
+	if (tail && tail.source === store.messages && tail.count > 0 && store.messages[tail.count - 1]?.id === tail.id) {
+		for (const message of store.messages.slice(tail.count)) {
+			entering.set(message.id, now);
+		}
+	}
+	tailRef.current = { source: store.messages, count: store.messages.length, id: store.messages.at(-1)?.id };
 	const items: ComponentChildren[] = [];
 	for (let index = start; index < end; index += 1) {
 		const message = store.messages[index];
@@ -276,7 +298,7 @@ export function MessageList({ store, running, context }: MessageListProps) {
 		items.push(
 			<div
 				key={message.id}
-				class="chat-message"
+				class={`chat-message${entering.has(message.id) ? " chat-message-enter" : ""}`}
 				data-message-id={message.id}
 				style={{ transform: `translateY(${layout.offsetOf(index)}px)` }}
 			>
@@ -284,6 +306,8 @@ export function MessageList({ store, running, context }: MessageListProps) {
 					message={message}
 					version={store.versionOf(message.id)}
 					running={running}
+					runDetail={index === store.messages.length - 1 ? runDetail : undefined}
+					modelLabel={message.role === "assistant" ? answerModelLabel(store.models, message.modelId) : undefined}
 					editing={message.id === editingId}
 					compactionBoundary={message.id === boundaryId}
 					isLast={index === store.messages.length - 1}
@@ -332,7 +356,7 @@ export function MessageList({ store, running, context }: MessageListProps) {
 					title={scrollLabel}
 					onClick={scrollToBottom}
 				>
-					↓
+					<Icon name="arrow-down" size={16} />
 				</button>
 			) : null}
 		</div>

@@ -15,6 +15,7 @@ import {
 	type SubagentModelSettings,
 	type SubagentProvider,
 } from "../subagent-guidance";
+import { followPageAccent, PAGE_SCRIPT, PAGE_STYLE, pageHtmlAttributes, pageIcon } from "./page-style";
 
 /** The setting that keeps the Subagents page choices; see llamacpp.subagents. */
 const SUBAGENT_SETTINGS_KEY = "subagents";
@@ -119,60 +120,51 @@ export function renderSubagentManagerHtml(state: SubagentManagerState, cspSource
 	const nonce = randomBytes(16).toString("base64");
 	const embeddedState = embedJson(state);
 	return `<!DOCTYPE html>
-<html lang="en">
+<html ${pageHtmlAttributes()}>
 <head>
 	<meta charset="UTF-8">
 	<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${cspSource} 'unsafe-inline'; script-src 'nonce-${nonce}';">
 	<meta name="viewport" content="width=device-width, initial-scale=1.0">
 	<title>Subagents</title>
-	<style>
-		body { color: var(--vscode-foreground); background: var(--vscode-editor-background); font: var(--vscode-font-size) var(--vscode-font-family); padding: 24px; max-width: 900px; margin: 0 auto; }
-		h1 { font-size: 22px; margin: 0 0 8px; }
-		.lead { margin: 0 0 6px; font-size: 14px; }
-		.note { color: var(--vscode-descriptionForeground); margin: 0 0 18px; line-height: 1.5; }
-		.toolbar { display: flex; align-items: center; gap: 10px; margin: 0 0 10px; flex-wrap: wrap; }
-		#filter { flex: 1; min-width: 220px; box-sizing: border-box; padding: 6px 9px; background: var(--vscode-input-background); color: var(--vscode-input-foreground); border: 1px solid var(--vscode-input-border, transparent); border-radius: 3px; font: inherit; }
-		#filter:focus { outline: 1px solid var(--vscode-focusBorder); outline-offset: -1px; }
-		.btn { border: 0; padding: 6px 14px; border-radius: 2px; cursor: pointer; color: var(--vscode-button-secondaryForeground); background: var(--vscode-button-secondaryBackground); font: inherit; }
-		.btn:hover { background: var(--vscode-button-secondaryHoverBackground); }
-		.btn.primary { color: var(--vscode-button-foreground); background: var(--vscode-button-background); }
-		.btn.primary:hover { background: var(--vscode-button-hoverBackground); }
-		.btn.danger { color: var(--vscode-errorForeground); background: transparent; border: 1px solid var(--vscode-errorForeground); }
-		.group { margin: 0 0 8px; }
-		.group h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .05em; color: var(--vscode-descriptionForeground); margin: 18px 0 8px; }
-		.row { border: 1px solid var(--vscode-widget-border); background: var(--vscode-sideBar-background); border-radius: 8px; padding: 12px 14px; margin: 8px 0; }
-		.row.off { opacity: .82; }
-		.row-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-		.on-label { display: inline-flex; align-items: center; gap: 5px; color: var(--vscode-descriptionForeground); font-size: 12px; cursor: pointer; }
-		input[type=checkbox] { accent-color: var(--vscode-progressBar-background); }
-		.model-label { font-size: 14px; font-weight: 600; }
-		.badge { display: inline-block; padding: 1px 7px; border-radius: 9px; font-size: 10px; font-weight: 600; }
-		.badge.new { background: rgba(55,148,255,.18); color: #7db9ff; }
-		.availability { margin-left: auto; font-size: 11px; }
-		.availability.available { color: var(--vscode-testing-iconPassed); }
-		.availability.unavailable { color: var(--vscode-errorForeground); }
-		.availability.unknown { color: var(--vscode-descriptionForeground); }
-		.model-id { color: var(--vscode-descriptionForeground); font-size: 11px; margin: 2px 0 10px; word-break: break-all; }
-		.row-controls { display: grid; grid-template-columns: minmax(150px, 210px) minmax(0, 1fr); gap: 8px 14px; align-items: start; }
-		.field { display: flex; flex-direction: column; gap: 3px; font-size: 12px; color: var(--vscode-descriptionForeground); }
-		.field select, .field textarea { box-sizing: border-box; width: 100%; padding: 5px 8px; background: var(--vscode-input-background); color: var(--vscode-input-foreground); border: 1px solid var(--vscode-input-border, transparent); border-radius: 3px; font: inherit; }
-		.field textarea { resize: vertical; min-height: 56px; }
-		.field select:disabled { opacity: .55; }
-		.actions { grid-column: 2; display: flex; align-items: center; gap: 8px; }
-		.hint { grid-column: 2; color: var(--vscode-descriptionForeground); font-size: 11px; }
-		.empty { color: var(--vscode-descriptionForeground); }
-		.card { border: 1px solid var(--vscode-widget-border); background: var(--vscode-sideBar-background); border-radius: 8px; padding: 14px 16px; margin: 24px 0 0; }
-		.card h2 { font-size: 15px; margin: 0 0 6px; }
-		.card p { color: var(--vscode-descriptionForeground); font-size: 12px; margin: 0 0 10px; }
-		.missing-row { display: flex; align-items: center; gap: 10px; padding: 6px 0; border-bottom: 1px solid var(--vscode-widget-border); }
-		.missing-row:last-child { border-bottom: 0; }
+	<style>${PAGE_STYLE}
+		body { max-width: 900px; }
+		.lead { margin: 0; color: var(--vscode-foreground); }
+		.toolbar { display: flex; align-items: center; gap: 8px; margin: 0 0 6px; flex-wrap: wrap; }
+		#filter { flex: 1; width: auto; min-width: 200px; }
+		.group h2 { margin: 22px 0 6px; color: var(--vscode-descriptionForeground); font-size: 12px; font-weight: normal; }
+		.row { padding: 10px 8px 10px 12px; border-top: 1px solid var(--aab-line); transition: background-color var(--aab-fast) var(--aab-ease); }
+		.row:hover { background: color-mix(in srgb, var(--vscode-foreground) 3%, transparent); }
+		.row-head { display: grid; grid-template-columns: auto minmax(0, 1fr) 150px auto; align-items: center; gap: 12px; }
+		.row-name { min-width: 0; }
+		.row-title { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+		.model-label { font-weight: 600; overflow-wrap: anywhere; }
+		.row.off .model-label { color: var(--vscode-descriptionForeground); }
+		.availability { display: inline-flex; align-items: center; gap: 6px; font-size: 11px; color: var(--vscode-descriptionForeground); }
+		.availability::before { content: ""; flex: 0 0 auto; width: 7px; height: 7px; border: 1px solid currentColor; border-radius: 50%; }
+		.availability.available::before { border-color: var(--aab-success-text); background: var(--aab-success-text); }
+		.availability.unavailable { color: var(--aab-error-text); }
+		.availability.unavailable::before { background: currentColor; }
+		.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+		.use-when { overflow: hidden; color: var(--vscode-descriptionForeground); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
+		.row-more .chevron { rotate: 0deg; }
+		.row-more[aria-expanded=true] .chevron { rotate: 90deg; }
+		.row-controls { display: flex; flex-direction: column; gap: 8px; padding: 10px 0 4px 42px; }
+		.row-controls.reveal { animation: reveal var(--aab-normal) var(--aab-ease); }
+		.model-id { color: var(--vscode-descriptionForeground); font-family: var(--vscode-editor-font-family); font-size: 11px; overflow-wrap: anywhere; }
+		.field { display: flex; flex-direction: column; gap: 4px; color: var(--vscode-descriptionForeground); font-size: 12px; }
+		.actions { display: flex; align-items: center; gap: 8px; }
+		.hint { color: var(--vscode-descriptionForeground); font-size: 11px; }
+		#missing { margin: 28px 0 0; }
+		#missing p { margin: 4px 0 8px; color: var(--vscode-descriptionForeground); font-size: 12px; }
+		.missing-row { display: flex; align-items: center; gap: 10px; padding: 6px 0; border-top: 1px solid var(--aab-line); }
 		.missing-state { color: var(--vscode-descriptionForeground); font-size: 12px; }
 		.missing-row .btn { margin-left: auto; }
-		#missing[hidden], .group[hidden], .row[hidden] { display: none; }
+		@keyframes reveal { from { opacity: 0; translate: 0 -4px; } }
 		@media (max-width: 620px) {
-			body { padding: 16px; }
-			.row-controls { grid-template-columns: 1fr; }
-			.actions, .hint { grid-column: 1; }
+			body { padding: 18px 14px 32px; }
+			.row-head { grid-template-columns: auto minmax(0, 1fr) auto; }
+			.row-head > select { grid-column: 2 / -1; grid-row: 2; }
+			.row-controls { padding-left: 0; }
 		}
 	</style>
 </head>
@@ -182,7 +174,7 @@ export function renderSubagentManagerHtml(state: SubagentManagerState, cspSource
 	<p class="note" id="note"></p>
 	<div class="toolbar">
 		<input id="filter" type="search" placeholder="Filter by name or id" aria-label="Filter models">
-		<button class="btn" id="reset" type="button">Reset to defaults</button>
+		<button class="btn" id="reset" type="button">${pageIcon("retry")}Reset to defaults</button>
 	</div>
 	<div id="rows"></div>
 	<section class="card" id="missing" hidden>
@@ -192,9 +184,11 @@ export function renderSubagentManagerHtml(state: SubagentManagerState, cspSource
 	</section>
 	<script nonce="${nonce}">
 		const vscode = acquireVsCodeApi();
+		${PAGE_SCRIPT.trim()}
 		const initialState = ${embeddedState};
 		let state = initialState;
 		const drafts = new Map();
+		const openRows = new Set();
 		let focusedDraft = null;
 
 		const summary = document.getElementById('summary');
@@ -265,9 +259,66 @@ export function renderSubagentManagerHtml(state: SubagentManagerState, cspSource
 				: 'Default list: the newest Codex Luna and Terra, DeepSeek, Claude, OpenCode and local models; paid API models are off. Your first change fixes the list; models that appear later stay off until you add them.'];
 			const fresh = state.rows.filter(row => row.isNew).length;
 			if (state.configured && fresh > 0) {
-				parts.push(String(fresh) + ' new models are waiting below.');
+				parts.push(fresh === 1 ? '1 new model is waiting below.' : String(fresh) + ' new models are waiting below.');
 			}
 			note.textContent = parts.join(' ');
+		};
+
+		const chevron = ${embedJson(pageIcon("chevron"))};
+
+		/** The part under a row that edits when to choose the model; only open rows have it. */
+		const renderDetails = row => {
+			const controls = document.createElement('div');
+			controls.className = 'row-controls';
+
+			const field = document.createElement('label');
+			field.className = 'field';
+			const caption = document.createElement('span');
+			caption.textContent = 'Use when';
+			const textarea = document.createElement('textarea');
+			textarea.maxLength = 300;
+			textarea.rows = 3;
+			textarea.dataset.label = row.label;
+			textarea.value = drafts.has(row.label) ? drafts.get(row.label) : row.useWhen;
+			field.appendChild(caption);
+			field.appendChild(textarea);
+			controls.appendChild(field);
+
+			const actions = document.createElement('div');
+			actions.className = 'actions';
+			const save = makeButton('Save', 'primary');
+			save.disabled = textarea.value === row.useWhen;
+			textarea.addEventListener('input', () => {
+				drafts.set(row.label, textarea.value);
+				save.disabled = textarea.value === row.useWhen;
+			});
+			save.addEventListener('click', () => {
+				drafts.delete(row.label);
+				vscode.postMessage({ type: 'change', change: { label: row.label, useWhen: textarea.value } });
+			});
+			actions.appendChild(save);
+			if (row.customUseWhen) {
+				const reset = makeButton('Default', '');
+				reset.title = 'Restore the provider description';
+				reset.addEventListener('click', () => {
+					drafts.delete(row.label);
+					vscode.postMessage({ type: 'change', change: { label: row.label, useWhen: null } });
+				});
+				actions.appendChild(reset);
+			}
+			controls.appendChild(actions);
+
+			if (row.customUseWhen) {
+				const hint = document.createElement('div');
+				hint.className = 'hint';
+				hint.textContent = 'Default: ' + row.defaultUseWhen;
+				controls.appendChild(hint);
+			}
+			const id = document.createElement('div');
+			id.className = 'model-id';
+			id.textContent = row.id;
+			controls.appendChild(id);
+			return controls;
 		};
 
 		const renderRow = row => {
@@ -278,47 +329,53 @@ export function renderSubagentManagerHtml(state: SubagentManagerState, cspSource
 			const head = document.createElement('div');
 			head.className = 'row-head';
 
-			const onWrap = document.createElement('label');
-			onWrap.className = 'on-label';
 			const checkbox = document.createElement('input');
 			checkbox.type = 'checkbox';
+			checkbox.className = 'switch';
 			checkbox.checked = row.enabled;
+			checkbox.title = 'On the list';
+			checkbox.setAttribute('aria-label', row.label + ' on the list');
 			checkbox.addEventListener('change', () => {
 				vscode.postMessage({ type: 'change', change: { label: row.label, enabled: checkbox.checked } });
 			});
-			onWrap.appendChild(checkbox);
-			onWrap.appendChild(document.createTextNode(' On the list'));
+			head.appendChild(checkbox);
 
+			const name = document.createElement('div');
+			name.className = 'row-name';
+			const title = document.createElement('div');
+			title.className = 'row-title';
 			const label = document.createElement('span');
 			label.className = 'model-label';
 			label.textContent = row.label;
-
-			head.appendChild(onWrap);
-			head.appendChild(label);
+			label.title = row.id;
+			title.appendChild(label);
 			if (row.isNew) {
 				const badge = document.createElement('span');
-				badge.className = 'badge new';
+				badge.className = 'badge accent';
 				badge.textContent = 'New';
-				head.appendChild(badge);
+				title.appendChild(badge);
 			}
+			// Only a problem gets words; the dot and its tooltip say the rest.
 			const availability = document.createElement('span');
 			availability.className = 'availability ' + row.availability;
-			availability.textContent = availabilityText(row);
 			availability.title = availabilityText(row);
-			head.appendChild(availability);
+			const availabilityLabel = document.createElement('span');
+			availabilityLabel.className = row.availability === 'unavailable' ? '' : 'sr-only';
+			availabilityLabel.textContent = availabilityText(row);
+			availability.appendChild(availabilityLabel);
+			title.appendChild(availability);
+			const useWhen = document.createElement('div');
+			useWhen.className = 'use-when';
+			useWhen.textContent = row.useWhen;
+			useWhen.title = row.useWhen;
+			useWhen.hidden = openRows.has(row.label);
+			name.appendChild(title);
+			name.appendChild(useWhen);
+			head.appendChild(name);
 
-			const id = document.createElement('div');
-			id.className = 'model-id';
-			id.textContent = row.id;
-
-			const controls = document.createElement('div');
-			controls.className = 'row-controls';
-
-			const reasoningField = document.createElement('label');
-			reasoningField.className = 'field reasoning';
-			const reasoningCaption = document.createElement('span');
-			reasoningCaption.textContent = 'Reasoning';
 			const select = document.createElement('select');
+			select.setAttribute('aria-label', 'Reasoning of ' + row.label);
+			select.title = 'Reasoning';
 			const auto = document.createElement('option');
 			auto.value = '';
 			auto.textContent = row.autoLevel ? 'Auto (' + row.autoLevel + ')' : 'Auto';
@@ -337,53 +394,34 @@ export function renderSubagentManagerHtml(state: SubagentManagerState, cspSource
 			select.addEventListener('change', () => {
 				vscode.postMessage({ type: 'change', change: { label: row.label, reasoning: select.value || null } });
 			});
-			reasoningField.appendChild(reasoningCaption);
-			reasoningField.appendChild(select);
+			head.appendChild(select);
 
-			const descriptionField = document.createElement('div');
-			descriptionField.className = 'field description';
-			const descriptionCaption = document.createElement('span');
-			descriptionCaption.textContent = 'Use when';
-			const textarea = document.createElement('textarea');
-			textarea.maxLength = 300;
-			textarea.rows = 3;
-			textarea.dataset.label = row.label;
-			textarea.value = drafts.has(row.label) ? drafts.get(row.label) : row.useWhen;
-			textarea.addEventListener('input', () => drafts.set(row.label, textarea.value));
-			descriptionField.appendChild(descriptionCaption);
-			descriptionField.appendChild(textarea);
-
-			const actions = document.createElement('div');
-			actions.className = 'actions';
-			const save = makeButton('Save', 'primary');
-			save.addEventListener('click', () => {
-				drafts.delete(row.label);
-				vscode.postMessage({ type: 'change', change: { label: row.label, useWhen: textarea.value } });
+			const more = makeButton('', 'quiet icon-button row-more');
+			more.innerHTML = '<span class="chevron">' + chevron + '</span>';
+			more.title = 'When to use this model';
+			more.setAttribute('aria-label', 'When to use ' + row.label);
+			more.setAttribute('aria-expanded', String(openRows.has(row.label)));
+			more.addEventListener('click', () => {
+				const open = !openRows.has(row.label);
+				more.setAttribute('aria-expanded', String(open));
+				useWhen.hidden = open;
+				if (open) {
+					openRows.add(row.label);
+					// Only a click animates: a state update rebuilds the open rows as they are.
+					const details = renderDetails(row);
+					details.classList.add('reveal');
+					article.appendChild(details);
+				} else {
+					openRows.delete(row.label);
+					article.querySelector('.row-controls').remove();
+				}
 			});
-			actions.appendChild(save);
-			if (row.customUseWhen) {
-				const reset = makeButton('Default', '');
-				reset.title = 'Restore the provider description';
-				reset.addEventListener('click', () => {
-					drafts.delete(row.label);
-					vscode.postMessage({ type: 'change', change: { label: row.label, useWhen: null } });
-				});
-				actions.appendChild(reset);
-			}
-
-			controls.appendChild(reasoningField);
-			controls.appendChild(descriptionField);
-			controls.appendChild(actions);
-			if (row.customUseWhen) {
-				const hint = document.createElement('div');
-				hint.className = 'hint';
-				hint.textContent = 'Default: ' + row.defaultUseWhen;
-				controls.appendChild(hint);
-			}
+			head.appendChild(more);
 
 			article.appendChild(head);
-			article.appendChild(id);
-			article.appendChild(controls);
+			if (openRows.has(row.label)) {
+				article.appendChild(renderDetails(row));
+			}
 			return article;
 		};
 
@@ -539,6 +577,7 @@ export class SubagentManagerPanel {
 	private constructor(panel: vscode.WebviewPanel, dependencies: SubagentManagerDependencies) {
 		this._panel = panel;
 		this._dependencies = dependencies;
+		followPageAccent(panel);
 		// The page renders its list from this state and later state messages, so the HTML is
 		// written once and a refresh keeps the scroll position and unsaved drafts.
 		this._panel.webview.html = renderSubagentManagerHtml(this._state(), this._panel.webview.cspSource);

@@ -21,6 +21,7 @@ import { ChatViewHost, registerChatView } from "./chat-view";
 import { CHAT_COMPACTION_TARGET_TOKENS, compactionModelSetting, createChatSummarizer } from "./compaction";
 import { resolveChatContextBudget } from "./context-cleaning";
 import { createChatContextSettingsSource } from "./context-settings";
+import { readChatImage } from "./chat-images";
 import { createVscodeFileReferenceOpener, openFileReference } from "./file-opener";
 import { createChatMemorySource } from "./memory-context";
 import { chatImageFileName } from "./image-file";
@@ -329,6 +330,10 @@ export function registerChatWindow(context: vscode.ExtensionContext, deps: ChatW
 			const uri = vscode.Uri.joinPath(folder, chatImageFileName(key, image.mimeType));
 			await vscode.workspace.fs.writeFile(uri, Buffer.from(image.data, "base64"));
 			await vscode.commands.executeCommand("vscode.open", uri);
+		},
+		readImage: (target, workspaceOnly) => {
+			const opener = createVscodeFileReferenceOpener(() => folders().map(folder => folder.fsPath), ChatViewHost.panelViewType);
+			return readChatImage(target, opener, workspaceOnly);
 		},
 		openFileReference: async target => {
 			const opener = createVscodeFileReferenceOpener(() => folders().map(folder => folder.fsPath), ChatViewHost.panelViewType);

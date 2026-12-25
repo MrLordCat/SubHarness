@@ -46,7 +46,7 @@ suite("memory manager panel", () => {
 		assert.match(html, /~[0-9.k]+ tokens/);
 		assert.match(html, /id="new-btn"/);
 		assert.match(html, /id="open-file-btn"/);
-		assert.match(html, /class="btn danger delete-btn"/);
+		assert.match(html, /class="[^"]*\bdelete-btn"[^>]*aria-label="Delete"/);
 		assert.match(html, /2 entries/);
 		assert.ok(!html.includes('</script><script>'));
 	});

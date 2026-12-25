@@ -769,8 +769,17 @@
 		right: 8px;
 		left: 52px;
 		height: 30px;
+		min-height: 0;
 		padding: 0;
 		border: 0;
+	}
+
+	.remote-root .remote-split-chat .history {
+		margin-left: 0;
+	}
+
+	.remote-root .remote-split-chat .history-trigger {
+		padding: 0;
 	}
 
 	.remote-root .remote-split-chat .chat-root {
@@ -821,57 +830,6 @@
 
 	.remote-root .remote-split-chat .composer-row {
 		gap: 2px;
-	}
-
-	.remote-root .remote-split-chat .composer-tools {
-		flex: 1 1 auto;
-		gap: 2px;
-	}
-
-	.remote-root .remote-split-chat .model-picker {
-		max-width: 150px;
-	}
-
-	.remote-root .remote-split-chat .thinking-picker,
-	.remote-root .remote-split-chat .tool-picker {
-		flex: 0 0 auto;
-	}
-
-	.remote-root .remote-split-chat .picker-trigger {
-		padding-right: 3px;
-		padding-left: 3px;
-		font-size: 12px;
-	}
-
-	.remote-root .remote-split-chat .picker-trigger-provider {
-		flex: 0 1 auto;
-		min-width: 0;
-		overflow: hidden;
-		white-space: nowrap;
-		text-overflow: ellipsis;
-	}
-
-	.remote-root .remote-split-chat .composer-actions {
-		flex: 1 0 auto;
-		flex-wrap: wrap;
-		gap: 2px;
-		max-width: 100%;
-	}
-
-	.remote-root .remote-split-chat .composer-status {
-		flex-wrap: wrap;
-		gap: 4px;
-		font-size: 11px;
-	}
-
-	.remote-root .remote-split-chat .quota-picker {
-		flex: 0 0 auto;
-		max-width: 100%;
-	}
-
-	.remote-root .remote-split-chat .quota-chip {
-		padding-right: 3px;
-		padding-left: 3px;
 	}
 }
 

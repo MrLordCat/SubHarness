@@ -1,10 +1,10 @@
 import type { ComponentChildren, TargetedDragEvent } from "preact";
-import { useEffect, useRef, useState } from "preact/hooks";
-import { attachmentLabel, attachmentTitle, imageMimeType } from "../shared/attachment-label";
+import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import {
 	type ChatApprovalKind,
 	type ChatAttachment,
 	type ChatContextSettings,
+	type ChatFileMatch,
 	type ChatModelGroup,
 	type ChatPastedFile,
 	type ChatProviderQuota,
@@ -13,8 +13,12 @@ import {
 	type ChatToolGroup,
 	type ChatUnavailableFavorite,
 } from "../shared/protocol";
+import { AttachmentChip } from "./attachment-chip";
+import { useComposerMenu } from "./composer-menu";
+import type { SlashCommand, SlashCommandName } from "./composer-tokens";
 import { ContextIndicator } from "./context-popup";
 import { formatQuotaExhausted, parseUriList, type CacheHitLabel } from "./format";
+import { Icon } from "./icons";
 import { ModelPicker } from "./model-picker";
 import { readPastedFiles } from "./pasted-files";
 import { QuotaIndicator } from "./quota-indicator";
@@ -32,6 +36,8 @@ interface ComposerProps {
 	quota: ChatProviderQuota[];
 	context: string | undefined;
 	contextTitle?: string;
+	/** Share of the model window the last request took, for the ring beside the numbers. */
+	contextFraction?: number;
 	/** The sliders the context indicator opens; without them it is plain text. */
 	contextSettings?: ChatContextSettings;
 	cache?: CacheHitLabel;
@@ -67,6 +73,12 @@ interface ComposerProps {
 	onSetToolsEnabled: (names: string[], enabled: boolean) => void;
 	onPickAttachments: () => void;
 	onAddAttachments: (uris: string[]) => void;
+	/** What `/` at the start of the message offers; absent in the editor of a sent message. */
+	commands?: SlashCommand[];
+	onCommand?: (name: SlashCommandName) => void;
+	/** Finds files for an `@` word; the answer arrives in fileMatches with the same seq. */
+	onSearchFiles?: (query: string, seq: number) => void;
+	fileMatches?: { seq: number; files: ChatFileMatch[] };
 	/** Screenshots and files pasted or dropped from outside VS Code. */
 	onPasteFiles?: (files: ChatPastedFile[]) => void;
 	signIn?: ChatSignInOffer[];
@@ -74,6 +86,8 @@ interface ComposerProps {
 	onOpenAttachment: (attachment: ChatAttachment) => void;
 	onRemoveAttachment: (id: string) => void;
 }
+
+const STOP_GUARD_MS = 500;
 
 function carriesAttachments(transfer: DataTransfer | null): boolean {
 	if (!transfer) {
@@ -89,13 +103,6 @@ function fileUris(transfer: DataTransfer): string[] {
 	return parseUriList(payload).filter(uri => /^(file|untitled):/i.test(uri));
 }
 
-function attachmentIcon(attachment: ChatAttachment): string {
-	if (attachment.kind === "selection") {
-		return "✂";
-	}
-	return imageMimeType(attachment.path) ? "🖼" : "📄";
-}
-
 export function Composer({
 	run,
 	models,
@@ -107,6 +114,7 @@ export function Composer({
 	cache,
 	context,
 	contextTitle,
+	contextFraction,
 	contextSettings,
 	attachments,
 	initialText,
@@ -130,6 +138,10 @@ export function Composer({
 	onSetToolsEnabled,
 	onPickAttachments,
 	onAddAttachments,
+	commands,
+	onCommand,
+	onSearchFiles,
+	fileMatches,
 	onPasteFiles,
 	signIn,
 	onSignIn,
@@ -141,6 +153,8 @@ export function Composer({
 	const [pasteNote, setPasteNote] = useState<string | undefined>(undefined);
 	const textareaRef = useRef<HTMLTextAreaElement>(null);
 	const focusDraft = useRef(false);
+	const sentAt = useRef(0);
+	const nextCaret = useRef<number | undefined>(undefined);
 	const draftSeq = draft?.seq;
 	// A draft that arrived before this composer mounted was already taken over by another one.
 	const appliedDraftSeq = useRef(draftSeq);
@@ -245,6 +259,32 @@ export function Composer({
 		textarea.style.height = `${Math.min(textarea.scrollHeight + textarea.offsetHeight - textarea.clientHeight, limit)}px`;
 	}, [text]);
 
+	const runCommand = (command: SlashCommand) => {
+		// Saved at once: /new leaves this chat, and its draft must not be the command.
+		setText("");
+		onTextChange?.("");
+		onCommand?.(command.name);
+	};
+	const menu = useComposerMenu({
+		text,
+		textarea: textareaRef,
+		commands,
+		onCommand: runCommand,
+		onSearchFiles,
+		fileMatches,
+		onReplace: (next, caret) => {
+			nextCaret.current = caret;
+			setText(next);
+		},
+		onAttach: onAddAttachments,
+	});
+	useLayoutEffect(() => {
+		if (nextCaret.current !== undefined) {
+			textareaRef.current?.setSelectionRange(nextCaret.current, nextCaret.current);
+			nextCaret.current = undefined;
+		}
+	}, [text]);
+
 	const canSend = text.trim().length > 0 && (!run.running || !onCancel);
 	const selectedGroup = models.find(group => group.models.some(model => model.id === selectedModelId));
 	const selectedModel = selectedGroup?.models.find(model => model.id === selectedModelId);
@@ -254,8 +294,30 @@ export function Composer({
 		if (!canSend) {
 			return;
 		}
+		// A command typed in full runs from the Send button too, and never reaches the model as text.
+		const command = commands?.find(item => `/${item.name}` === text.trim().toLowerCase());
+		if (command) {
+			if (!command.unavailable) {
+				runCommand(command);
+			}
+			return;
+		}
 		onSend(text);
 		setText("");
+		sentAt.current = Date.now();
+		// Send gives its place to Stop, so the focus goes on in the text; on a phone that would raise the keyboard.
+		if (!window.matchMedia("(hover: none)").matches) {
+			textareaRef.current?.focus();
+		}
+	};
+	const canStop = run.running && !run.stopping && !onCancel;
+	// While the agent works, an empty composer offers Stop; typed text brings Send back and Stop steps aside.
+	const stopOnly = canStop && !canSend;
+	const stop = () => {
+		// The second click of a double click on Send lands on the Stop that took its place.
+		if (Date.now() - sentAt.current > STOP_GUARD_MS) {
+			onStop();
+		}
 	};
 	const sendButton = (
 		<button
@@ -266,13 +328,14 @@ export function Composer({
 			disabled={!canSend}
 			onClick={submit}
 		>
-			<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
-				<path d="M8 13V3.5M3.75 7.5 8 3.25l4.25 4.25" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
-			</svg>
+			<Icon name="arrow-up" />
 		</button>
 	);
 
 	const onKeyDown = (event: KeyboardEvent) => {
+		if (menu.onKeyDown(event)) {
+			return;
+		}
 		if (event.key === "Escape" && onCancel) {
 			event.preventDefault();
 			onCancel();
@@ -348,29 +411,11 @@ export function Composer({
 			{quotaWarning ? <div class="quota-warning-line" role="status">{quotaWarning} Pick another model or wait.</div> : null}
 			{pasteNote ? <div class="quota-warning-line" role="status">{pasteNote}</div> : null}
 			<div class="composer-box">
+				{menu.element}
 				{attachments.length > 0 ? (
 					<div class="attachment-chips">
 						{attachments.map(attachment => (
-							<span class="attachment-chip" key={attachment.id}>
-								<button
-									type="button"
-									class="attachment-chip-open"
-									title={attachmentTitle(attachment)}
-									onClick={() => onOpenAttachment(attachment)}
-								>
-									{attachmentIcon(attachment)}
-									<span class="attachment-chip-label">{attachmentLabel(attachment)}</span>
-								</button>
-								<button
-									type="button"
-									class="attachment-chip-remove"
-									aria-label={`Remove ${attachmentLabel(attachment)}`}
-									title="Remove"
-									onClick={() => onRemoveAttachment(attachment.id)}
-								>
-									×
-								</button>
-							</span>
+							<AttachmentChip key={attachment.id} attachment={attachment} onOpen={onOpenAttachment} onRemove={onRemoveAttachment} />
 						))}
 					</div>
 				) : null}
@@ -381,7 +426,11 @@ export function Composer({
 					rows={1}
 					placeholder={placeholder ?? (run.running && !onCancel ? "Add a message for the running agent…" : "Ask anything…")}
 					value={text}
-					onInput={event => setText(event.currentTarget.value)}
+					{...menu.inputProps}
+					onInput={event => {
+						setText(event.currentTarget.value);
+						menu.readCaret();
+					}}
 					onKeyDown={onKeyDown}
 					onPaste={onPaste}
 				/>
@@ -419,19 +468,22 @@ export function Composer({
 					<div class="composer-actions">
 						<div class="composer-status">
 							<QuotaIndicator quota={quota} provider={selectedGroup?.provider} onRefresh={onRefreshQuota} />
-							{cache ? <span class={`cache-indicator cache-${cache.level}`} title={cache.title}>{cache.text}</span> : null}
-							<ContextIndicator context={context} title={contextTitle} settings={contextSettings} models={models} />
+							{/* The cache matters only when it misses; otherwise its number is in the context popup. */}
+							{cache?.level === "low" ? (
+								<span class="cache-indicator cache-low" role="img" aria-label={cache.title} title={cache.title}><Icon name="bolt" size={13} /><span class="composer-wide">{cache.text}</span></span>
+							) : null}
+							<ContextIndicator context={context} cache={cache} fraction={contextFraction} title={contextTitle} settings={contextSettings} models={models} />
 						</div>
 						<div class="composer-buttons">
-							{run.running && !run.stopping && !onCancel ? (
-								<button type="button" class="send-button send-button-stop" aria-label="Stop" title="Stop" onClick={onStop}>
+							{canStop ? (
+								<button type="button" class={`send-button send-button-stop${stopOnly ? "" : " send-button-small"}`} aria-label="Stop" title="Stop" onClick={stop}>
 									<svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true">
 										<rect x="3.5" y="3.5" width="9" height="9" rx="1.5" fill="currentColor" />
 									</svg>
 								</button>
 							) : null}
 							{onCancel ? <button type="button" class="composer-cancel" onClick={onCancel}>Cancel</button> : null}
-							{sendButton}
+							{stopOnly ? null : sendButton}
 						</div>
 					</div>
 				</div>

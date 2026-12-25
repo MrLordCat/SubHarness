@@ -24,7 +24,7 @@
 		"type": "git",
 		"url": "https://github.com/MrLordCat/SubHarness.git"
 	},
-	"version": "2.3.7",
+	"version": "2.3.12",
 	"engines": {
 		"vscode": "^1.131.0",
 		"node": ">=20"
@@ -363,6 +363,19 @@
 					"minimum": 32768,
 					"maximum": 1048576,
 					"description": "Maximum estimated input tokens, including tool schemas, that a model receives when it takes over a chat from another model. Only the newest turns that fit are transferred; older turns are left in the shared transcript. Keeps a provider switch from replaying the whole chat at full price. The Claude resume-recovery limit still applies on top."
+				},
+				"llamacpp.chatAccent": {
+					"type": "string",
+					"enum": [
+						"nodividin",
+						"theme"
+					],
+					"enumDescriptions": [
+						"Buttons, selection, focus and progress use nodividin's sage green; background and text stay with the VS Code theme.",
+						"Everything uses the colors of the VS Code theme."
+					],
+					"default": "nodividin",
+					"description": "Accent colors of the SubHarness chat and pages. High-contrast themes always keep their own colors."
 				},
 				"llamacpp.chatContextBudget": {
 					"type": "integer",

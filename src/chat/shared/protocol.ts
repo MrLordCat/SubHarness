@@ -37,6 +37,35 @@ export interface ChatToolImage {
 	name?: string;
 }
 
+/** An image a message shows: a file its Markdown names, an attached picture, or an image of a tool result. */
+export type ChatImageSource =
+	| { kind: "file"; target: string }
+	| { kind: "attachment"; uri: string }
+	| { kind: "tool"; messageId: string; callId: string; index: number };
+
+/** The image, base64, or why there is none. */
+export interface ChatImageAnswer {
+	image?: { mimeType: string; data: string };
+	reason?: string;
+}
+
+/** A workspace file an `@` mention offers. */
+export interface ChatFileMatch {
+	/** Relative to the workspace folder, with forward slashes. */
+	path: string;
+	uri: string;
+}
+
+/** Longest `@` query the host searches for. */
+export const FILE_QUERY_MAX_CHARS = 200;
+
+/** Larger image files are not sent to the chat. */
+export const CHAT_IMAGE_MAX_BYTES = 10 * 1_048_576;
+
+export function imageSourceKey(source: ChatImageSource): string {
+	return source.kind === "file" ? `file:${source.target}` : source.kind === "attachment" ? `attachment:${source.uri}` : `tool:${source.messageId}:${source.callId}:${source.index}`;
+}
+
 export type ChatPart =
 	/** Only the tail of a long thinking text; the full text loads on request. */
 	| { kind: "text"; text: string; preview?: boolean }
@@ -558,6 +587,10 @@ export type HostMessage =
 	| { type: "questionsResolved"; id: string }
 	| { type: "toolResultFull"; messageId: string; callId: string; text: string }
 	| { type: "partTextFull"; messageId: string; index: number; text: string }
+	/** Answers loadImage; openable: this view may open the original in VS Code. */
+	| ({ type: "imageLoaded"; source: ChatImageSource; openable: boolean } & ChatImageAnswer)
+	/** Answers searchFiles with the same seq. */
+	| { type: "fileMatches"; seq: number; files: ChatFileMatch[] }
 	/** Live state of a running subagent; the finished run arrives as a "subagent" part. */
 	| { type: "subagent"; messageId: string; run: ChatSubagentRun }
 	/** The shown chat's open subagents changed. */
@@ -585,6 +618,10 @@ export type WebviewMessage =
 	| { type: "pickAttachments"; target?: ChatAttachmentTarget }
 	/** Files dropped on the composer. */
 	| { type: "addAttachments"; uris: string[]; target?: ChatAttachmentTarget }
+	/** Workspace files for an `@` mention; answered with "fileMatches". */
+	| { type: "searchFiles"; query: string; seq: number }
+	/** Cleans the chat's context now instead of at its ceiling. */
+	| { type: "compactChat" }
 	/** Screenshots and files pasted or dropped from outside VS Code; they come back as "attachmentsAdded". */
 	| { type: "pasteFiles"; files: ChatPastedFile[]; target?: ChatAttachmentTarget }
 	/** Starts the sign-in of a subscription from the model picker's offers. */
@@ -592,6 +629,8 @@ export type WebviewMessage =
 	| { type: "openAttachment"; attachment: ChatAttachment }
 	/** Opens an image of a tool result in VS Code's image viewer. */
 	| { type: "openToolImage"; messageId: string; callId: string; index: number }
+	/** Asks for an image to show in the chat; answered with "imageLoaded". */
+	| { type: "loadImage"; source: ChatImageSource }
 	/** Opens a file or folder named by a Markdown link or a path in inline code of a message. */
 	| { type: "openFileReference"; target: string }
 	/**

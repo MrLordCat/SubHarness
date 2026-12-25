@@ -1,6 +1,6 @@
 import { useCallback, useRef, useState } from "preact/hooks";
 import type { ChatProviderQuota } from "../shared/protocol";
-import { formatQuotaChip, formatQuotaTitle, formatReset, quotaLevel, quotaSeverity } from "./format";
+import { displayedQuotaWindow, formatQuotaChip, formatQuotaTitle, formatReset, quotaLevel, quotaSeverity } from "./format";
 import { popupPlacement, useDismiss, useKeepInView } from "./popup";
 
 interface QuotaIndicatorProps {
@@ -30,6 +30,8 @@ export function QuotaIndicator({ quota, provider, onRefresh }: QuotaIndicatorPro
 	if (!current || !chip) {
 		return null;
 	}
+	const shown = displayedQuotaWindow(current, now);
+	const severity = quotaSeverity(current, now);
 
 	const openPopup = () => {
 		setPlacement(popupPlacement(triggerRef.current));
@@ -50,13 +52,20 @@ export function QuotaIndicator({ quota, provider, onRefresh }: QuotaIndicatorPro
 			<button
 				type="button"
 				ref={triggerRef}
-				class={`quota-chip quota-${quotaSeverity(current, now)}`}
+				class={`quota-chip quota-${severity}`}
 				aria-haspopup="dialog"
 				aria-expanded={open}
+				aria-label={formatQuotaTitle(current)}
 				title={formatQuotaTitle(current)}
 				onClick={() => (open ? setOpen(false) : openPopup())}
 			>
-				{chip}
+				{shown ? (
+					<span class="quota-mini" aria-hidden="true">
+						<span class={`quota-bar-fill quota-${severity}`} style={{ width: `${Math.max(0, Math.min(100, shown.percent))}%` }} />
+					</span>
+				) : null}
+				{/* A narrow composer shows the number only once the limit is near. */}
+				<span class={shown && severity === "normal" ? "composer-wide" : "quota-text"}>{chip}</span>
 			</button>
 			{open ? (
 				<div

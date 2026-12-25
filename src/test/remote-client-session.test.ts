@@ -159,7 +159,8 @@ suite("Remote client session", () => {
 		assert.deepStrictEqual(remoteFeatures("vscode/2.2.1"), []);
 		assert.deepStrictEqual(remoteFeatures("vscode/2.2.2"), ["ping", "diagnostics", "task.files"]);
 		assert.ok(remoteFeatures("vscode/2.2.3").includes("file.read") && !remoteFeatures("vscode/2.2.3").includes("chat.preview"));
-		assert.deepStrictEqual(remoteFeatures("vscode/2.3.0"), [...REMOTE_FEATURES]);
+		assert.deepStrictEqual(remoteFeatures("vscode/2.3.9"), REMOTE_FEATURES.filter(feature => feature !== "chat.images" && feature !== "chat.compact"));
+		assert.deepStrictEqual(remoteFeatures("vscode/2.3.11"), [...REMOTE_FEATURES]);
 		assert.deepStrictEqual(remoteFeatures("vscode/test"), [...REMOTE_FEATURES], "a development build has everything");
 		assert.deepStrictEqual(remoteFeatures("vscode/9.9.9", ["file.read", "something.new"]), ["file.read"], "a listed set wins; unknown features are ignored");
 		const base = { projectKey: "p", project: "Project", machine: "m", app: "vscode/2.2.6", protocol: 1, acceptTasks: "allow", taskModels: [], chats: [] };

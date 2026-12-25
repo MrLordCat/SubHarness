@@ -3,7 +3,7 @@ import type { ChatMessage } from "../shared/protocol";
 import { postMessage } from "./api";
 import { Composer } from "./composer";
 import { useComposerActions } from "./composer-actions";
-import { formatCacheHit, modelCacheStats, selectedModelProvider } from "./format";
+import { contextFraction, formatCacheHit, modelCacheStats, selectedModelProvider } from "./format";
 import type { ChatStore } from "./store";
 
 interface EditComposerProps {
@@ -51,6 +51,7 @@ export function EditComposer({ store, message, changedFilesSinceTurn, context }:
 			quota={store.quota}
 			cache={cacheStats ? formatCacheHit(cacheStats, selectedModelProvider(store.models, store.selectedModelId)) : undefined}
 			context={context}
+			contextFraction={contextFraction(store.latestUsage, store.models, store.selectedModelId)}
 			contextSettings={store.contextSettings}
 			attachments={attachments}
 			onSend={submit}
@@ -65,6 +66,8 @@ export function EditComposer({ store, message, changedFilesSinceTurn, context }:
 			onSetToolsEnabled={actions.onSetToolsEnabled}
 			onPickAttachments={actions.onPickAttachments}
 			onAddAttachments={actions.onAddAttachments}
+			onSearchFiles={store.remote ? undefined : actions.onSearchFiles}
+			fileMatches={store.fileMatches}
 			onPasteFiles={actions.onPasteFiles}
 			signIn={store.signIn}
 			onSignIn={actions.onSignIn}
