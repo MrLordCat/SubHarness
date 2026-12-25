@@ -7,6 +7,7 @@ import * as vscode from "vscode";
 import { LlamaCppChatModelProvider } from "../llama-provider";
 import type { LlamaLogSink } from "../logger";
 import { NODIVIDIN_ACCESS_PAGE, NodividinApiError, NodividinSignedOutError } from "../nodividin/api";
+import { nodividinReasoningEffort } from "../nodividin/reasoning";
 import {
 	NODIVIDIN_OFFER_ACCESS,
 	NODIVIDIN_OFFER_SIGN_IN,
@@ -215,6 +216,37 @@ suite("nodividin provider", () => {
 			"no llama.cpp probes (/slots, /apply-template) and no start");
 		assert.ok(logs.length > 0);
 		assert.ok(!logs.some(line => line.includes("tok-1")), "the token is in no log line");
+	});
+
+	test("each thinking level sends the reasoning fields the model's template takes, never \"medium\" on qwen4", async () => {
+		fake.setReady();
+		const sent: Array<Record<string, unknown>> = [];
+		for (const level of ["none", "low", "medium", "high"]) {
+			await provider.provideLanguageModelChatResponse(
+				modelInfo("qwen4-35b"),
+				[vscode.LanguageModelChatMessage.User("hello")],
+				{ modelOptions: { _conversationId: "chat-nodividin", reasoningEffort: level }, tools: [], toolMode: vscode.LanguageModelChatToolMode.Auto },
+				{ report: () => undefined },
+				new vscode.CancellationTokenSource().token,
+			);
+			const body = chatRequests().at(-1)?.body as Record<string, unknown>;
+			sent.push({ kwargs: body.chat_template_kwargs, budget: body.thinking_budget_tokens });
+		}
+		assert.deepStrictEqual(sent, [
+			{ kwargs: { enable_thinking: false }, budget: 0 },
+			{ kwargs: { enable_thinking: true, reasoning_effort: "low" }, budget: 512 },
+			{ kwargs: { enable_thinking: true }, budget: 2048 },
+			{ kwargs: { enable_thinking: true, reasoning_effort: "xhigh" }, budget: 16384 },
+		]);
+	});
+
+	test("the reasoning_effort per model and level follows the templates on the server", () => {
+		const table = (modelId: string) => (["off", "light", "balanced", "deep", "auto"] as const).map(mode => nodividinReasoningEffort(modelId, mode));
+		assert.deepStrictEqual(table("qwen4-35b"), [undefined, "low", undefined, "xhigh", undefined]);
+		assert.deepStrictEqual(table("qwen3.8-27b"), [undefined, "low", "medium", "high", undefined]);
+		// NemoChonk ignores enable_thinking; "off" relies on the budget of 0 and asks for the least effort.
+		assert.deepStrictEqual(table("nemochonk-95b"), ["low", "low", undefined, "max", undefined]);
+		assert.deepStrictEqual(table("new-model-7b"), [undefined, "low", undefined, "high", undefined], "an unknown model gets only values every template takes");
 	});
 
 	test("the queue's SSE comments keep the request open; reasoning stays out of the answer", async () => {

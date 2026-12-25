@@ -1649,6 +1649,34 @@ suite("chat controller", () => {
 		assert.strictEqual(backend.requests.at(-1)?.options.modelOptions?.reasoningEffort, "high");
 	});
 
+	test("a level picked during a long turn applies from its next tool round", async () => {
+		const calls: string[] = [];
+		const gate = deferred();
+		const firstRound = deferred();
+		const backend = new FakeBackend([
+			async progress => {
+				firstRound.resolve();
+				await gate.promise;
+				progress.report(new vscode.LanguageModelToolCallPart("call-r", "reader", {}));
+			},
+			progress => progress.report(new vscode.LanguageModelTextPart("done")),
+		]);
+		const current = createHarness(root, backend, loggingTools(calls));
+		harness = current;
+		current.webview.receive({ type: "ready" });
+		await waitFor(() => current.webview.ofType("init").length === 1, "init");
+		try {
+			current.webview.receive({ type: "send", text: "read and answer" });
+			await firstRound.promise;
+			current.webview.receive({ type: "selectThinking", value: "high" });
+			await waitFor(() => current.webview.ofType("models").some(message => message.selectedThinking === "high"), "level picked mid-turn");
+		} finally {
+			gate.resolve();
+		}
+		await waitFor(() => current.webview.ofType("run").some(message => !message.run.running), "turn end");
+		assert.deepStrictEqual(backend.requests.map(request => request.options.modelOptions?.reasoningEffort), [undefined, "high"]);
+	});
+
 	test("reports each model's own stored reasoning level when the selection changes", async () => {
 		const current = createHarness(root, new FakeBackend());
 		harness = current;
@@ -3723,6 +3751,42 @@ suite("chat controller", () => {
 		assert.ok(plans[0].keptTokens > 20_000 && plans[0].keptTokens <= 70_000, "it keeps up to 70% of the switch limit");
 	});
 
+	test("a cleaning keeps 60% of the budget for an HTTP model and the replay limit only for a native agent", async () => {
+		const kept = async (modelId: string): Promise<number> => {
+			const model = { ...MODELS[1], id: modelId, name: `Big (${modelId})`, maxInputTokens: 1_000_000 };
+			const reply = "x".repeat(80_000);
+			const backend = new FakeBackend(Array.from({ length: 8 }, (): Round => progress => progress.report(new vscode.LanguageModelTextPart(reply))), [model]);
+			const plans: ChatCompactionPlan[] = [];
+			// A fresh store for each model, so the second chat does not open the first.
+			const folder = path.join(root, modelId.replace(/\W/g, "-"));
+			await fs.mkdir(folder);
+			const current = createHarness(folder, backend, undefined, undefined, { compaction: {
+				summarize: async plan => { plans.push(plan); return { summary: "SUMMARY", method: "deepseek" }; },
+				// A switch limit of 100,000 lets a new native session replay 70,000 estimated tokens.
+				limits: () => ({ triggerTokens: 100_000, targetTokens: 20_000 }), cleaningBudget: () => 100_000,
+			} });
+			harness = current;
+			current.webview.receive({ type: "selectModel", modelId });
+			await waitFor(() => current.webview.ofType("models").some(message => message.selectedModelId === modelId), "model selection");
+			const finished = (): number => current.webview.ofType("run").filter(message => !message.run.running).length;
+			for (let turn = 1; plans.length === 0 && turn <= 8; turn++) {
+				current.webview.receive({ type: "send", text: `Question ${turn}` });
+				await waitFor(() => finished() === turn, `turn ${turn}`);
+			}
+			current.controller.dispose();
+			current.webview.dispose();
+			await current.store.flush();
+			harness = undefined;
+			assert.strictEqual(plans.length, 1, `${modelId} cleaned its history`);
+			return plans[0].keptTokens;
+		};
+		// Before the provider reports a request, 0.5 provider tokens per estimated one: 60% of 100,000 is 120,000 estimated.
+		const http = await kept("nodividin::big");
+		assert.ok(http > 70_000 && http <= 120_000, `an HTTP model keeps up to 60% of the budget, not the replay limit (${http})`);
+		const native = await kept("claude::big");
+		assert.ok(native <= 70_000, `a native agent keeps what its new session replays (${native})`);
+	});
+
 	test("cleans a chat over its context budget and starts the provider session again once", async () => {
 		const longReply = "x".repeat(2_000);
 		const backend = new FakeBackend([
@@ -5686,6 +5750,32 @@ suite("chat controller remote viewers", () => {
 			const sent = (await current.store.load(shared)).filter(message => message.role === "user").at(-1);
 			assert.strictEqual(sent?.attachments, undefined);
 			assert.deepStrictEqual((await current.controller.remoteChats()).map(chat => chat.state), ["idle"]);
+		} finally {
+			connection.dispose();
+		}
+	});
+
+	test("a level picked by a viewer is stored for the model of the viewer's chat, not the window's", async () => {
+		const backend = new FakeBackend([textRound("first"), textRound("phone answer")]);
+		const current = start(backend);
+		const { shared } = await sharedAndLocal(current);
+		// The window's new chat runs another model than the shared one.
+		current.webview.receive({ type: "selectModel", modelId: "claude::smart" });
+		await waitFor(() => current.webview.ofType("models").at(-1)?.selectedModelId === "claude::smart", "window model");
+		const viewer = new FakeRemoteViewer();
+		const connection = current.controller.connectRemote(viewer);
+		try {
+			assert.ok(await connection.subscribe(shared));
+			const viewerModel = viewer.ofType("init")[0].selectedModelId;
+			assert.ok(viewerModel && viewerModel !== "claude::smart");
+			assert.ok(await connection.handle({ type: "selectThinking", value: "low" }));
+			await waitFor(() => viewer.ofType("models").some(message => message.selectedThinking === "low"), "the viewer sees its level");
+			assert.deepStrictEqual(current.state.get<Record<string, unknown>>(THINKING_KEY), { [viewerModel]: "low" });
+			assert.strictEqual(current.webview.ofType("models").at(-1)?.selectedThinking, undefined, "the window's model keeps its own level");
+
+			assert.ok(await connection.handle({ type: "send", text: "from the phone" }));
+			await waitFor(() => viewer.ofType("run").filter(message => !message.run.running).length > 0, "remote turn");
+			assert.strictEqual(backend.requests.at(-1)?.options.modelOptions?.reasoningEffort, "low");
 		} finally {
 			connection.dispose();
 		}

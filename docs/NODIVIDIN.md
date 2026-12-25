@@ -19,6 +19,26 @@ An account without API access sees no models. The picker then offers
 **Request nodividin API access**, which opens <https://nodividin.ee/api>.
 SubHarness waits ten minutes before it asks the server again.
 
+### Thinking level
+
+The level in the composer (None, Low, Medium, High) applies from the next
+request, also in the middle of a running turn. Each model's chat template takes
+its own `reasoning_effort` values and fails the request on any other value, so
+SubHarness sends what that model takes:
+
+| Model | None | Low | Medium | High |
+|---|---|---|---|---|
+| Qwen4 35B | thinking off, budget 0 | `low`, 512 | template default (`high`), 2,048 | `xhigh`, 16,384 |
+| Qwen3.8 27B | thinking off, budget 0 | `low`, 512 | `medium`, 2,048 | `high`, 16,384 |
+| NemoChonk 95B | `low`, budget 0 | `low`, 512 | template default (`high`), 2,048 | `max`, 16,384 |
+
+The number is `thinking_budget_tokens`, a hard cut of the reasoning. NemoChonk
+ignores `enable_thinking`, so only the budget of 0 turns its reasoning off. A
+model not in the table gets only `low` and `high`, which every template takes.
+Changing the level changes the start of the prompt (the system message on Qwen,
+the model settings on NemoChonk), so the next request reads the whole
+conversation again; the budget alone costs nothing.
+
 ## Start a model
 
 If no model is running, the picker shows **Start a nodividin model**. Quick

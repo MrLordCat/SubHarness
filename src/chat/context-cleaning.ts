@@ -18,6 +18,8 @@ export const CONTEXT_CLEANING_TRIGGER_RATIO = 0.9;
  * per estimated token of it, and its JSON encoding and the tool schemas take the rest.
  */
 export const CONTEXT_CLEANING_REPLAY_RATIO = 0.7;
+/** Models whose provider bounds a new session's replay by llamacpp.providerSwitchContextTokens: the native agents. */
+const NATIVE_REPLAY_PREFIXES = ["claude::", "codex::", "cursor::", "coco::"];
 /** A cleaning that saves less than this share of the budget is skipped: the new session replays the history once. */
 export const CONTEXT_CLEANING_MIN_SAVING_RATIO = 0.1;
 /** Smallest budget the setting takes; zero turns cleaning off. */
@@ -291,6 +293,7 @@ export interface ContextCleaningOptions {
 	/**
 	 * The most a new native session replays, in estimate units: the providers bound the replay after a cleaning by
 	 * llamacpp.providerSwitchContextTokens, and a longer history loses its oldest messages, the summary among them.
+	 * Absent for an HTTP model, which receives the whole history (cleaningReplayTokens).
 	 */
 	replayTokens?: number;
 	/**
@@ -409,6 +412,16 @@ export function planContextCleaning(history: readonly ChatMessage[], options: Co
 		)),
 		budgetTokens: options.budgetTokens,
 	};
+}
+
+/**
+ * The most a cleaned history may keep for the model's new session, in estimate units. Claude, Codex, Cursor and Coco
+ * replay it within llamacpp.providerSwitchContextTokens, so a cleaning keeps CONTEXT_CLEANING_REPLAY_RATIO of that.
+ * An HTTP model (llama.cpp, nodividin, OpenCode, DeepSeek) receives the whole history: only the budget bounds it.
+ */
+export function cleaningReplayTokens(modelId: string, switchTokens: number): number | undefined {
+	const id = modelId.toLowerCase();
+	return NATIVE_REPLAY_PREFIXES.some(prefix => id.startsWith(prefix)) ? Math.floor(switchTokens * CONTEXT_CLEANING_REPLAY_RATIO) : undefined;
 }
 
 /** A cleaning part saves enough to pay for the replay its new session costs. */

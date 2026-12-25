@@ -1,12 +1,12 @@
-# SubHarness 2.3.6
+# SubHarness 2.3.7
 
-Patch 2.3.6 adds a built-in **nodividin** provider: with the nodividin sign-in
-that Remote uses and API access, the shared model on nodividin's GPUs appears
-in the model picker with no key or setting, and you can start one when none is
-running. It also stops two VS Code windows from signing each other out when
-they refresh the nodividin sign-in at the same time.
+Patch 2.3.7 stops self-cleaning from cutting HTTP models' chats far below the
+documented 60% of the ceiling, makes the thinking level apply from the next
+request (also when picked on the phone), sends nodividin models only the
+reasoning values their templates take, and fits the Remote chat to a phone.
 
-Earlier notes: [2.3.5](https://github.com/MrLordCat/SubHarness/blob/e2b5265/docs/RELEASE_NOTES.md),
+Earlier notes: [2.3.6](https://github.com/MrLordCat/SubHarness/blob/6121b18/docs/RELEASE_NOTES.md),
+[2.3.5](https://github.com/MrLordCat/SubHarness/blob/e2b5265/docs/RELEASE_NOTES.md),
 [2.3.4](https://github.com/MrLordCat/SubHarness/blob/82dea8e/docs/RELEASE_NOTES.md),
 [2.3.3](https://github.com/MrLordCat/SubHarness/blob/5e50872/docs/RELEASE_NOTES.md),
 [2.3.2](https://github.com/MrLordCat/SubHarness/blob/b3261f9/docs/RELEASE_NOTES.md),
@@ -26,46 +26,41 @@ Every change is listed in the [changelog](https://github.com/MrLordCat/SubHarnes
 
 ## Upgrade notes
 
-- 2.0.5 and later offer 2.3.6 at their next update check; Quick Access →
+- 2.0.5 and later offer 2.3.7 at their next update check; Quick Access →
   **Updates** → **Install Update** installs it right away. Versions before
   2.0.5 need one manual install from
   https://github.com/MrLordCat/SubHarness/releases/latest
-  (`llama-vscode-chat-v2.3.6-<platform>.vsix`), then **Developer: Reload
+  (`llama-vscode-chat-v2.3.7-<platform>.vsix`), then **Developer: Reload
   Window**.
-- The Remote web client is unchanged since 2.3.4; nodividin.ee needs no new
-  client.
-- New setting `llamacpp.enableNodividin` (on by default). A window that never
-  signed in to nodividin sends nothing to api.nodividin.ee.
-
-## nodividin models
-
-- Sign in with the nodividin account (Quick Access → **Providers** →
-  **nodividin**, **SubHarness: Sign In to nodividin for Its Models**, or the
-  Remote sign-in; Remote itself can stay off). An account with API access sees
-  the running model, for example **Qwen4 35B (nodividin)**, with the context of
-  its current run.
-- When no model runs, **Start a nodividin model** in the picker (or **Start a
-  Model…** in Quick Access) asks for a model, then a context size. Both lists
-  come from the server's catalog; sizes a model cannot run are shown with the
-  reason. A notification follows the start until the model is ready. Only you
-  start a model; a chat request never does.
-- Waiting for a starting model or a full queue follows the server's
-  `Retry-After` and shows in the status bar. A stopped model, another running
-  model, no API access or an expired sign-in end the turn with what to do
-  next. A prompt longer than the running context is compacted and sent again.
-  These codes are handled the same way when the server reports them inside the
-  stream before the first token; once part of the answer is shown, an error
-  ends it and nothing is sent again.
-- Requests run one at a time per window. Quick Access shows the model, its
-  context, the queue and when it stops, and reads the server only while it is
-  on screen. Only the person who started a model can stop it.
-- See [nodividin models](NODIVIDIN.md).
+- The Remote web client changed (phone layout). nodividin.ee shows it once it
+  serves the 2.3.7 client; nothing else in the protocol changed.
+- No new settings.
 
 ## Fixes
 
-- Two VS Code windows refreshing the nodividin sign-in at the same time could
-  spend its rotating refresh token twice and sign each other out, Remote
-  included. The windows now take turns through a lock in the extension's
-  global storage and adopt the token another window has just refreshed.
-- An error a server sends inside an open answer stream (`data: {"error":…}`)
-  now ends the turn with that error instead of an empty answer.
+- Self-cleaning kept every chat within 70% of
+  `llamacpp.providerSwitchContextTokens` (175,000 estimated tokens by
+  default), a limit only Claude, Codex, Cursor and Coco need because they
+  replay a new session within it. On a nodividin model, which counts about
+  half the chat's estimate, a 236K context came down to 75K. HTTP models
+  (llama.cpp, nodividin, OpenCode, DeepSeek, API profiles) are now cleaned to
+  60% of the ceiling; the native agents keep the replay limit.
+- The thinking level picked during a long turn now applies from the turn's
+  next tool round instead of the next message.
+- A thinking level picked on the phone is stored for the model of the chat
+  open on the phone, not for the window's active chat model.
+- nodividin models no longer receive `reasoning_effort: "medium"`, which the
+  Qwen4 and NemoChonk templates reject (the request failed as
+  MODEL_UNAVAILABLE). High is `xhigh` on Qwen4 and `max` on NemoChonk, Medium
+  keeps the template default there, and None turns NemoChonk's reasoning off
+  through a budget of 0. See "Thinking level" in [nodividin models](NODIVIDIN.md).
+- A subagent call that names this window's own project as `project` is told to
+  leave `project` out, so the model starts the task here instead of repeating
+  it.
+
+## Remote on a phone
+
+- On screens up to 600px wide the chat title and the project line share one
+  header row next to Back, messages and the composer go edge to edge without
+  frames, and the model, thinking, tools and status controls are smaller and
+  take two rows. Desktop and the VS Code chat view are unchanged.

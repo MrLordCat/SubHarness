@@ -46,8 +46,18 @@ const directory = {
 };
 const emit = () => { for (const listener of listeners) listener(); };
 const init = id => ({
-  type: "init", session: { id, title: id, createdAt: 1, updatedAt: 1 }, messages: [], models: [], tools: [],
-  approvals: [], changes: { files: [], sinceTurn: [] }, quota: [], activity: [], run: { running: false },
+  type: "init", session: { id, title: id === "a" ? "A long chat title that should fit on one line" : id, createdAt: 1, updatedAt: 1 },
+  messages: [
+    { id: "user", role: "user", turn: 1, createdAt: 1, parts: [{ kind: "text", text: "Can you make this chat work better on a phone?" }] },
+    { id: "assistant", role: "assistant", turn: 1, createdAt: 2, modelId: "model", usage: { promptTokens: 347000, cachedTokens: 343530 },
+      parts: [{ kind: "text", text: "The messages and composer now use the available width while keeping their controls accessible." }] },
+  ],
+  models: [{ provider: "Claude 1", models: [{ id: "model", name: "Opus 5.5", maxInputTokens: 475000,
+    thinking: { levels: [{ value: "low", label: "Low" }, { value: "high", label: "High" }], default: "low" } }] }],
+  selectedModelId: "model", selectedThinking: "low",
+  tools: [{ id: "tools", label: "Tools", tools: Array.from({ length: 77 }, (_, i) => ({ name: "tool" + i, description: "Tool", enabled: i < 44 })) }],
+  approvals: [], changes: { files: [], sinceTurn: [] }, quota: [{ provider: "Claude 1", windows: [{ label: "5h", percent: 0 }] }],
+  activity: [], run: { running: false },
 });
 function view(ref, id) {
   return {
@@ -90,6 +100,57 @@ const observer = new MutationObserver(() => {
 observer.observe(document.getElementById("root"), { subtree: true, childList: true });
 render(<Shell client={client} external={bridge} />, document.getElementById("root"));
 
+async function checkPhoneChatLayout() {
+  if (innerWidth > 600) return;
+  const header = document.querySelector(".remote-split-chat > .remote-root > .remote-header");
+  const back = header.querySelector(".remote-back").getBoundingClientRect();
+  const headerBox = header.getBoundingClientRect();
+  const title = document.querySelector(".chat-header .history-trigger").getBoundingClientRect();
+  const contextLine = header.querySelector(".remote-title").getBoundingClientRect();
+  assert(back.width >= 40 && back.height >= 40, "Back target is smaller than 40px");
+  assert(document.activeElement === header.querySelector(".remote-back"), "Back did not receive focus on open");
+  assert(title.left >= back.right && title.top >= headerBox.top && title.bottom <= contextLine.top + 1,
+    "chat title is not above the project line beside Back");
+  assert(contextLine.bottom <= headerBox.bottom, "project line is outside the header");
+  const pane = document.querySelector(".remote-split-chat").getBoundingClientRect();
+  const composer = document.querySelector(".chat-root > .composer").getBoundingClientRect();
+  const box = document.querySelector(".chat-root > .composer .composer-box");
+  assert(Math.abs(composer.left - pane.left) < 1 && Math.abs(composer.right - pane.right) < 1,
+    "composer does not reach the edges");
+  assert(parseFloat(getComputedStyle(box).borderLeftWidth) === 0, "composer has an outer frame");
+  const message = document.querySelector(".chat-message:has(.msg-assistant)");
+  const messageStyle = getComputedStyle(message);
+  assert(message.getBoundingClientRect().width === pane.width && parseFloat(messageStyle.paddingLeft) === 8 &&
+    parseFloat(messageStyle.paddingRight) === 8, "assistant message is not edge to edge with 8px text padding");
+  assert(getComputedStyle(message.querySelector(".md")).fontSize === getComputedStyle(document.querySelector(".chat-root")).fontSize,
+    "message font size changed");
+  assert(parseFloat(getComputedStyle(document.querySelector(".user-bubble")).borderLeftWidth) === 0, "user message has an outer frame");
+  const row = document.querySelector(".chat-root > .composer .composer-row").getBoundingClientRect();
+  assert(row.height <= 52, "composer controls take more than two rows");
+  for (const selector of [".model-picker", ".thinking-picker", ".tool-picker", ".quota-picker", ".cache-indicator", ".context-indicator", ".composer-buttons", ".user-copy"]) {
+    const element = document.querySelector(selector);
+    assert(element && visible(selector), selector + " is missing");
+    const rect = element.getBoundingClientRect();
+    assert(rect.left >= 0 && rect.right <= innerWidth, selector + " is outside the viewport");
+  }
+  for (const [trigger, popup] of [
+    [".history-trigger", ".history-popup"], [".model-picker .picker-trigger", ".model-popup"],
+    [".thinking-picker .picker-trigger", ".thinking-popup"], [".tool-picker .picker-trigger", ".tool-popup"],
+    [".quota-chip", ".quota-popup"],
+  ]) {
+    document.querySelector(trigger).click();
+    await wait(() => document.querySelector(popup), popup + " did not open");
+    await new Promise(resolve => setTimeout(resolve, 30));
+    const element = document.querySelector(popup);
+    const rect = element.getBoundingClientRect();
+    const hit = document.elementFromPoint((rect.left + rect.right) / 2, (rect.top + rect.bottom) / 2);
+    assert(rect.left >= 0 && rect.right <= innerWidth && rect.height > 0 && element.contains(hit),
+      popup + " is clipped or covered");
+    document.querySelector(trigger).click();
+    await wait(() => !document.querySelector(popup), popup + " did not close");
+  }
+}
+
 async function run() {
   if (!external) {
     await wait(() => visible(".remote-split-list .remote-chat"), "standalone list");
@@ -113,6 +174,7 @@ async function run() {
   assert(bridge.openChat(a), "open first");
   await wait(() => screen() === "chat" && document.querySelector(".composer textarea"), "chat");
   await new Promise(resolve => setTimeout(resolve, 30));
+  await checkPhoneChatLayout();
   const field = document.querySelector(".composer textarea");
   field.value = "unsent draft";
   field.dispatchEvent(new Event("input", { bubbles: true }));

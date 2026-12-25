@@ -3,6 +3,7 @@ import * as vscode from "vscode";
 import { ApiSourceRouter } from "./providers/api-source-router";
 import { CursorSourceAdapter } from "./providers/api-source-router";
 import { NODIVIDIN_SOURCE_KEY, NodividinSignedOutError, parseApiError } from "./nodividin/api";
+import { applyNodividinReasoning } from "./nodividin/reasoning";
 import type { NodividinService } from "./nodividin/service";
 import { NodividinSourceAdapter } from "./nodividin/source-adapter";
 import { detectBalanceError, detectBalanceFailure, ProviderBalanceError } from "./providers/balance-errors";
@@ -5842,6 +5843,10 @@ export class LlamaCppChatModelProvider extends BaseChatModelProvider {
         });
         const openCode = isOpenCodeBase(serverUrl);
         const nodividin = this.nodividin?.ownsSource(source) ? this.nodividin : undefined;
+        if (nodividin) {
+            // Each nodividin template takes its own reasoning_effort values; an unknown one fails the request.
+            applyNodividinReasoning(requestBody, requestModelId, thinkingMode);
+        }
         // Only Go has usage windows; pay-as-you-go credits are not gated by Go's meters.
         const openCodeGo = openCode && isOpenCodeGoBase(serverUrl);
         if (openCode) {

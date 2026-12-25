@@ -1,5 +1,35 @@
 # Changelog
 
+## 2.3.7 - 2026-12-25
+
+- Fixed: self-cleaning cut the chat far below the documented 60% of the
+  ceiling. Every cleaning also kept to 70% of
+  `llamacpp.providerSwitchContextTokens` (175,000 estimated tokens by default),
+  a limit only Claude, Codex, Cursor and Coco need because they replay a new
+  session within it. On a nodividin model that counts half the chat's
+  estimate, a 236K context came down to 75K. HTTP models (llama.cpp,
+  nodividin, OpenCode, DeepSeek, API profiles) are now cleaned to 60% of the
+  ceiling; the native agents keep the replay limit.
+- Fixed: the thinking level picked during a long turn applied only to the next
+  message. It now applies from the turn's next tool round.
+- Fixed: a thinking level picked on the phone was stored for the model of the
+  window's active chat, or rejected, instead of for the model of the chat open
+  on the phone.
+- Fixed: nodividin models received `reasoning_effort: "medium"` for Medium,
+  which the Qwen4 and NemoChonk templates reject (the request failed as
+  MODEL_UNAVAILABLE). Each model now gets the values its template takes: High
+  is `xhigh` on Qwen4 and `max` on NemoChonk, Medium keeps the template
+  default there, and None turns NemoChonk's reasoning off through the budget
+  of 0. See "Thinking level" in `docs/NODIVIDIN.md`.
+- Changed: a subagent call that names this window's own project as `project`
+  now answers "… is this window's own project. Leave project out …" instead
+  of listing the other windows, so the model starts the task here instead of
+  repeating it.
+- Changed: the Remote chat fits a phone better. On screens up to 600px wide
+  the chat title and the project line share one header row next to Back,
+  messages and the composer go edge to edge without frames, and the model,
+  thinking, tools and status controls are smaller and take two rows.
+
 ## 2.3.6 - 2026-12-24
 
 - Added: a built-in **nodividin** provider. With the nodividin sign-in that

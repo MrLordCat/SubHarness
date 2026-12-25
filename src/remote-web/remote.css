@@ -732,6 +732,149 @@
 	}
 }
 
+/* Keep the phone chat in one pane; the shared webview and wider Remote views keep their own layout. */
+@media (max-width: 600px) {
+	.remote-root .remote-split-chat > .remote-root {
+		position: relative;
+	}
+
+	.remote-root .remote-split-chat > .remote-root > .remote-header {
+		flex: 0 0 56px;
+		gap: 4px;
+		min-height: 56px;
+		padding: 0 8px;
+	}
+
+	.remote-root .remote-split-chat > .remote-root > .remote-header > .remote-back {
+		flex: 0 0 40px;
+		width: 40px;
+		height: 40px;
+		padding: 0;
+	}
+
+	.remote-root .remote-split-chat > .remote-root > .remote-header > .remote-title {
+		align-self: flex-end;
+		padding-bottom: 6px;
+		color: var(--vscode-descriptionForeground);
+		font-size: 11px;
+		font-weight: 400;
+		line-height: 14px;
+	}
+
+	/* The live chat title remains its original interactive control, above the project line. */
+	.remote-root .remote-split-chat .remote-chat-host .chat-header {
+		position: absolute;
+		z-index: 3;
+		top: 2px;
+		right: 8px;
+		left: 52px;
+		height: 30px;
+		padding: 0;
+		border: 0;
+	}
+
+	.remote-root .remote-split-chat .chat-root {
+		--aab-gutter: 8px;
+	}
+
+	.remote-root .remote-split-chat .chat-root > .composer {
+		padding: 0;
+	}
+
+	.remote-root .remote-split-chat .chat-root > .composer .composer-box {
+		padding: 6px 8px 8px;
+		border: 0;
+		border-radius: 0;
+	}
+
+	.remote-root .remote-split-chat .chat-root > .composer .composer-input {
+		padding-right: 0;
+		padding-left: 0;
+	}
+
+	.remote-root .remote-split-chat .chat-root > .composer .composer-input:focus-visible {
+		outline: 1px solid var(--vscode-focusBorder);
+		outline-offset: -1px;
+	}
+
+	.remote-root .remote-split-chat .chat-message:has(.msg-user) {
+		padding-right: 0;
+		padding-left: 0;
+	}
+
+	.remote-root .remote-split-chat .user-body,
+	.remote-root .remote-split-chat .user-bubble {
+		max-width: 100%;
+	}
+
+	.remote-root .remote-split-chat .user-bubble {
+		padding: 6px 28px 6px 8px;
+		border: 0;
+		border-radius: 0;
+	}
+
+	.remote-root .remote-split-chat .user-copy {
+		right: 5px;
+		left: auto;
+		opacity: 1;
+	}
+
+	.remote-root .remote-split-chat .composer-row {
+		gap: 2px;
+	}
+
+	.remote-root .remote-split-chat .composer-tools {
+		flex: 1 1 auto;
+		gap: 2px;
+	}
+
+	.remote-root .remote-split-chat .model-picker {
+		max-width: 150px;
+	}
+
+	.remote-root .remote-split-chat .thinking-picker,
+	.remote-root .remote-split-chat .tool-picker {
+		flex: 0 0 auto;
+	}
+
+	.remote-root .remote-split-chat .picker-trigger {
+		padding-right: 3px;
+		padding-left: 3px;
+		font-size: 12px;
+	}
+
+	.remote-root .remote-split-chat .picker-trigger-provider {
+		flex: 0 1 auto;
+		min-width: 0;
+		overflow: hidden;
+		white-space: nowrap;
+		text-overflow: ellipsis;
+	}
+
+	.remote-root .remote-split-chat .composer-actions {
+		flex: 1 0 auto;
+		flex-wrap: wrap;
+		gap: 2px;
+		max-width: 100%;
+	}
+
+	.remote-root .remote-split-chat .composer-status {
+		flex-wrap: wrap;
+		gap: 4px;
+		font-size: 11px;
+	}
+
+	.remote-root .remote-split-chat .quota-picker {
+		flex: 0 0 auto;
+		max-width: 100%;
+	}
+
+	.remote-root .remote-split-chat .quota-chip {
+		padding-right: 3px;
+		padding-left: 3px;
+	}
+}
+
 /* The embedding host owns the list. Service screens still occupy the whole frame. */
 .remote-root .remote-split-external > .remote-split-list,
 .remote-root .remote-split-external > .remote-split-chat {

@@ -182,7 +182,7 @@ export function createSubagentTool(options: SubagentToolOptions): ChatTool {
 				background: { type: "boolean", description: "Start the subagent and return at once; collect its report with wait_subagents. Use for independent work while you continue." },
 				keepOpen: { type: "boolean", description: "Keep the subagent open after its report, with its context, so you can send it follow-up tasks with subagentId. Close it with close_subagent once its work is accepted." },
 				subagentId: { type: "string", description: "Id of an open subagent — kept open, or stopped or failed and kept — to continue with prompt as its next task; it keeps its model and context. Pass keepOpen to keep it after this task. A running subagent receives prompt as a message after its current step." },
-				project: { type: "string", description: "Optional: run the task in another project's window, named as remote_projects lists it; model is then one of that project's task models." },
+				project: { type: "string", description: "Optional: run the task in another project's window (never this one), named as remote_projects lists it; model is then one of that project's task models." },
 				files: { type: "array", items: { type: "string" }, description: "Optional, with project: workspace files to send with the task (at most 20, 10 MiB in all). Files the other agent sends back are listed in its report." },
 				chat: { type: "string", description: "Optional, with project and without model: add the task to that project's existing chat (an id remote_projects with project lists), which keeps its model and context." },
 			},

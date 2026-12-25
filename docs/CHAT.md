@@ -48,7 +48,8 @@ column. Quick Access stays in the **SubHarness** activity bar container.
   **Ctrl+D** (**Cmd+D** on macOS) in the search box stars the highlighted model,
   and Tab moves through the stars without closing the list.
 - **Thinking** appears for models with reasoning levels. The choice is
-  remembered per model. Subagents do not use it: they run at the level picked
+  remembered per model and applies from the next request, also from the next
+  tool round of a running turn. Subagents do not use it: they run at the level picked
   on the **Subagents** page, and on Auto Codex and DeepSeek models take the
   deepest level they offer (Extra high for Codex, Max for DeepSeek).
 - **Tools** lists every tool the model may use. The bridge's own tools are on;
@@ -517,9 +518,11 @@ values below 64,000 count as 64,000, and 0 turns cleaning off. The chat cleans
 when a request would fill 90% of the model's context window, or the budget when
 it is lower; the default leaves the ceiling to the model. A new request is
 checked before it is sent, and a running turn before each later tool round.
-The chat cleans the history down to about 60% of that ceiling, and no higher
-than 70% of `llamacpp.providerSwitchContextTokens`, the most a new provider
-session replays:
+The chat cleans the history down to about 60% of that ceiling. For Claude,
+Codex, Cursor and Coco it keeps no more than 70% of
+`llamacpp.providerSwitchContextTokens`, the most their new session replays; an
+HTTP model (llama.cpp, nodividin, OpenCode, DeepSeek, API profiles) receives
+the whole cleaned history, so only the ceiling applies:
 
 1. Stale tool results from earlier requests become a one-line stub with their
    size and first line. A result is stale when:

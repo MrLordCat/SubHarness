@@ -9,7 +9,7 @@ import { RemotePreviewCache } from "./remote-preview-cache";
 import { buildRemotePreview } from "./remote-preview-text";
 import type { ChatWebviewBridge } from "./chat-view";
 import { accountlessModelId, compactChatHistory, COMPACTION_MODEL_CHAT, estimateTextTokens, pickLocalSummaryModel, planChatCompaction, previousModelId, withSummaryTimeout, type ChatCompactionLimits, type ChatSummarizer, type ChatSummaryWriter } from "./compaction";
-import { cleaningPaysOff, CONTEXT_CLEANING_MIN_SAVING_RATIO, CONTEXT_CLEANING_REPLAY_RATIO, estimateRequestTokens, measuredTokenScale, modelCleaningBudget, planContextCleaning, providerTokenScale, staleOnlyCompaction, type ChatCleaningEvent } from "./context-cleaning";
+import { cleaningPaysOff, cleaningReplayTokens, CONTEXT_CLEANING_MIN_SAVING_RATIO, CONTEXT_CLEANING_REPLAY_RATIO, estimateRequestTokens, measuredTokenScale, modelCleaningBudget, planContextCleaning, providerTokenScale, staleOnlyCompaction, type ChatCleaningEvent } from "./context-cleaning";
 import { chatRequestBreakdown, type ChatRequestBreakdownEvent } from "./request-breakdown";
 import { activeCompaction, systemMessage, type ChatCompactionPart } from "./lm-messages";
 import { MEMORY_INDEX_ID, type ChatMemoryContext, type ChatMemorySource } from "./memory-context";
@@ -1937,7 +1937,7 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 				await this._setFavoriteModel(message.modelId, message.favorite);
 				return;
 			case "selectThinking":
-				await this._selectThinking(message.value);
+				await this._selectThinking(await target(), source.kind === "remote", message.value);
 				return;
 			case "refreshQuota":
 				await this._refreshQuota();
@@ -2609,7 +2609,8 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 			// Subagents get the prompt without the delegation guide: they cannot start subagents.
 			const system = await this._systemPrompt({ subagents: source.tools.some(tool => tool.name === SUBAGENT_TOOL_NAME) });
 			// A task from another project runs like a subagent there: at the deepest level, not the picker's.
-			const thinking = (runtime.meta.delegatedFrom ? subagentThinking(model) : undefined) ?? this._thinkingFor(model.id);
+			// Read before every request, so a level picked during a long turn applies from its next tool round.
+			const thinking = (): string | undefined => (runtime.meta.delegatedFrom ? subagentThinking(model) : undefined) ?? this._thinkingFor(model.id);
 			const fixedTokens = requestFixedTokens(system, source.tools);
 			const cleaned = await this._cleanContext(running, model, history, fixedTokens);
 			// A model switch compacts the cleaned history, and only when it is still over the switch limit.
@@ -2642,7 +2643,8 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 				system,
 				initialParts,
 				// Memory arrives in the history as <memory> blocks, so the HTTP provider must not add its own overlay.
-				modelOptions: { ...(thinking ? { reasoningEffort: thinking } : {}), _aabSkipSharedMemory: true, _aabStrictTools: true },
+				modelOptions: { _aabSkipSharedMemory: true, _aabStrictTools: true },
+				reasoningEffort: thinking,
 				shouldYield: () => runtime.queued.length > 0,
 				// A long turn is cleaned when its next tool round would be over the ceiling, not only at the next request.
 				beforeRound: cleanBeforeRound,
@@ -3447,10 +3449,11 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 		if (!compaction || budget <= 0) {
 			return [];
 		}
-		// The first request after a cleaning replays the history into a new session, within the switch limit.
-		const replayTokens = Math.floor(compaction.limits().triggerTokens * CONTEXT_CLEANING_REPLAY_RATIO);
+		// The first request after a cleaning replays the history into a new session; a native agent's within the switch limit.
+		const replayTokens = cleaningReplayTokens(model.id, compaction.limits().triggerTokens);
 		const plan = planContextCleaning(history, {
-			budgetTokens: budget, fixedTokens, replayTokens,
+			budgetTokens: budget, fixedTokens,
+			...(replayTokens !== undefined ? { replayTokens } : {}),
 			...(during ? { duringTurn: true, ...(during.scale !== undefined ? { scale: during.scale } : {}) } : {}),
 		});
 		if (!plan) {
@@ -4090,9 +4093,17 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 		return typeof stored === "string" && thinkingOptions(model!)?.levels.some(level => level.value === stored) ? stored : undefined;
 	}
 
-	private async _selectThinking(value: string): Promise<void> {
+	/**
+	 * Remembers the level for the model of the chat it was picked in: a remote viewer's open chat, not the window's
+	 * (before, a level picked on the phone went to the model of the chat open in VS Code, or nowhere).
+	 */
+	private async _selectThinking(runtime: SessionRuntime | undefined, remote: boolean, value: string): Promise<void> {
 		await this._ensureModels();
-		const model = this._models.find(candidate => candidate.id === this._selectedModelId);
+		if (remote && !runtime) {
+			return;
+		}
+		const modelId = remote ? this._modelFor(runtime) : this._selectedModelId;
+		const model = this._models.find(candidate => candidate.id === modelId);
 		if (!model || !thinkingOptions(model)?.levels.some(level => level.value === value)) {
 			return;
 		}

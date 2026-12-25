@@ -394,6 +394,8 @@ suite("remote tasks sender", () => {
 		const tasks = runner(view);
 
 		await assert.rejects(tasks.run(source("x", "y", { project: "missing" }), hooks("c1"), token()), /Unknown project "missing".*ai-agent-bridge/);
+		// A model that names its own project is told to leave project out instead of getting a list of other windows.
+		await assert.rejects(tasks.run(source("x", "y", { project: "This-Project" }), hooks("c1b"), token()), /^Error: "This-Project" is this window's own project\. Leave project out/);
 		await assert.rejects(tasks.run(source("x", "y", { project: "ai-agent-bridge", remoteModel: "Model Two" }), hooks("c2"), token()), /has no task model "Model Two"/);
 
 		await receiver.setAccept("off");

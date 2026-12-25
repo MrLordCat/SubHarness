@@ -45,6 +45,11 @@ export interface AgentTurnRequest {
 	token: vscode.CancellationToken;
 	maxRounds?: number;
 	modelOptions?: Record<string, unknown>;
+	/**
+	 * The thinking level for the next request, read before every request: a level the user picks while a long turn
+	 * runs applies from its next tool round. Wins over `modelOptions.reasoningEffort`; undefined keeps that one.
+	 */
+	reasoningEffort?: () => string | undefined;
 	/** System message text sent before the history. */
 	system?: string;
 	/** Parts the turn's assistant message already holds, e.g. a compaction made before the first request. */
@@ -319,11 +324,12 @@ export async function runAgentTurn(request: AgentTurnRequest): Promise<{ rounds:
 			const conversation = [...request.history, stored && request.message ? request.message() : assistant];
 			// Until a model answers after the newest compaction, its native session still holds the history from before.
 			const reset = historyResetPending(conversation) ? { [HISTORY_RESET_OPTION]: true } : {};
+			const effort = request.reasoningEffort?.();
 			try {
 				await request.backend.provideLanguageModelChatResponse(request.model, toLanguageModelMessages(conversation, { system: request.system, imageInput: request.model.capabilities?.imageInput === true }), {
 					toolMode: vscode.LanguageModelChatToolMode.Auto,
 					tools: request.tools.tools,
-					modelOptions: { ...request.modelOptions, ...reset, _conversationId: request.conversationId, _turnIndex: request.turn, [LIMIT_SIGNAL_OPTION]: true, [PROMPT_CACHE_OPTION]: true },
+					modelOptions: { ...request.modelOptions, ...(effort ? { reasoningEffort: effort } : {}), ...reset, _conversationId: request.conversationId, _turnIndex: request.turn, [LIMIT_SIGNAL_OPTION]: true, [PROMPT_CACHE_OPTION]: true },
 				}, progress, request.token);
 				break;
 			} catch (error) {

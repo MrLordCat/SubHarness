@@ -973,6 +973,11 @@ export class RemoteTaskRunner implements RemoteSubagentRunner, vscode.Disposable
 			throw new Error(`Project "${wanted}" matches several projects: ${matches.map(index => `"${names[index]}"`).join(", ")}. Use one of these names.`);
 		}
 		if (matches.length === 0) {
+			// A model that names its own project wants a local subagent: say so, or it repeats the call with another name.
+			if (wanted.trim().toLowerCase() === this.options.self().project.trim().toLowerCase()) {
+				this.log("remote.tasks.rejected", { reason: "own_project" });
+				throw new Error(`"${wanted}" is this window's own project. Leave project out to run the task here on one of the subagent models; project is only for another window's project.`);
+			}
 			this.log("remote.tasks.rejected", { reason: "unknown_project" });
 			throw new Error(`Unknown project "${wanted}". ${names.length > 0 ? `Projects in other windows: ${names.join(", ")}.` : "No other project windows are available."} Call remote_projects to list them.`);
 		}

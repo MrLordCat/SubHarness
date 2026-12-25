@@ -85,7 +85,8 @@ While the VS Code window is open, a shared chat is live on the phone:
 
 - read the answer as it is written, with tool calls, changes and subagents;
 - send messages, edit a sent message, retry, stop, pick the model and the
-  thinking level;
+  thinking level (stored for the model of the chat on the phone, not the one
+  selected in the window);
 - attach pictures and files: the paperclip opens the phone's or browser's own
   file chooser (the camera too), and pasting or dropping works in a browser.
   A photo over 3.75 MB, more than models take, is scaled down first. The
