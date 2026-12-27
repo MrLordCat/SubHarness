@@ -103,12 +103,22 @@ While the VS Code window is open, a shared chat is live on the phone:
 - type `/model` or `/compact`; `/compact` needs SubHarness 2.3.11 or later in
   the window. `@` files stay in VS Code: a phone does not choose the
   computer's files;
+- tap the ring for the context: the numbers, **Compact now** and the same
+  settings as in VS Code (how much a cleaning keeps, shared context, model
+  switch, who writes the summary). They are the computer's own settings, so a
+  change applies to every chat there. This and starring models need SubHarness
+  2.3.14 or later in the window;
+- tap the limits for every subscription's windows and reset times;
 - approve or deny a command, and answer the agent's questions. An approval
   from the phone counts once: **Always allow** is granted only in VS Code;
 - Keep or Undo changed files, rename the chat, close open subagents;
 - start a new chat in a project whose window is open (**New chat**).
 
-The phone cannot change settings, memory or tools, open files in VS Code's
+On a touch screen Enter starts a new line and the Send button sends; with a
+keyboard attached, Ctrl+Enter (Cmd+Enter) sends too. The model list opens
+without raising the on-screen keyboard; tap the search to type.
+
+The phone cannot change other settings, memory or tools, open files in VS Code's
 editor, or choose files on the computer. Attachments and opening files need
 SubHarness 2.2.3 or later in the window.
 

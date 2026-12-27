@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import * as vscode from "vscode";
 import { modelInformation } from "../providers/model-descriptor";
-import { isHistoryReset, isProviderSwitch, isSubagentRun } from "../providers/provider-switch";
+import { isCleanedHistory, isHistoryReset, isProviderSwitch, isSubagentRun } from "../providers/provider-switch";
 
 import type { SDKUserMessage } from "@anthropic-ai/claude-agent-sdk" with { "resolution-mode": "import" };
 import { buildCacheDiagnostics, promptCacheUsageFromCacheReads } from "../context/cache-diagnostics";
@@ -1512,7 +1512,15 @@ export class ClaudeChatModelProvider implements vscode.LanguageModelChatProvider
 		// flip runtimeChanged → session_restored → cold first segment.
 		// modelId, contextTarget, cwd, and effort are the material runtime pins.
 		const runtimeKey = fingerprint({ modelId, runtimeModelId, contextTarget, cwd, effort });
-		const continuation = this.findToolContinuation(messages);
+		const pendingContinuation = this.findToolContinuation(messages);
+		// The chat cleaned its history between tool rounds: the waiting session still holds the old one and would go on
+		// with it until Claude Code compacts it by itself to a few thousand tokens.
+		const historyReset = isHistoryReset(options.modelOptions);
+		const continuation = historyReset ? undefined : pendingContinuation;
+		if (historyReset && pendingContinuation) {
+			this.logSink?.log("claude.chat.history_reset_restart", { model: modelId, pendingCalls: pendingContinuation.session.client.pendingCallIds.size });
+			this.removeSession(pendingContinuation.session.key);
+		}
 		if (!continuation) {
 			await this.refreshSubscriptionUsage().catch(error => {
 				this.logSink?.logError("claude.availability_preflight.failed", error);
@@ -1592,7 +1600,8 @@ export class ClaudeChatModelProvider implements vscode.LanguageModelChatProvider
 		const providerSwitched = isProviderSwitch(options.modelOptions);
 		// A takeover transfers only the newest turns, bounded by providerSwitchContextTokens.
 		const switchBudget = Math.min(safety.resumeFallbackMaxInputTokens, resolveProviderSwitchContextTokens(config));
-		const coldInputChars = resolveClaudeColdReplayChars(maxInputChars,
+		const cleanedHistory = isCleanedHistory(options.modelOptions);
+		const coldInputChars = cleanedHistory ? maxInputChars : resolveClaudeColdReplayChars(maxInputChars,
 			providerSwitched ? { resumeFallbackPolicy: "safe", resumeFallbackMaxInputTokens: switchBudget } : safety,
 			toolSchemaTokens);
 		let session = this.findConversationSession({
@@ -1669,7 +1678,8 @@ export class ClaudeChatModelProvider implements vscode.LanguageModelChatProvider
 				const validation = await validatePersistedClaudeSession(
 					persisted.sdkSessionId,
 					cwd,
-					persisted.resumeSessionAt
+					persisted.resumeSessionAt,
+					this.account.configDir
 				);
 				if (validation.exists && validation.resumeBoundaryValid) {
 					runtimeChanged = persisted.runtimeKey !== runtimeKey;
@@ -1741,7 +1751,8 @@ export class ClaudeChatModelProvider implements vscode.LanguageModelChatProvider
 			const rolloverValidation = await validatePersistedClaudeSession(
 				pendingRollover.sdkSessionId,
 				cwd,
-				pendingRollover.resumeSessionAt
+				pendingRollover.resumeSessionAt,
+				this.account.configDir
 			);
 			if (!rolloverValidation.resumeBoundaryValid) {
 				await this.clearPendingRollover();
@@ -1785,6 +1796,7 @@ export class ClaudeChatModelProvider implements vscode.LanguageModelChatProvider
 			!session
 			&& !latestOnlyRecovery
 			&& !rolledOver
+			&& !cleanedHistory
 			&& (recoveryReason !== undefined || safety.resumeFallbackPolicy !== "always")
 		) {
 			const coldReplay = buildClaudeInitialConversationText(messages, coldInputChars);
@@ -3050,6 +3062,8 @@ const CLAUDE_INITIAL_CONVERSATION_PREFIX = [
 	"Answer the latest user request and use the provided vscode MCP tools for workspace actions.",
 ].join("\n");
 
+const CLAUDE_RUNNING_ANSWER_NOTE = "Your answer to that request is already under way: continue it from the last tool results, without repeating finished steps.";
+
 export interface ClaudeInitialConversationText {
 	text: string;
 	truncated: boolean;
@@ -3176,7 +3190,14 @@ export function createInitialUserMessage(
 	messages: readonly vscode.LanguageModelChatRequestMessage[],
 	maxChars: number
 ): SDKUserMessage {
-	const { text } = buildClaudeInitialConversationText(messages, maxChars);
+	// After a cleaning between tool rounds the transcript ends with the results the answer waits for.
+	let resultsStart = messages.length;
+	while (resultsStart > 0 && isToolResultMessage(messages[resultsStart - 1])) {
+		resultsStart--;
+	}
+	const { text } = resultsStart < messages.length
+		? buildClaudeInitialConversationText(messages, maxChars, `${CLAUDE_INITIAL_CONVERSATION_PREFIX}\n${CLAUDE_RUNNING_ANSWER_NOTE}`)
+		: buildClaudeInitialConversationText(messages, maxChars);
 	const content: Record<string, unknown>[] = [{ type: "text", text }];
 	// Historical images trailing the transcript read as a fresh attachment (Claude reopened a
 	// days-old screenshot on "continue"); only the current request's images are sent.
@@ -3185,7 +3206,19 @@ export function createInitialUserMessage(
 	if (latest) {
 		appendImages([latest], content);
 	}
+	for (const message of messages.slice(resultsStart)) {
+		for (const part of message.content) {
+			if (part instanceof vscode.LanguageModelToolResultPart) {
+				appendImages([{ content: part.content }], content);
+			}
+		}
+	}
 	return createSdkUserMessage(content);
+}
+
+function isToolResultMessage(message: vscode.LanguageModelChatRequestMessage): boolean {
+	return message.role === vscode.LanguageModelChatMessageRole.User && message.content.length > 0
+		&& message.content.every(part => part instanceof vscode.LanguageModelToolResultPart);
 }
 
 export function extractFollowUpUserText(
@@ -3348,7 +3381,7 @@ export function createClaudeKeepAliveMessage(): SDKUserMessage {
 }
 
 function appendImages(
-	messages: readonly vscode.LanguageModelChatRequestMessage[],
+	messages: ReadonlyArray<{ content: readonly unknown[] }>,
 	content: Record<string, unknown>[]
 ): void {
 	for (const message of messages) {

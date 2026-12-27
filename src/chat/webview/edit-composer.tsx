@@ -60,10 +60,10 @@ export function EditComposer({ store, message, changedFilesSinceTurn, context }:
 			onSelectModel={actions.onSelectModel}
 			favoriteModels={store.favoriteModels}
 			unavailableFavorites={store.unavailableFavorites}
-			onSetFavoriteModel={actions.onSetFavoriteModel}
+			onSetFavoriteModel={store.canStarModels ? actions.onSetFavoriteModel : undefined}
 			onSelectThinking={actions.onSelectThinking}
 			onRefreshQuota={actions.onRefreshQuota}
-			onSetToolsEnabled={actions.onSetToolsEnabled}
+			onSetToolsEnabled={store.remote ? undefined : actions.onSetToolsEnabled}
 			onPickAttachments={actions.onPickAttachments}
 			onAddAttachments={actions.onAddAttachments}
 			onSearchFiles={store.remote ? undefined : actions.onSearchFiles}

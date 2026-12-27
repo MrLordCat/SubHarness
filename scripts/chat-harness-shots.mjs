@@ -30,6 +30,7 @@ if (widths?.some(width => !Number.isInteger(width) || width <= 0)) {
  * | { scrollTop: px } | { key: "Enter" | "Escape" | "Tab" | "ArrowUp" } | { type: text } | { focus: selector }.
  * A shot without an action list is taken right after the page settles.
  * clip: a selector; the shot shows only the elements it matches. scale: device pixels per CSS pixel.
+ * phone: the Remote page (remote.html) with a touch screen.
  * inView: keeps the page size while shooting; without it the message list is laid out again and closes opened cards,
  * with it Edge may repeat parts of a wide clip.
  */
@@ -68,6 +69,15 @@ const SCENARIOS = [
 	{ name: "menu-files", width: 420, height: 700, params: { count: "4" }, actions: [{ focus: ".composer textarea" }, { type: "look at @comp" }, { wait: 300 }] },
 	{ name: "menu-file-chosen", width: 420, height: 700, params: { count: "4" }, actions: [{ focus: ".composer textarea" }, { type: "look at @comp" }, { wait: 300 }, { key: "Enter" }, { wait: 300 }] },
 	{ name: "thinking-popup", width: 320, height: 700, params: { count: "2" }, actions: [{ click: ".thinking-picker .picker-trigger" }, { wait: 300 }] },
+	// The chat as Remote shows it on a phone.
+	{ name: "phone", phone: true, width: 390, height: 780, params: { demo: "done" } },
+	{ name: "phone-models", phone: true, width: 390, height: 780, params: { demo: "done" }, actions: [{ click: ".model-picker .picker-trigger" }, { wait: 300 }] },
+	{ name: "phone-models-all", phone: true, width: 390, height: 780, params: { demo: "done" }, actions: [{ click: ".model-picker .picker-trigger" }, { click: ".picker-view:last-child" }, { wait: 300 }] },
+	{ name: "phone-thinking", phone: true, width: 390, height: 780, params: { demo: "done" }, actions: [{ click: ".thinking-picker .picker-trigger" }, { wait: 300 }] },
+	{ name: "phone-limits", phone: true, width: 390, height: 780, params: { demo: "done" }, actions: [{ click: ".quota-chip" }, { wait: 300 }] },
+	{ name: "phone-context", phone: true, width: 390, height: 780, params: { demo: "done" }, actions: [{ click: ".context-trigger" }, { wait: 300 }] },
+	{ name: "phone-context-light", phone: true, width: 320, height: 640, params: { demo: "done", theme: "light" }, actions: [{ click: ".context-trigger" }, { wait: 300 }] },
+	{ name: "phone-enter", phone: true, width: 320, height: 640, params: { demo: "done" }, actions: [{ focus: ".composer textarea" }, { type: "first line" }, { key: "Enter" }, { type: "second line" }] },
 	{ name: "context-popup-summary", width: 420, height: 900, params: { count: "8", summaryModel: "deepseek-flash" }, actions: [{ click: ".context-trigger" }, { wait: 300 }] },
 	{ name: "context-popup-summary-light-320", width: 320, height: 800, params: { theme: "light", count: "8", summaryModel: "opencode::gone" }, actions: [{ click: ".context-trigger" }, { wait: 300 }] },
 	// A message with "danger" makes the fake host hold a call; Always allow then lists its kind in the Tools picker.
@@ -240,7 +250,7 @@ class Page {
 	async key(key) {
 		const codes = { Enter: 13, Escape: 27, Tab: 9, ArrowUp: 38, ArrowDown: 40 };
 		for (const type of ["keyDown", "keyUp"]) {
-			await this.send("Input.dispatchKeyEvent", { type, key, code: key, windowsVirtualKeyCode: codes[key] ?? 0 });
+			await this.send("Input.dispatchKeyEvent", { type, key, code: key, windowsVirtualKeyCode: codes[key] ?? 0, ...(key === "Enter" && type === "keyDown" ? { text: "\r" } : {}) });
 		}
 	}
 
@@ -325,8 +335,9 @@ try {
 	for (const { scenario, width } of shots) {
 		const name = widths ? `${scenario.name}-${width}` : scenario.name;
 		try {
-			await page.send("Emulation.setDeviceMetricsOverride", { width, height: scenario.height, deviceScaleFactor: scenario.scale ?? 1, mobile: false });
-			const url = new URL(harnessUrl);
+			await page.send("Emulation.setDeviceMetricsOverride", { width, height: scenario.height, deviceScaleFactor: scenario.scale ?? 1, mobile: scenario.phone === true });
+			await page.send("Emulation.setTouchEmulationEnabled", { enabled: scenario.phone === true });
+			const url = new URL(scenario.phone ? "remote.html" : "index.html", harnessUrl);
 			for (const [key, value] of Object.entries(scenario.params ?? {})) {
 				url.searchParams.set(key, value);
 			}
@@ -336,7 +347,7 @@ try {
 				await page.run(action);
 			}
 			await sleep(300);
-			const { data } = await page.send("Page.captureScreenshot", { format: "png", ...(scenario.clip ? { clip: await page.isolate(scenario.clip), captureBeyondViewport: !scenario.inView } : {}) });
+			const { data } = await page.send("Page.captureScreenshot", { format: "png", ...(scenario.phone ? { captureBeyondViewport: false } : {}), ...(scenario.clip ? { clip: await page.isolate(scenario.clip), captureBeyondViewport: !scenario.inView && !scenario.phone } : {}) });
 			const file = path.join(outDir, `${name}.png`);
 			writeFileSync(file, Buffer.from(data, "base64"));
 			console.log(`ok   ${name} -> ${path.relative(process.cwd(), file)}`);

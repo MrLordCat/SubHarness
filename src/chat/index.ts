@@ -19,7 +19,7 @@ import { findGitExecutable } from "./changes/shadow-git";
 import { ChatController, type ChatAccountSource, type ChatQuotaSource } from "./chat-controller";
 import { ChatViewHost, registerChatView } from "./chat-view";
 import { CHAT_COMPACTION_TARGET_TOKENS, compactionModelSetting, createChatSummarizer } from "./compaction";
-import { resolveChatContextBudget } from "./context-cleaning";
+import { resolveChatContextBudget, resolveCleaningTarget } from "./context-cleaning";
 import { createChatContextSettingsSource } from "./context-settings";
 import { readChatImage } from "./chat-images";
 import { createVscodeFileReferenceOpener, openFileReference } from "./file-opener";
@@ -393,6 +393,7 @@ export function registerChatWindow(context: vscode.ExtensionContext, deps: ChatW
 				return { triggerTokens: trigger, targetTokens: Math.min(CHAT_COMPACTION_TARGET_TOKENS, Math.floor(trigger / 2)) };
 			},
 			cleaningBudget: () => resolveChatContextBudget(),
+			cleaningTarget: () => resolveCleaningTarget() / 100,
 			summaryModel: () => compactionModelSetting(vscode.workspace.getConfiguration(CONFIG_SECTION)),
 			onCleaned: event => deps.sessionQuality?.recordCleaning(event),
 			onRequestBreakdown: event => deps.sessionQuality?.recordBreakdown(event),

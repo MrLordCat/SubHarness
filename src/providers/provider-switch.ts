@@ -16,6 +16,14 @@ export function isProviderSwitch(modelOptions: Readonly<Record<string, unknown>>
 	return typeof modelOptions?.[PROVIDER_SWITCH_OPTION] === "string" || isHistoryReset(modelOptions);
 }
 
+/**
+ * The chat cleaned its own history and the same model goes on with it. The chat already brought the history to its
+ * target size, so the new session gets all of it; the takeover limit is for a chat another model served last.
+ */
+export function isCleanedHistory(modelOptions: Readonly<Record<string, unknown>> | undefined): boolean {
+	return isHistoryReset(modelOptions) && typeof modelOptions?.[PROVIDER_SWITCH_OPTION] !== "string";
+}
+
 export function isHistoryReset(modelOptions: Readonly<Record<string, unknown>> | undefined): boolean {
 	return modelOptions?.[HISTORY_RESET_OPTION] === true;
 }

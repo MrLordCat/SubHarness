@@ -22,6 +22,12 @@ import { ExternalListBridge, chatHandle, projectHandle } from "./src/remote-web/
 const external = !location.search.includes("legacy");
 const bridge = external ? new ExternalListBridge() : undefined;
 const listeners = new Set();
+// The narrow window stands for a phone: no mouse, an on-screen keyboard.
+if (innerWidth <= 600) {
+  const matchMedia = window.matchMedia.bind(window);
+  window.matchMedia = query => query.includes("hover: none") ? { matches: true, addEventListener() {}, removeEventListener() {} } : matchMedia(query);
+}
+const commands = [];
 const project = {
   ref: "device/project", deviceId: "device", projectKey: "project", project: "Project",
   machine: "Machine", app: "vscode/2.3.3", protocol: 1, online: true, compatible: true,
@@ -57,14 +63,16 @@ const init = id => ({
   selectedModelId: "model", selectedThinking: "low",
   tools: [{ id: "tools", label: "Tools", tools: Array.from({ length: 77 }, (_, i) => ({ name: "tool" + i, description: "Tool", enabled: i < 44 })) }],
   approvals: [], changes: { files: [], sinceTurn: [] }, quota: [{ provider: "Claude 1", windows: [{ label: "5h", percent: 0 }] }],
-  activity: [], run: { running: false },
+  activity: [], run: { running: false }, favoriteModels: ["model"],
+  contextSettings: { shared: 258400, sharedMin: 131072, sharedMax: 1048576, followCodex: false, switchTokens: 250000, switchMin: 32768, switchMax: 1048576,
+    cleaningTarget: 60, cleaningTargetMin: 20, cleaningTargetMax: 80, cleaningBudget: 1048576, compactionModel: "" },
 });
 function view(ref, id) {
   return {
     ref, chatId: id, state: "online",
     onHost(listener) { const timer = setTimeout(() => listener(init(id)), 10); return { dispose() { clearTimeout(timer); } }; },
     onState() { return { dispose() {} }; },
-    close() {}, command: async () => true, readFile: async () => undefined,
+    close() {}, command: async message => { commands.push(message); return true; }, readFile: async () => undefined,
   };
 }
 const account = {
@@ -127,7 +135,7 @@ async function checkPhoneChatLayout() {
   assert(parseFloat(getComputedStyle(document.querySelector(".user-bubble")).borderLeftWidth) === 0, "user message has an outer frame");
   const row = document.querySelector(".chat-root > .composer .composer-row").getBoundingClientRect();
   assert(row.height <= 36, "composer controls take more than one row");
-  for (const selector of [".model-picker", ".thinking-picker", ".tool-picker", ".quota-picker", ".context-indicator", ".composer-buttons", ".user-copy"]) {
+  for (const selector of [".model-picker", ".thinking-picker", ".quota-chip .composer-wide", ".quota-picker", ".context-indicator", ".composer-buttons", ".user-copy"]) {
     const element = document.querySelector(selector);
     assert(element && visible(selector), selector + " is missing");
     const rect = element.getBoundingClientRect();
@@ -135,7 +143,7 @@ async function checkPhoneChatLayout() {
   }
   for (const [trigger, popup] of [
     [".history-trigger", ".history-popup"], [".model-picker .picker-trigger", ".model-popup"],
-    [".thinking-picker .picker-trigger", ".thinking-popup"], [".tool-picker .picker-trigger", ".tool-popup"],
+    [".thinking-picker .picker-trigger", ".thinking-popup"],
     [".quota-chip", ".quota-popup"], [".context-trigger", ".context-popup"],
   ]) {
     document.querySelector(trigger).click();
@@ -146,9 +154,31 @@ async function checkPhoneChatLayout() {
     const hit = document.elementFromPoint((rect.left + rect.right) / 2, (rect.top + rect.bottom) / 2);
     assert(rect.left >= 0 && rect.right <= innerWidth && rect.height > 0 && element.contains(hit),
       popup + " is clipped or covered");
+    if (popup !== ".history-popup") {
+      assert(rect.left === 0 && rect.right === innerWidth, popup + " is not as wide as the screen");
+      assert(!document.activeElement.matches("input, textarea"), popup + " raised the keyboard");
+    }
     document.querySelector(trigger).click();
     await wait(() => !document.querySelector(popup), popup + " did not close");
   }
+  assert(!document.querySelector(".tool-picker"), "Tools shows, though the window takes no tool choices from here");
+  document.querySelector(".context-trigger").click();
+  await wait(() => document.querySelector(".context-popup .context-slider"), "context settings");
+  const slider = document.querySelector(".context-popup .context-slider");
+  slider.value = "40";
+  slider.dispatchEvent(new Event("change", { bubbles: true }));
+  assert(JSON.stringify(commands.at(-1)) === JSON.stringify({ type: "saveContextSettings", change: { cleaningTarget: 40 } }), "the cleaning target was not sent");
+  document.querySelector(".context-popup .popup-head-close").click();
+  await wait(() => !document.querySelector(".context-popup"), "Close of the context sheet");
+  const input = document.querySelector(".composer textarea");
+  input.value = "one line";
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+  await wait(() => !document.querySelector(".send-button").disabled, "Send enabled");
+  const enter = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true });
+  input.dispatchEvent(enter);
+  assert(!enter.defaultPrevented && !commands.some(message => message.type === "send"), "Enter on a touch keyboard sent the message");
+  document.querySelector(".send-button").click();
+  assert(commands.at(-1).type === "send" && commands.at(-1).text === "one line", "the Send button did not send");
 }
 
 async function run() {

@@ -40,8 +40,8 @@ column. Quick Access stays in the **SubHarness** activity bar container.
   downloads it first.
 - **☆** next to a model in the picker stars it. Once a model is starred, the
   picker opens on the starred models, grouped by provider, plus the selected
-  model; **Show all models** lists every model, and a search always looks
-  through all of them. Below it, **No starred models** names the providers the
+  model; **All** lists every model, and a search always looks through all of
+  them. A row shows the model's context window. Below the list, **No starred models** names the providers the
   starred view hides completely, such as one connected after the stars were
   set. Stars are kept for every workspace, and a model that is
   missing for a while (signed out, offline) keeps its star. From the keyboard,
@@ -88,7 +88,9 @@ column. Quick Access stays in the **SubHarness** activity bar container.
 - The ring on the right is the last request's prompt size against the
   model's full context window; its tooltip names the part reserved for the
   answer (32,768 tokens for Codex). Click it for the exact numbers, the
-  prompt cache, two sliders and a list. **Shared context** is the
+  prompt cache, **Compact now** (the same as `/compact`) and the settings.
+  **Keep after cleaning** is how much of the context a self-cleaning keeps
+  (`llamacpp.chat.cleaningTarget`, see Self-cleaning). **Shared context** is the
   working context of Codex, Claude, Coco and Cursor, each capped by its model
   window. **Follow the Codex Sol window** uses the window of the newest Sol
   that Codex has catalogued or reported and disables the slider once known.
@@ -570,11 +572,13 @@ values below 64,000 count as 64,000, and 0 turns cleaning off. The chat cleans
 when a request would fill 90% of the model's context window, or the budget when
 it is lower; the default leaves the ceiling to the model. A new request is
 checked before it is sent, and a running turn before each later tool round.
-The chat cleans the history down to about 60% of that ceiling. For Claude,
-Codex, Cursor and Coco it keeps no more than 70% of
-`llamacpp.providerSwitchContextTokens`, the most their new session replays; an
-HTTP model (llama.cpp, nodividin, OpenCode, DeepSeek, API profiles) receives
-the whole cleaned history, so only the ceiling applies:
+The chat cleans the history down to about 60% of that ceiling, and the model's
+next request starts a new session with it, also in the middle of an answer.
+**Keep after cleaning** in the context popup (`llamacpp.chat.cleaningTarget`, 20
+to 80) changes that share: lower cleans less often, higher keeps more.
+Codex keeps at most about 700,000 characters, the size of one input. Cursor and
+Coco keep no more than 70% of `llamacpp.providerSwitchContextTokens`, the most
+their new session replays:
 
 1. Stale tool results from earlier requests become a one-line stub with their
    size and first line. A result is stale when:

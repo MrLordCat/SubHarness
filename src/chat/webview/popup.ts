@@ -31,6 +31,11 @@ export function useDismiss(target: { current: HTMLElement | null }, open: boolea
 	}, [open, onClose, target]);
 }
 
+/** A phone or tablet: focusing a text field raises its on-screen keyboard, whose Enter key starts a new line. */
+export function touchScreen(): boolean {
+	return window.matchMedia("(hover: none), (pointer: coarse)").matches;
+}
+
 const VIEWPORT_MARGIN = 4;
 
 /** Shifts an open popup horizontally so it stays inside the window. */

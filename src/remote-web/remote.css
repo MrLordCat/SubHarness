@@ -797,8 +797,9 @@
 	}
 
 	.remote-root .remote-split-chat .chat-root > .composer .composer-input {
-		padding-right: 0;
-		padding-left: 0;
+		min-height: 38px;
+		padding: 7px 8px;
+		border-radius: 8px;
 	}
 
 	.remote-root .remote-split-chat .chat-root > .composer .composer-input:focus-visible {
@@ -830,6 +831,190 @@
 
 	.remote-root .remote-split-chat .composer-row {
 		gap: 2px;
+	}
+
+	/* iOS zooms the page into a field with smaller text. */
+	.remote-root .remote-split-chat .composer-input,
+	.remote-root .remote-split-chat .picker-search {
+		font-size: 16px;
+	}
+
+	.remote-root .remote-split-chat .composer :is(.picker-trigger, .quota-chip, .context-trigger, .attach-button, .send-button) {
+		min-width: 34px;
+		height: 36px;
+	}
+
+	.remote-root .remote-split-chat .composer :is(.send-button, .attach-button) {
+		width: 36px;
+	}
+
+	.remote-root .remote-split-chat .composer :is(.quota-chip, .context-trigger, .picker-trigger) {
+		font-size: 12px;
+	}
+
+	/* The limit is worth its number here: there is no tooltip to read it from. */
+	.remote-root .remote-split-chat .quota-chip .composer-wide {
+		display: inline;
+	}
+
+	/* The input's popups are sheets that rise over the input, as wide as the screen. */
+	.remote-root .remote-split-chat .chat-root > .composer {
+		position: relative;
+		z-index: 5;
+	}
+
+	.remote-root .remote-split-chat .chat-root > .composer .picker {
+		position: static;
+	}
+
+	.remote-root .remote-split-chat .chat-root > .composer .picker > .picker-popup {
+		--aab-popup-from: 24px;
+
+		top: auto;
+		right: 0;
+		bottom: 0;
+		left: 0;
+		gap: 10px;
+		min-width: 0;
+		max-width: none;
+		max-height: min(75vh, 75dvh);
+		margin: 0;
+		padding: 6px 14px 14px;
+		border-width: 1px 0 0;
+		border-radius: 16px 16px 0 0;
+		box-shadow: 0 0 0 100vmax rgba(0, 0, 0, 0.45);
+		font-size: 14px;
+		overscroll-behavior: contain;
+		/* A full-width sheet needs no shift into the window (useKeepInView). */
+		transform: none !important;
+	}
+
+	.remote-root .remote-split-chat .chat-root > .composer .popup-head {
+		position: sticky;
+		z-index: 2;
+		top: -6px;
+		display: flex;
+		flex: 0 0 auto;
+		align-items: center;
+		justify-content: space-between;
+		min-height: 44px;
+		background: var(--vscode-quickInput-background, var(--vscode-editor-background));
+	}
+
+	.remote-root .remote-split-chat .popup-head-title,
+	.remote-root .remote-split-chat .composer .picker-title {
+		font-size: 16px;
+		font-weight: 600;
+	}
+
+	.remote-root .remote-split-chat .composer .picker-title {
+		padding: 10px 0 4px;
+	}
+
+	.remote-root .remote-split-chat .popup-head-close {
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		width: 44px;
+		height: 44px;
+		margin-right: -12px;
+		padding: 0;
+		border: 0;
+		border-radius: 8px;
+		background: transparent;
+		color: var(--vscode-descriptionForeground);
+		cursor: pointer;
+	}
+
+	.remote-root .remote-split-chat .popup-head-close:focus-visible {
+		outline: 2px solid var(--vscode-focusBorder, #007fd4);
+		outline-offset: -4px;
+	}
+
+	.remote-root .remote-split-chat .composer .picker-search {
+		min-height: 40px;
+		padding: 6px 12px;
+	}
+
+	.remote-root .remote-split-chat .composer .picker-view {
+		height: 34px;
+		font-size: 14px;
+	}
+
+	.remote-root .remote-split-chat .composer .picker-popup .picker-option {
+		min-height: 44px;
+	}
+
+	.remote-root .remote-split-chat .composer .picker-group-label,
+	.remote-root .remote-split-chat .composer :is(.picker-group-quota, .picker-option-window, .thinking-option-desc, .picker-hint) {
+		font-size: 12px;
+	}
+
+	.remote-root .remote-split-chat .composer .picker-option-star {
+		width: 40px;
+		height: 40px;
+		opacity: 1;
+	}
+
+	.remote-root .remote-split-chat .composer .quota-popup {
+		gap: 14px;
+	}
+
+	.remote-root .remote-split-chat .quota-popup .quota-entry {
+		gap: 8px;
+	}
+
+	.remote-root .remote-split-chat .quota-popup .quota-entry + .quota-entry {
+		padding-top: 14px;
+	}
+
+	.remote-root .remote-split-chat .quota-popup .quota-window {
+		gap: 5px;
+	}
+
+	.remote-root .remote-split-chat .quota-popup :is(.quota-provider, .quota-balance) {
+		font-size: 14px;
+	}
+
+	.remote-root .remote-split-chat .quota-popup :is(.quota-window-head, .quota-plan, .quota-current),
+	.remote-root .remote-split-chat .context-popup :is(.context-usage, .context-hint) {
+		font-size: 13px;
+	}
+
+	.remote-root .remote-split-chat .picker-popup .quota-bar {
+		height: 6px;
+		border-radius: 3px;
+	}
+
+	.remote-root .remote-split-chat .context-popup .context-slider {
+		height: 32px;
+		margin: 0;
+	}
+
+	.remote-root .remote-split-chat .context-popup .context-toggle {
+		min-height: 36px;
+	}
+
+	.remote-root .remote-split-chat .context-popup .context-toggle input {
+		width: 18px;
+		height: 18px;
+	}
+
+	.remote-root .remote-split-chat .context-popup :is(.context-select, .context-compact) {
+		flex: 0 0 auto;
+		min-height: 42px;
+		font-size: 16px;
+	}
+
+	.remote-root .remote-split-chat .context-popup .context-compact {
+		align-items: center;
+		font-size: 14px;
+	}
+}
+
+@media (max-width: 360px) {
+	.remote-root .remote-split-chat .quota-chip .quota-mini {
+		display: none;
 	}
 }
 

@@ -4,7 +4,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import * as vscode from "vscode";
 import { prepareSharedHandoff, resolveProviderSwitchContextTokens, resolveSharedContextLimit, setFollowedCodexContext, sharedContextBudget } from "../context/provider-handoff";
-import { isHistoryReset, isProviderSwitch, isSubagentRun } from "../providers/provider-switch";
+import { isCleanedHistory, isHistoryReset, isProviderSwitch, isSubagentRun } from "../providers/provider-switch";
 
 import { buildCacheDiagnostics } from "../context/cache-diagnostics";
 import { calculatePromptCacheUsage } from "../context/usage";
@@ -623,6 +623,17 @@ export interface CodexCompactionBudget {
 	messageTokenBudget: number;
 	outputReserveTokens: number;
 	safetyReserveTokens: number;
+}
+
+/** Most of a cleaned history a new thread takes, in estimate units (two bytes each): Codex refuses inputs over 1,048,576 characters. */
+export const CODEX_CLEANED_HISTORY_MAX_TOKENS = 400_000;
+
+/**
+ * Budget for a history the chat cleaned itself, in estimate units. The chat measured it in Codex's own tokens, about
+ * 0.7 per estimated one, so this only stops a history that could not fit the window.
+ */
+export function codexCleanedHistoryTokens(modelContextWindow: number): number {
+	return Math.min(CODEX_CLEANED_HISTORY_MAX_TOKENS, Math.floor(modelContextWindow * 1.2));
 }
 
 export function calculateCodexCompactionBudget(
@@ -1340,7 +1351,9 @@ export class CodexChatModelProvider implements vscode.LanguageModelChatProvider,
 		const toolsMissingFromTurn = resumable && storedActiveTurn
 			? codexToolsMissingFromThread(storedActiveTurn, dynamicToolSet.callableNames)
 			: [];
-		const activeTurn = resumable && toolsMissingFromTurn.length === 0 ? storedActiveTurn : undefined;
+		// The chat cleaned its history between tool rounds: the running thread still holds the old one.
+		const historyReset = isHistoryReset(options.modelOptions);
+		const activeTurn = resumable && toolsMissingFromTurn.length === 0 && !historyReset ? storedActiveTurn : undefined;
 		const requireCurrentSchemas = options.modelOptions?._aabStrictTools === true;
 		const requiredToolSignatures = requireCurrentSchemas ? currentToolSignatures : undefined;
 		const requireFullCatalog = requireCurrentSchemas || toolsMissingFromTurn.length > 0;
@@ -1389,7 +1402,7 @@ export class CodexChatModelProvider implements vscode.LanguageModelChatProvider,
 			}
 		} else if (storedActiveTurn && !activeTurn) {
 			this.abandonActiveToolTurn(storedActiveTurn, "abandoned");
-			if (toolsMissingFromTurn.length > 0) {
+			if (toolsMissingFromTurn.length > 0 || historyReset) {
 				// These results travel to the new thread with the handoff; later requests still carry them.
 				for (const match of continuationMatches) { this.staleToolCalls.delete(match.callId); }
 			}
@@ -1592,7 +1605,7 @@ export class CodexChatModelProvider implements vscode.LanguageModelChatProvider,
 		// selected working target after real tool, output, instruction, and safety
 		// reserves. The former extra 0.45 multiplier discarded usable context.
 		let compactionResult: CodexCompactionResult | undefined;
-		const compactionTokenBudget = Math.min(
+		const compactionTokenBudget = isCleanedHistory(options.modelOptions) ? codexCleanedHistoryTokens(compactionBudget.modelContextWindow) : Math.min(
 			compactionBudget.messageTokenBudget,
 			sharedContextBudget(compactionBudget.modelContextWindow, options.tools),
 			// A takeover transfers only the newest turns that fit the switch budget.

@@ -1,7 +1,8 @@
 import * as assert from "node:assert";
 import * as vscode from "vscode";
-import { cleaningPaysOff, measuredTokenScale, modelCleaningBudget, estimateRequestTokens, findStaleMemoryIndexes, findStaleToolArguments, findStaleToolResults, IMAGE_RESULT_CHARS, LARGE_RESULT_CHARS, planContextCleaning, resolveChatContextBudget, staleOnlyCompaction, STALE_RESULT_MIN_CHARS } from "../chat/context-cleaning";
+import { cleaningPaysOff, measuredTokenScale, modelCleaningBudget, estimateRequestTokens, findStaleMemoryIndexes, findStaleToolArguments, findStaleToolResults, IMAGE_RESULT_CHARS, LARGE_RESULT_CHARS, planContextCleaning, resolveChatContextBudget, resolveCleaningTarget, staleOnlyCompaction, STALE_RESULT_MIN_CHARS } from "../chat/context-cleaning";
 import { estimateChatMessageTokens, compactChatHistory } from "../chat/compaction";
+import { cleaningTargetValue } from "../chat/context-settings";
 import { historyResetPending, shortenToolArguments, staleArgumentText, staleToolResultText, STALE_ARGUMENT_MIN_CHARS, stripMemoryIndex, toLanguageModelMessages, type ChatCompactionPart } from "../chat/lm-messages";
 import type { ChatMessage, ChatPart } from "../chat/shared/protocol";
 import { isHistoryReset, isProviderSwitch } from "../providers/provider-switch";
@@ -162,6 +163,18 @@ suite("context cleaning", () => {
 		assert.ok(plan.tokensAfterStubs < plan.tokensBefore);
 		answer.usage = { promptTokens: 1 };
 		assert.strictEqual(planContextCleaning(history, { budgetTokens: 3000, fixedTokens: 0 }), undefined);
+	});
+	test("the user's cleaning target sets what a cleaning keeps, within its range", () => {
+		const history = [user(), use("old", "grep_search", {}, 20000), user()];
+		const plan = planContextCleaning(history, { budgetTokens: 100, fixedTokens: 0, targetRatio: 0.3 });
+		assert.ok(plan);
+		assert.strictEqual(plan.targetTokens, Math.floor(100 * 0.3 / plan.scale));
+		for (const [value, expected] of [[60, 60], [35.4, 35], [5, 20], [95, 80], ["garbage", 60]] as const) {
+			const config = { get: () => value } as unknown as Pick<vscode.WorkspaceConfiguration, "get">;
+			assert.strictEqual(resolveCleaningTarget(config), expected);
+		}
+		assert.strictEqual(cleaningTargetValue(60), undefined, "the default is stored as no value");
+		assert.strictEqual(cleaningTargetValue(5), 20);
 	});
 	test("the target stays within what a new session replays", () => {
 		const history = [user(), use("old", "grep_search", {}, 20000), user()];

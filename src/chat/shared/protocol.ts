@@ -221,6 +221,12 @@ export interface ChatContextSettings {
 	switchTokens: number;
 	switchMin: number;
 	switchMax: number;
+	/** Percent of the cleaning ceiling a chat keeps after a cleaning; absent from windows before 2.3.14. */
+	cleaningTarget?: number;
+	cleaningTargetMin?: number;
+	cleaningTargetMax?: number;
+	/** The cap on the ceiling in provider tokens (`llamacpp.chatContextBudget`); 0 when self-cleaning is off. */
+	cleaningBudget?: number;
 	/** Who writes the compaction summary: "" automatic, "chat" the model taking over, else a model id. */
 	compactionModel: string;
 }
@@ -230,6 +236,7 @@ export interface ChatContextSettingsChange {
 	shared?: number;
 	followCodex?: boolean;
 	switchTokens?: number;
+	cleaningTarget?: number;
 	compactionModel?: string;
 }
 

@@ -52,6 +52,7 @@ import {
 	ClaudeAgentSession,
 	ClaudeAssistantCheckpointTracker,
 	classifyClaudeResumeBoundary,
+	validatePersistedClaudeSession,
 	createClaudeNativeContextUsage,
 	createClaudeNativeUsage,
 	hasClaudeAccountEvidence,
@@ -1644,18 +1645,24 @@ class FakeClaudeToolSession {
 		this.options = options;
 	}
 
-	async runUserTurn(_input: unknown, progress: vscode.Progress<vscode.LanguageModelResponsePart>): Promise<void> {
+	input: unknown;
+
+	async runUserTurn(input: unknown, progress: vscode.Progress<vscode.LanguageModelResponsePart>): Promise<void> {
+		this.input = input;
 		this.sdkSessionId = `${this.options.resumeSessionId ?? "claude-new"}-${this.options.tools.length}`;
 		this.options.callbacks.onSessionId?.(this.sdkSessionId);
 		this.stableAssistantMessageId = `${this.sdkSessionId}-answer`;
 		progress.report(new vscode.LanguageModelTextPart("ok"));
 	}
 
-	hasPendingCall(): boolean {
-		return false;
+	hasPendingCall(callId: string): boolean {
+		return this.pendingCallIds.has(callId);
 	}
 
+	resumed = 0;
+
 	resumeToolResults(): Promise<void> {
+		this.resumed++;
 		return Promise.resolve();
 	}
 
@@ -1880,6 +1887,57 @@ suite("Claude tool catalog growth", () => {
 			assert.ok(fixture.events.includes("claude.chat.tool_catalog_changed"));
 		} finally {
 			fixture.provider.dispose();
+		}
+	});
+
+	test("a history cleaned between tool rounds starts a new session with all of it", async () => {
+		const fixture = claudeChatFixture();
+		try {
+			const call = new vscode.LanguageModelChatMessage(vscode.LanguageModelChatMessageRole.Assistant, [new vscode.LanguageModelToolCallPart("call-1", "read_file", {})]);
+			const result = new vscode.LanguageModelChatMessage(vscode.LanguageModelChatMessageRole.User, [new vscode.LanguageModelToolResultPart("call-1", [
+				new vscode.LanguageModelTextPart("LAST RESULT"), new vscode.LanguageModelDataPart(new Uint8Array([1]), "image/png")])]);
+			// More than a takeover may replay (about 440,000 characters).
+			const history = [claudeUser("FIRST"), ...Array.from({ length: 60 }, (_, index) => claudeAssistantText(`KEPT-${index} ${"x".repeat(10_000)}`)), call, result];
+			const base = { _conversationId: "claude-tools-chat", _aabStrictTools: true };
+			await fixture.send([claudeUser("FIRST")], [claudeTool("read_file")], true);
+			const first = fixture.clients[0];
+			first.pendingCallIds.set("call-1", {});
+			await fixture.send(history, [claudeTool("read_file")], true, base);
+			assert.strictEqual(first.resumed, 1, "a normal tool round stays in the session");
+
+			await fixture.send(history, [claudeTool("read_file")], true, { ...base, _aabHistoryReset: true });
+			assert.strictEqual(first.resumed, 1);
+			assert.strictEqual(first.disposed, true, "the session with the old history is closed");
+			assert.strictEqual(fixture.clients.length, 2);
+			assert.strictEqual(fixture.clients[1].options.resumeSessionId, undefined);
+			const input = JSON.stringify(fixture.clients[1].input);
+			assert.ok(input.includes("KEPT-0 ") && input.includes("KEPT-59 ") && input.includes("LAST RESULT"));
+			assert.ok(!input.includes("omitted to fit"), "nothing is cut a second time");
+			assert.ok(input.includes("already under way") && input.includes("image/png"));
+
+			// Another model served the chat last: the takeover limit still applies.
+			await fixture.send(history, [claudeTool("read_file")], true, { ...base, _aabHistoryReset: true, _aabProviderSwitched: "codex::x" });
+			assert.ok(JSON.stringify(fixture.clients[2].input).includes("omitted to fit"));
+		} finally {
+			fixture.provider.dispose();
+		}
+	});
+
+	test("finds a saved session of an added account in its own config folder", async () => {
+		const configDir = fs.mkdtempSync(path.join(os.tmpdir(), "claude-account-"));
+		try {
+			const project = path.join(configDir, "projects", "some-project");
+			fs.mkdirSync(project, { recursive: true });
+			fs.writeFileSync(path.join(project, "session-1.jsonl"), [
+				JSON.stringify({ type: "user", uuid: "u1", message: { role: "user", content: "hi" } }),
+				JSON.stringify({ type: "assistant", uuid: "a1", message: { role: "assistant", content: [{ type: "text", text: "hello" }], stop_reason: "end_turn" } }),
+				"{broken",
+			].join("\n"));
+			assert.deepStrictEqual(await validatePersistedClaudeSession("session-1", "/work", "a1", configDir), { exists: true, resumeBoundaryValid: true, reason: "ok" });
+			assert.strictEqual((await validatePersistedClaudeSession("session-1", "/work", "gone", configDir)).reason, "boundary_not_found");
+			assert.strictEqual((await validatePersistedClaudeSession("session-2", "/work", "a1", configDir)).reason, "session_missing");
+		} finally {
+			fs.rmSync(configDir, { recursive: true, force: true });
 		}
 	});
 

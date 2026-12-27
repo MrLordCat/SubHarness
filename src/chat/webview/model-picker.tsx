@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "preact/hooks";
 import type { ChatModelEntry, ChatModelGroup, ChatProviderQuota, ChatSignInOffer, ChatUnavailableFavorite } from "../shared/protocol";
 import { OPEN_MODEL_PICKER_EVENT } from "./events";
-import { exhaustedWindow, formatQuotaExhausted, formatQuotaSummary, formatQuotaTitle, quotaSeverity } from "./format";
+import { displayedQuotaWindow, exhaustedWindow, formatQuotaExhausted, formatQuotaSummary, formatQuotaTitle, formatTokens, quotaSeverity } from "./format";
 import { Icon } from "./icons";
-import { matchesQuery, popupPlacement, useDismiss, useKeepInView } from "./popup";
+import { matchesQuery, popupPlacement, touchScreen, useDismiss, useKeepInView } from "./popup";
+import { PopupHead } from "./popup-head";
 
 interface ModelPickerProps {
 	models: ChatModelGroup[];
@@ -80,7 +81,7 @@ export function ModelPicker({ models, selectedModelId, quota, onRefreshQuota, on
 
 	const favoriteSet = useMemo(() => new Set(favorites ?? []), [favorites]);
 	const favoritesOnly = useMemo(() => favoritesFilter(models, favoriteSet, selectedModelId), [models, favoriteSet, selectedModelId]);
-	// The picker opens on the favorites; a search or "Show all models" lists every model.
+	// The picker opens on the favorites; a search or "All" lists every model.
 	const only = !showAll && !query ? favoritesOnly : undefined;
 	const groups = useMemo<VisibleGroup[]>(() => visibleGroups(models, query, only), [models, query, only]);
 	const total = useMemo(() => models.reduce((count, group) => count + group.models.length, 0), [models]);
@@ -105,9 +106,11 @@ export function ModelPicker({ models, selectedModelId, quota, onRefreshQuota, on
 	const optionId = (index: number) => `${instanceId}-option-${index}`;
 	const active = flat[highlight];
 
+	/** Puts the keys into the search; a touch screen would raise its keyboard over the list, so there the list keeps them. */
+	const focusKeys = () => (touchScreen() ? popupRef : searchRef).current?.focus({ preventScroll: true });
 	useEffect(() => {
 		if (open) {
-			searchRef.current?.focus();
+			focusKeys();
 		}
 	}, [open]);
 
@@ -135,13 +138,12 @@ export function ModelPicker({ models, selectedModelId, quota, onRefreshQuota, on
 	}, [models, selectedModelId, onRefreshQuota, favoritesOnly]);
 
 	/** Switches between the favorites and every model, keeping the selected model highlighted. */
-	const toggleShowAll = () => {
-		const next = !showAll;
+	const switchView = (next: boolean) => {
 		const entries = visibleGroups(models, "", next ? undefined : favoritesOnly).flatMap(group => group.models.map(entry => entry.model));
 		const selectedIndex = entries.findIndex(model => model.id === selectedModelId);
 		setShowAll(next);
 		setHighlight(selectedIndex >= 0 ? selectedIndex : 0);
-		searchRef.current?.focus();
+		focusKeys();
 	};
 
 	const choose = (modelId: string) => {
@@ -236,11 +238,14 @@ export function ModelPicker({ models, selectedModelId, quota, onRefreshQuota, on
 				{selected && ambiguous ? <span class="picker-trigger-provider">· {selected.provider}</span> : null}
 			</button>
 			{open ? (
-				<div ref={popupRef} class={`picker-popup model-popup picker-popup-${placement}`} onKeyDown={onPopupKeyDown}>
+				<div ref={popupRef} class={`picker-popup model-popup picker-popup-${placement}`} tabIndex={-1} onKeyDown={onPopupKeyDown}>
+					<PopupHead title="Model" onClose={closeAndFocus} />
 					<input
 						ref={searchRef}
 						class="picker-search"
 						type="text"
+						autocomplete="off"
+						spellcheck={false}
 						placeholder="Search models…"
 						aria-label="Search models"
 						role="combobox"
@@ -252,11 +257,29 @@ export function ModelPicker({ models, selectedModelId, quota, onRefreshQuota, on
 						onInput={event => setQuery(event.currentTarget.value)}
 						onKeyDown={onSearchKeyDown}
 					/>
+					{favoritesOnly && !query ? (
+						<div class="picker-views" role="group" aria-label="Models to list">
+							{[false, true].map(all => (
+								<button
+									type="button"
+									key={all ? "all" : "starred"}
+									class="picker-view"
+									aria-pressed={showAll === all}
+									// Keeps the focus, and with it the arrow keys, in the search field.
+									onMouseDown={event => event.preventDefault()}
+									onClick={() => switchView(all)}
+								>
+									{all ? `All ${total}` : "Starred"}
+								</button>
+							))}
+						</div>
+					) : null}
 					<div id={listId} class="picker-list" role="listbox" aria-label="Models">
 						{groups.map(group => {
 							const quotaEntry = quota?.find(candidate => candidate.provider === group.provider);
 							const now = Date.now();
 							const summary = quotaEntry ? formatQuotaSummary(quotaEntry, now) : "";
+							const quotaWindow = quotaEntry ? displayedQuotaWindow(quotaEntry, now) : undefined;
 							const exhausted = quotaEntry ? exhaustedWindow(quotaEntry, now) : undefined;
 							const note = quotaEntry && exhausted ? formatQuotaExhausted(quotaEntry, now) : undefined;
 							return (
@@ -269,7 +292,16 @@ export function ModelPicker({ models, selectedModelId, quota, onRefreshQuota, on
 									<div class="picker-group-label">
 										<span class="picker-group-name">{group.provider}</span>
 										{quotaEntry && summary
-											? <span class={`picker-group-quota quota-${quotaSeverity(quotaEntry, now)}`} title={formatQuotaTitle(quotaEntry)}>{summary}</span>
+											? (
+												<span class={`picker-group-quota quota-${quotaSeverity(quotaEntry, now)}`} title={formatQuotaTitle(quotaEntry)}>
+													{quotaWindow ? (
+														<span class="quota-mini" aria-hidden="true">
+															<span class={`quota-bar-fill quota-${quotaSeverity(quotaEntry, now)}`} style={{ width: `${Math.max(0, Math.min(100, quotaWindow.percent))}%` }} />
+														</span>
+													) : null}
+													{summary}
+												</span>
+											)
 											: null}
 									</div>
 									{note ? <div class="picker-group-note">{note}</div> : null}
@@ -283,6 +315,9 @@ export function ModelPicker({ models, selectedModelId, quota, onRefreshQuota, on
 											onClick={() => choose(entry.model.id)}
 										>
 											<span class="picker-option-name">{entry.model.name}</span>
+											{entry.model.maxInputTokens > 0
+												? <span class="picker-option-window" title="Context window">{formatTokens(entry.model.maxInputTokens + (entry.model.maxOutputTokens ?? 0))}</span>
+												: null}
 											{onSetFavorite ? (
 												<FavoriteStar
 													name={entry.model.name}
@@ -321,17 +356,6 @@ export function ModelPicker({ models, selectedModelId, quota, onRefreshQuota, on
 							</div>
 						) : null}
 					</div>
-					{favoritesOnly && !query ? (
-						<button
-							type="button"
-							class="picker-show-all"
-							// Keeps the focus, and with it the arrow keys, in the search field.
-							onMouseDown={event => event.preventDefault()}
-							onClick={toggleShowAll}
-						>
-							{showAll ? "Show favorites only" : `Show all models (${total})`}
-						</button>
-					) : null}
 					{favoritesOnly && !query && !showAll && unstarredProviders.length > 0 ? (
 						<div class="picker-hint picker-unstarred" title={unstarredProviders.join(", ")}>
 							No starred models: {unstarredProviders.slice(0, 4).join(" · ")}

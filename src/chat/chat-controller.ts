@@ -193,6 +193,8 @@ export interface ChatCompactionDeps {
 	limits(): Omit<ChatCompactionLimits, "fixedTokens">;
 	/** The chat context budget in provider tokens; zero turns self-cleaning off. */
 	cleaningBudget?(): number;
+	/** Share of the budget a cleaning brings the chat down to (`llamacpp.chat.cleaningTarget`); the default when absent. */
+	cleaningTarget?(): number;
 	/** Told about every finished cleaning. */
 	onCleaned?(event: ChatCleaningEvent): void;
 	/** Told what the first request of every turn spends its tokens on, after the cleaning. */
@@ -740,13 +742,14 @@ export function parseWebviewMessage(value: unknown): WebviewMessage | undefined 
 				return undefined;
 			}
 			const tokens = (field: unknown) => typeof field === "number" && Number.isSafeInteger(field) && field > 0 ? field : undefined;
-			const shared = tokens(change.shared), switchTokens = tokens(change.switchTokens);
+			const shared = tokens(change.shared), switchTokens = tokens(change.switchTokens), cleaningTarget = tokens(change.cleaningTarget);
 			return {
 				type: "saveContextSettings",
 				change: {
 					...(shared === undefined ? {} : { shared }),
 					...(typeof change.followCodex === "boolean" ? { followCodex: change.followCodex } : {}),
 					...(switchTokens === undefined ? {} : { switchTokens }),
+					...(cleaningTarget === undefined ? {} : { cleaningTarget }),
 					...(typeof change.compactionModel === "string" && change.compactionModel.length <= 512 ? { compactionModel: change.compactionModel } : {}),
 				},
 			};
@@ -3565,7 +3568,7 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 
 	/**
 	 * A request over the model's ceiling first cleans the history: stale tool results become stubs, then older turns
-	 * are summarized until the chat is at CONTEXT_CLEANING_TARGET_RATIO of the budget. The ceiling is
+	 * are summarized until the chat is at `llamacpp.chat.cleaningTarget` of the budget. The ceiling is
 	 * CONTEXT_CLEANING_TRIGGER_RATIO of the model's context window, or llamacpp.chatContextBudget when lower. A new
 	 * request is measured before it is sent, a running turn before each later tool round (`during`); then the summary
 	 * may also cover the answer's earlier rounds. The next request starts the provider's session again from the cleaned
@@ -3587,8 +3590,10 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 		}
 		// The first request after a cleaning replays the history into a new session; a native agent's within the switch limit.
 		const replayTokens = cleaningReplayTokens(model.id, compaction.limits().triggerTokens);
+		const targetRatio = compaction.cleaningTarget?.();
 		const plan = planContextCleaning(history, {
 			budgetTokens: budget, fixedTokens,
+			...(targetRatio !== undefined ? { targetRatio } : {}),
 			...(replayTokens !== undefined ? { replayTokens } : {}),
 			...(during ? { duringTurn: true, ...(during.manual ? { manual: true } : {}), ...(during.scale !== undefined ? { scale: during.scale } : {}) } : {}),
 		});
@@ -4569,7 +4574,7 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 			throw new Error("The chat session is not loaded.");
 		}
 		const draft = remote ? undefined : this._draft(runtime.meta.id);
-		const contextSettings = remote ? undefined : this._contextSettings();
+		const contextSettings = this._contextSettings();
 		const selected = remote ? this._modelFor(runtime) : this._selectedModelId;
 		const groups = groupModels(this._models);
 		return {
@@ -4640,6 +4645,11 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 		const settings = this._contextSettings();
 		if (settings) {
 			this._broadcast({ type: "contextSettings", settings });
+			for (const client of this._remoteClients) {
+				if (client.sessionId !== undefined) {
+					this._postRemote(client, { type: "contextSettings", settings });
+				}
+			}
 		}
 	}
 

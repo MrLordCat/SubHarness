@@ -11,6 +11,7 @@ import {
 	assertCodexThreadPersistence,
 	calculateCodexCompactionBudget,
 	canResumeCodexToolTurn,
+	codexCleanedHistoryTokens,
 	CODEX_EXEC_YIELD_TIME_MS,
 	CodexChatModelProvider,
 	createCodexRuntimeFingerprints,
@@ -1585,6 +1586,72 @@ suite("Codex subscription provider", () => {
 			notifications.dispose();
 			stops.dispose();
 		}
+	});
+
+	test("a history cleaned between tool rounds leaves the running Codex thread", async () => {
+		const events: string[] = [];
+		const provider = new CodexChatModelProvider("test", {
+			log: (event: string) => { events.push(event); }, logError: () => undefined, shouldLogStreamChunks: () => false,
+		});
+		const internals = provider as unknown as {
+			client: { generation: number; request(method: string): Promise<unknown> };
+			models: Map<string, unknown>;
+			activeToolTurns: Map<string, unknown>;
+			staleToolCalls: Map<string, unknown>;
+		};
+		internals.models.set("gpt-test", { id: "gpt-test", model: "gpt-test", displayName: "Test", supportedReasoningEfforts: [], inputModalities: ["text"] });
+		const started: string[] = [];
+		internals.client.request = async method => {
+			started.push(method);
+			if (method === "account/read") { return { account: { type: "chatgpt", email: "a@example.test", planType: "plus" }, requiresOpenaiAuth: true }; }
+			throw new Error(`stop at ${method}`);
+		};
+		const notifications = new vscode.EventEmitter<CodexServerNotification>();
+		const stops = new vscode.EventEmitter<Error>();
+		const old: string[] = [];
+		const bridge = new CodexTurnBridge({
+			onNotification: notifications.event,
+			onDidStop: stops.event,
+			request: async (method: string) => { old.push(method); return method === "turn/start" ? { turn: { id: "turn-old", status: "inProgress" } } : {}; },
+		} as unknown as CodexAppServerClient, "thread-old");
+		const first = bridge.start({ threadId: "thread-old", input: [] }, { report: () => undefined }, new vscode.CancellationTokenSource().token);
+		const delegated = bridge.delegate({ callId: "call-old", tool: "read_file", input: {} });
+		let answered: unknown;
+		void Promise.resolve(delegated).then(result => { answered = result; }, () => undefined);
+		assert.strictEqual((await first).kind, "delegated");
+		internals.activeToolTurns.set("call-old", {
+			bridge, modelId: "gpt-test", runtimeKey: "runtime", toolCatalogKey: "catalog", callableNames: new Set(["read_file"]),
+			toolNamespaces: new Map(), toolSignatures: new Map(), copilotConversationId: "chat", copilotTurnIndex: 1,
+			processGeneration: internals.client.generation, createdAt: Date.now(),
+		});
+		const messages = [
+			vscode.LanguageModelChatMessage.User("TASK"),
+			vscode.LanguageModelChatMessage.Assistant([new vscode.LanguageModelToolCallPart("call-old", "read_file", {})]),
+			vscode.LanguageModelChatMessage.User([new vscode.LanguageModelToolResultPart("call-old", [new vscode.LanguageModelTextPart("RESULT")])]),
+		];
+		try {
+			await assert.rejects(provider.provideLanguageModelChatResponse(
+				{ id: "codex::gpt-test", name: "Test", family: "codex", version: "1", maxInputTokens: 400_000, maxOutputTokens: 32_000, capabilities: {} },
+				messages,
+				{ toolMode: vscode.LanguageModelChatToolMode.Auto, tools: [], modelOptions: { _conversationId: "chat", _turnIndex: 1, _aabHistoryReset: true } },
+				{ report: () => undefined }, new vscode.CancellationTokenSource().token,
+			), /stop at thread\/start/);
+			assert.ok(!JSON.stringify(answered ?? null).includes("RESULT"), "the old thread does not get the result");
+			assert.deepStrictEqual(old, ["turn/start", "turn/interrupt"], "the old turn is stopped");
+			assert.strictEqual(internals.activeToolTurns.size, 0);
+			assert.strictEqual(internals.staleToolCalls.has("call-old"), false, "the result travels with the cleaned history");
+			assert.ok(events.includes("codex.chat.provider_switch_cold_start"), events.join(", "));
+		} finally {
+			provider.dispose();
+			bridge.dispose();
+			notifications.dispose();
+			stops.dispose();
+		}
+	});
+
+	test("a cleaned history gets a Codex budget above the takeover limit, within one input", () => {
+		assert.strictEqual(codexCleanedHistoryTokens(475_000), 400_000);
+		assert.strictEqual(codexCleanedHistoryTokens(258_400), 310_080);
 	});
 
 	test("keeps an active Codex tool turn when the outer tool catalog changes", () => {

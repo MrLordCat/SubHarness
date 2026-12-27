@@ -6,8 +6,14 @@ import { ASK_QUESTIONS_TOOL_NAME, TODO_TOOL_NAME } from "./tools/interaction-too
 import { CLOSE_SUBAGENT_TOOL_NAME, SUBAGENT_TOOL_NAME, WAIT_SUBAGENTS_TOOL_NAME } from "./tools/subagent-tool";
 import { LIST_TOOLS_TOOL_NAME, REQUEST_TOOLS_TOOL_NAME } from "./tools/tool-access-tools";
 
-/** Share of the budget a cleaning brings the chat down to, so the next one is a while away. */
+/** Default share of the budget a cleaning brings the chat down to, so the next one is a while away. */
 export const CONTEXT_CLEANING_TARGET_RATIO = 0.6;
+/** `llamacpp.chat.cleaningTarget`: that share in percent, as the user sets it. */
+export const CLEANING_TARGET_SETTING = "chat.cleaningTarget";
+export const CLEANING_TARGET_DEFAULT = CONTEXT_CLEANING_TARGET_RATIO * 100;
+export const CLEANING_TARGET_MIN = 20;
+/** Above this a cleaning would save too little for the new session it costs. */
+export const CLEANING_TARGET_MAX = 80;
 /**
  * Share of the model's context window (input and output) a request may fill before the chat cleans its history. The
  * rest is room for the round's answer and the tool results that arrive before the next check.
@@ -18,8 +24,10 @@ export const CONTEXT_CLEANING_TRIGGER_RATIO = 0.9;
  * per estimated token of it, and its JSON encoding and the tool schemas take the rest.
  */
 export const CONTEXT_CLEANING_REPLAY_RATIO = 0.7;
-/** Models whose provider bounds a new session's replay by llamacpp.providerSwitchContextTokens: the native agents. */
-const NATIVE_REPLAY_PREFIXES = ["claude::", "codex::", "cursor::", "coco::"];
+/** Models whose provider bounds a new session's replay by llamacpp.providerSwitchContextTokens. */
+const SWITCH_LIMITED_PREFIXES = ["cursor::", "coco::"];
+/** The most a cleaned Codex history may keep, in estimate units: its one input message is limited in characters. */
+const CODEX_REPLAY_TOKENS = 350_000;
 /** A cleaning that saves less than this share of the budget is skipped: the new session replays the history once. */
 export const CONTEXT_CLEANING_MIN_SAVING_RATIO = 0.1;
 /** Share of the conversation a cleaning the user asked for (/compact) keeps beside the summary. */
@@ -310,9 +318,11 @@ export interface ContextCleaningOptions {
 	/**
 	 * The most a new native session replays, in estimate units: the providers bound the replay after a cleaning by
 	 * llamacpp.providerSwitchContextTokens, and a longer history loses its oldest messages, the summary among them.
-	 * Absent for an HTTP model, which receives the whole history (cleaningReplayTokens).
+	 * Absent for Claude and an HTTP model, which receive the whole history (cleaningReplayTokens).
 	 */
 	replayTokens?: number;
+	/** Share of the budget the cleaned history may take; CONTEXT_CLEANING_TARGET_RATIO when absent. */
+	targetRatio?: number;
 	/**
 	 * The turn's answer is still running: the newest message is its assistant message, and the request before the next
 	 * tool round is measured. Without it only a new request is measured.
@@ -429,7 +439,7 @@ export function planContextCleaning(history: readonly ChatMessage[], options: Co
 		tokensBefore,
 		tokensAfterStubs: estimateRequestTokens(rendered, options.fixedTokens),
 		targetTokens: Math.floor(Math.min(
-			options.budgetTokens * CONTEXT_CLEANING_TARGET_RATIO / scale,
+			options.budgetTokens * (options.targetRatio ?? CONTEXT_CLEANING_TARGET_RATIO) / scale,
 			options.replayTokens ?? Number.POSITIVE_INFINITY,
 			options.manual
 				? options.fixedTokens + CHAT_COMPACTION_SUMMARY_RESERVE_TOKENS + Math.max(0, tokensBefore - options.fixedTokens) * CONTEXT_CLEANING_MANUAL_KEEP_RATIO
@@ -440,13 +450,17 @@ export function planContextCleaning(history: readonly ChatMessage[], options: Co
 }
 
 /**
- * The most a cleaned history may keep for the model's new session, in estimate units. Claude, Codex, Cursor and Coco
- * replay it within llamacpp.providerSwitchContextTokens, so a cleaning keeps CONTEXT_CLEANING_REPLAY_RATIO of that.
- * An HTTP model (llama.cpp, nodividin, OpenCode, DeepSeek) receives the whole history: only the budget bounds it.
+ * The most a cleaned history may keep for the model's new session, in estimate units. Cursor and Coco replay it
+ * within llamacpp.providerSwitchContextTokens, so a cleaning keeps CONTEXT_CLEANING_REPLAY_RATIO of that. Codex takes
+ * up to CODEX_REPLAY_TOKENS. Claude and an HTTP model (llama.cpp, nodividin, OpenCode, DeepSeek) receive the whole
+ * history: only the budget bounds it.
  */
 export function cleaningReplayTokens(modelId: string, switchTokens: number): number | undefined {
 	const id = modelId.toLowerCase();
-	return NATIVE_REPLAY_PREFIXES.some(prefix => id.startsWith(prefix)) ? Math.floor(switchTokens * CONTEXT_CLEANING_REPLAY_RATIO) : undefined;
+	if (id.startsWith("codex::")) {
+		return CODEX_REPLAY_TOKENS;
+	}
+	return SWITCH_LIMITED_PREFIXES.some(prefix => id.startsWith(prefix)) ? Math.floor(switchTokens * CONTEXT_CLEANING_REPLAY_RATIO) : undefined;
 }
 
 /** A cleaning part saves enough to pay for the replay its new session costs. */
@@ -466,6 +480,12 @@ export function modelCleaningBudget(configured: number, model: Pick<vscode.Langu
 	const input = tokens(model.maxInputTokens);
 	const window = input > 0 ? input + tokens(model.maxOutputTokens) : 0;
 	return window > 0 ? Math.min(configured, Math.floor(window * CONTEXT_CLEANING_TRIGGER_RATIO)) : configured;
+}
+
+/** llamacpp.chat.cleaningTarget in whole percent, kept to the supported range. */
+export function resolveCleaningTarget(config: Pick<vscode.WorkspaceConfiguration, "get"> = vscode.workspace.getConfiguration("llamacpp")): number {
+	const value = Number(config.get(CLEANING_TARGET_SETTING, CLEANING_TARGET_DEFAULT));
+	return Number.isFinite(value) ? Math.round(Math.min(CLEANING_TARGET_MAX, Math.max(CLEANING_TARGET_MIN, value))) : CLEANING_TARGET_DEFAULT;
 }
 
 /** llamacpp.chatContextBudget: zero turns cleaning off; other values are kept to the supported range. */

@@ -2,6 +2,7 @@ import { useCallback, useRef, useState } from "preact/hooks";
 import type { ChatProviderQuota } from "../shared/protocol";
 import { displayedQuotaWindow, formatQuotaChip, formatQuotaTitle, formatReset, quotaLevel, quotaSeverity } from "./format";
 import { popupPlacement, useDismiss, useKeepInView } from "./popup";
+import { PopupHead } from "./popup-head";
 
 interface QuotaIndicatorProps {
 	quota: ChatProviderQuota[];
@@ -32,6 +33,9 @@ export function QuotaIndicator({ quota, provider, onRefresh }: QuotaIndicatorPro
 	}
 	const shown = displayedQuotaWindow(current, now);
 	const severity = quotaSeverity(current, now);
+
+	// The provider of the chat's model comes first.
+	const entries = [current, ...quota.filter(entry => entry !== current)];
 
 	const openPopup = () => {
 		setPlacement(popupPlacement(triggerRef.current));
@@ -75,16 +79,22 @@ export function QuotaIndicator({ quota, provider, onRefresh }: QuotaIndicatorPro
 					aria-label="Provider limits"
 					tabIndex={-1}
 				>
-					{quota.map(entry => (
+					<PopupHead title="Limits" onClose={closeAndFocus} />
+					{entries.map(entry => (
 						<div class="quota-entry" key={entry.provider}>
 							<div class="quota-entry-head">
 								<span class="quota-provider">{entry.provider}</span>
 								{entry.plan ? <span class="quota-plan">{entry.plan}</span> : null}
+								{entry === current ? <span class="quota-current">this chat</span> : null}
+								{entry.balance ? <span class="quota-balance">{entry.balance}</span> : null}
 							</div>
 							{entry.windows.map(window => (
 								<div class="quota-window" key={window.label}>
 									<div class="quota-window-head">
 										<span class="quota-window-label">{window.label}</span>
+										{window.resetsAt !== undefined
+											? <span class="quota-resets">resets {formatReset(window.resetsAt, now)}</span>
+											: null}
 										<span class="quota-window-percent">{Math.round(window.percent)}%</span>
 									</div>
 									<div class="quota-bar">
@@ -93,12 +103,8 @@ export function QuotaIndicator({ quota, provider, onRefresh }: QuotaIndicatorPro
 											style={{ width: `${Math.max(0, Math.min(100, window.percent))}%` }}
 										/>
 									</div>
-									{window.resetsAt !== undefined
-										? <div class="quota-resets">resets {formatReset(window.resetsAt, Date.now())}</div>
-										: null}
 								</div>
 							))}
-							{entry.balance ? <div class="quota-balance">{entry.balance}</div> : null}
 						</div>
 					))}
 				</div>

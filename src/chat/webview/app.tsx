@@ -14,6 +14,7 @@ import { contextFraction, contextIndicator, contextIndicatorTitle, formatCacheHi
 import { MemoryPanel } from "./memory-panel";
 import { MessageList } from "./message-list";
 import { OpenSubagentsPanel } from "./open-subagents";
+import { touchScreen } from "./popup";
 import { QueuedMessages } from "./queued-messages";
 import { QuestionCard } from "./question-card";
 import type { ChatStore } from "./store";
@@ -120,9 +121,13 @@ export function App({ store }: { store: ChatStore }) {
 				<div class="chat-empty">
 					<div class="chat-empty-title">What are we working on?</div>
 					<div class="chat-empty-hints">
-						<span><kbd>Enter</kbd> sends</span>
-						<span><kbd>Shift</kbd>+<kbd>Enter</kbd> adds a line</span>
-						<span><kbd>↑</kbd> edits the last message</span>
+						{touchScreen() ? null : (
+							<>
+								<span><kbd>Enter</kbd> sends</span>
+								<span><kbd>Shift</kbd>+<kbd>Enter</kbd> adds a line</span>
+								<span><kbd>↑</kbd> edits the last message</span>
+							</>
+						)}
 						<span><kbd>/</kbd> lists commands</span>
 						{remote ? null : <span><kbd>@</kbd> attaches a file</span>}
 					</div>
@@ -178,10 +183,10 @@ export function App({ store }: { store: ChatStore }) {
 				onSelectModel={onSelectModel}
 				favoriteModels={store.favoriteModels}
 				unavailableFavorites={store.unavailableFavorites}
-				onSetFavoriteModel={onSetFavoriteModel}
+				onSetFavoriteModel={store.canStarModels ? onSetFavoriteModel : undefined}
 				onSelectThinking={onSelectThinking}
 				onRefreshQuota={onRefreshQuota}
-				onSetToolsEnabled={onSetToolsEnabled}
+				onSetToolsEnabled={remote ? undefined : onSetToolsEnabled}
 				onPickAttachments={onPickAttachments}
 				onAddAttachments={onAddAttachments}
 				commands={slashCommands({

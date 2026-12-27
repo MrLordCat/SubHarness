@@ -1,11 +1,11 @@
-# SubHarness 2.3.12
+# SubHarness 2.3.14
 
-Patch 2.3.12 gives the chat and the extension's pages a cleaner look with
-nodividin's accent color, adds `/` commands, `@` files and images in answers,
-and fixes saving on the Shared Memory page. It includes the unreleased builds
-2.3.8 to 2.3.11.
+Patch 2.3.14 fixes context cleaning in Claude and Codex chats, lets you choose
+how much of the context a cleaning keeps, and makes the chat's input much
+easier to use on a phone. It includes the unreleased build 2.3.13.
 
-Earlier notes: [2.3.7](https://github.com/MrLordCat/SubHarness/blob/e275b8c/docs/RELEASE_NOTES.md),
+Earlier notes: [2.3.12](https://github.com/MrLordCat/SubHarness/blob/edbd427/docs/RELEASE_NOTES.md),
+[2.3.7](https://github.com/MrLordCat/SubHarness/blob/e275b8c/docs/RELEASE_NOTES.md),
 [2.3.6](https://github.com/MrLordCat/SubHarness/blob/6121b18/docs/RELEASE_NOTES.md),
 [2.3.5](https://github.com/MrLordCat/SubHarness/blob/e2b5265/docs/RELEASE_NOTES.md),
 [2.3.4](https://github.com/MrLordCat/SubHarness/blob/82dea8e/docs/RELEASE_NOTES.md),
@@ -27,56 +27,46 @@ Every change is listed in the [changelog](https://github.com/MrLordCat/SubHarnes
 
 ## Upgrade notes
 
-- **Windows x64 only.** GitHub releases no longer carry macOS and Linux
-  packages, so installs there find no update.
-- 2.0.5 and later offer 2.3.12 at their next update check; Quick Access →
+- **Windows x64 only.** GitHub releases carry no macOS and Linux packages.
+- 2.0.5 and later offer 2.3.14 at their next update check; Quick Access →
   **Updates** → **Install Update** installs it right away. Versions before
   2.0.5 need one manual install from
   https://github.com/MrLordCat/SubHarness/releases/latest
-  (`llama-vscode-chat-v2.3.12-win32-x64.vsix`), then **Developer: Reload
+  (`llama-vscode-chat-v2.3.14-win32-x64.vsix`), then **Developer: Reload
   Window**.
-- If you saved entries on the Shared Memory page before, check them: every
-  save there replaced the previous one (see Fixes). The memory popup in the
-  chat was not affected.
-- New setting `llamacpp.chatAccent`: `nodividin` (default) uses sage green for
-  buttons, selection, focus and progress; `theme` keeps the VS Code theme's
-  accents. High-contrast themes always keep their colors.
-- The Remote web client changed (new look, images, `/model`, `/compact`).
-  nodividin.ee shows it once it serves the 2.3.12 client.
+- The Remote web client changed. nodividin.ee shows the new phone layout once
+  it serves the 2.3.14 client. Context settings and stars from a phone also
+  need 2.3.14 in the VS Code window.
+- Coming from a version before 2.3.12: check the entries you saved on the
+  Shared Memory page, because every save there replaced the previous one.
+
+## Context
+
+- Fixed: a cleaning in the middle of an answer did not reach Claude and Codex.
+  The chat showed "Context cleaned 428k → 168k", but the session went on with
+  the full history until Claude compacted it by itself to a few thousand
+  tokens. The cleaned history now starts a new session at once.
+- Claude and Codex keep about 60% of the ceiling after a cleaning instead of
+  at most 175,000 estimated tokens.
+- **Keep after cleaning** in the context popup and on the Provider Context page
+  (`llamacpp.chat.cleaningTarget`, 20 to 80%) changes that share.
+- **Compact now** in the context popup does the same as `/compact`.
+- Fixed: after a window reload the saved session of an added Claude account
+  was never found, so the chat went on with a shortened history.
+
+## Phone and browser
+
+- The model, thinking, limits and context popups are sheets as wide as the
+  screen, with larger targets. The limit always shows its number.
+- The context settings can be changed and models starred from there. The
+  settings are the computer's own, so a change applies to every chat on it.
+- On a touch screen Enter starts a new line; the Send button sends.
+- The model list opens without raising the on-screen keyboard.
+- The Tools button, which had no effect there, is gone.
 
 ## Chat
 
-- The composer's controls fit one line of icons: thinking level, tools, limits
-  and a ring for the used context. Send and Stop share one button.
-- Finished tool calls and thinking fold into one line, such as "12 actions,
-  1 error, edited 2, read 7"; a click opens it.
-- `/` at the start of a message lists commands: `/new`, `/model`, `/compact`,
-  `/export` and `/memory`. `/compact` cleans the context at once.
-- `@` finds workspace files by name or path and attaches the chosen one.
-- Answers and tool results show images, and attached pictures have thumbnails.
-  A click enlarges them. Pictures on the web stay links.
-- Hovering an answer shows the model that wrote it next to the time.
-- Short animations for messages, popups and opened blocks; "reduce motion"
-  turns them off.
-
-## Pages
-
-- Subagents, Shared Memory, Providers Manager, Provider Context and Live
-  Report share the chat's look. Subagents shows one line per model, and its
-  description opens on demand.
-
-## Fixes
-
-- Saving on the Shared Memory page always wrote to the same wrong entry
-  instead of the edited or a new one. An emptied expiry date is now cleared,
-  and a refused save keeps the typed text.
-- **Run health check** in the Live Report worked only once until the page was
-  reopened.
-- The **Open subagents** panel changed only when the chat was opened again.
-- The context ring shows the new size right after a cleaning.
-
-## Security
-
-- A link in an answer to a network share (`\\server\share`) made the extension
-  check that path, for which Windows signs in to the server. Such paths
-  outside the workspace are no longer touched.
+- The model picker switches between **Starred** and **All** at the top and
+  shows each model's context window and a bar for each provider's limit.
+- The limits popup lists the chat's own subscription first.
+- A `run_checks` call reads "Ran checks: compile, test".

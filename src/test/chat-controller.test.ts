@@ -3477,6 +3477,10 @@ suite("chat controller", () => {
 		await waitFor(() => current.webview.ofType("contextSettings").length === 4, "summary model");
 		assert.deepStrictEqual(updates.at(-1), { compactionModel: "opencode::flash" });
 		assert.strictEqual(current.webview.ofType("contextSettings")[3].settings.compactionModel, "opencode::flash");
+
+		current.webview.receive({ type: "saveContextSettings", change: { cleaningTarget: 45 } });
+		await waitFor(() => current.webview.ofType("contextSettings").length === 5, "cleaning target");
+		assert.deepStrictEqual(updates.at(-1), { cleaningTarget: 45 });
 		changed.dispose();
 	});
 
@@ -3871,7 +3875,7 @@ suite("chat controller", () => {
 		assert.ok(plans[0].keptTokens > 20_000 && plans[0].keptTokens <= 70_000, "it keeps up to 70% of the switch limit");
 	});
 
-	test("a cleaning keeps 60% of the budget for an HTTP model and the replay limit only for a native agent", async () => {
+	test("a cleaning keeps 60% of the budget, and the replay limit only for Cursor and Coco", async () => {
 		const kept = async (modelId: string): Promise<number> => {
 			const model = { ...MODELS[1], id: modelId, name: `Big (${modelId})`, maxInputTokens: 1_000_000 };
 			const reply = "x".repeat(80_000);
@@ -3901,10 +3905,12 @@ suite("chat controller", () => {
 			return plans[0].keptTokens;
 		};
 		// Before the provider reports a request, 0.5 provider tokens per estimated one: 60% of 100,000 is 120,000 estimated.
-		const http = await kept("nodividin::big");
-		assert.ok(http > 70_000 && http <= 120_000, `an HTTP model keeps up to 60% of the budget, not the replay limit (${http})`);
-		const native = await kept("claude::big");
-		assert.ok(native <= 70_000, `a native agent keeps what its new session replays (${native})`);
+		for (const id of ["nodividin::big", "claude::big", "codex::big"]) {
+			const whole = await kept(id);
+			assert.ok(whole > 70_000 && whole <= 120_000, `${id} keeps up to 60% of the budget, not the replay limit (${whole})`);
+		}
+		const limited = await kept("coco::big");
+		assert.ok(limited <= 70_000, `Coco keeps what its new session replays (${limited})`);
 	});
 
 	test("cleans a chat over its context budget and starts the provider session again once", async () => {
@@ -5896,6 +5902,35 @@ suite("chat controller remote viewers", () => {
 			assert.ok(await connection.handle({ type: "send", text: "from the phone" }));
 			await waitFor(() => viewer.ofType("run").filter(message => !message.run.running).length > 0, "remote turn");
 			assert.strictEqual(backend.requests.at(-1)?.options.modelOptions?.reasoningEffort, "low");
+		} finally {
+			connection.dispose();
+		}
+	});
+
+	test("a viewer gets the context settings, and its changes and stars reach the window; tools stay with the window", async () => {
+		let settings: ChatContextSettings = {
+			shared: 258_400, sharedMin: 131_072, sharedMax: 1_048_576, followCodex: false,
+			switchTokens: 250_000, switchMin: 32_768, switchMax: 1_048_576, compactionModel: "",
+			cleaningTarget: 60, cleaningTargetMin: 20, cleaningTargetMax: 80, cleaningBudget: 1_048_576,
+		};
+		const current = start(new FakeBackend([textRound("first")]), undefined, {
+			contextSettings: { get: () => settings, update: async change => { settings = { ...settings, ...change }; } },
+		});
+		const { shared } = await sharedAndLocal(current);
+		const viewer = new FakeRemoteViewer();
+		const connection = current.controller.connectRemote(viewer);
+		try {
+			assert.ok(await connection.subscribe(shared));
+			assert.deepStrictEqual(viewer.ofType("init")[0].contextSettings, settings);
+			assert.ok(await connection.handle({ type: "saveContextSettings", change: { cleaningTarget: 40, extra: true } }));
+			await waitFor(() => viewer.ofType("contextSettings").length === 1, "viewer's settings");
+			assert.strictEqual(viewer.ofType("contextSettings")[0].settings.cleaningTarget, 40);
+			assert.ok(!("extra" in settings), "unknown fields are dropped");
+			assert.strictEqual(current.webview.ofType("contextSettings").at(-1)?.settings.cleaningTarget, 40, "the window shows the change too");
+
+			assert.ok(await connection.handle({ type: "setFavoriteModel", modelId: "claude::smart", favorite: true }));
+			await waitFor(() => viewer.ofType("models").some(message => message.favoriteModels?.includes("claude::smart")), "viewer's star");
+			assert.strictEqual(await connection.handle({ type: "setToolsEnabled", names: ["read_file"], enabled: false }), false);
 		} finally {
 			connection.dispose();
 		}

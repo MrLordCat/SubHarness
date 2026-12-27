@@ -134,7 +134,7 @@ export interface RemotePong {
 
 /**
  * Commands a remote viewer may send, always applied to the chat it has open. Everything else acts on the
- * desktop (files, editors, attachments from disk) or on global settings (memory, tools, always-allow, sign-in).
+ * desktop (files, editors, attachments from disk) or on what a chat may do (memory, tools, always-allow, sign-in).
  * The web client shares this set, so a message it may not send (a draft, a session switch) never leaves the page.
  */
 export const REMOTE_VIEWER_COMMANDS: ReadonlySet<WebviewMessage["type"]> = new Set<WebviewMessage["type"]>([
@@ -143,6 +143,9 @@ export const REMOTE_VIEWER_COMMANDS: ReadonlySet<WebviewMessage["type"]> = new S
 	"renameSession", "keepChanges", "undoChanges", "compactChat",
 	// Files the viewer uploads itself (since 2.2.3); the window keeps them with its pasted files.
 	"pasteFiles",
+	// The context popup and the stars of the model picker (since 2.3.14). A window that takes them sends its
+	// contextSettings with `init`; without those the page offers neither.
+	"saveContextSettings", "setFavoriteModel",
 ]);
 
 const CHAT_ID = /^[A-Za-z0-9_-]{1,128}$/;

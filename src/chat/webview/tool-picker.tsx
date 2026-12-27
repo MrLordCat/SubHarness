@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "preact/hooks"
 import type { ChatApprovalKind, ChatToolGroup, ChatToolInfo } from "../shared/protocol";
 import { postMessage } from "./api";
 import { Icon } from "./icons";
-import { matchesQuery, popupPlacement, useDismiss, useKeepInView } from "./popup";
+import { matchesQuery, popupPlacement, touchScreen, useDismiss, useKeepInView } from "./popup";
 
 interface ToolPickerProps {
 	tools: ChatToolGroup[];
@@ -55,7 +55,7 @@ export function ToolPicker({ tools, alwaysAllowed, onSetToolsEnabled }: ToolPick
 	}
 
 	useEffect(() => {
-		if (open) {
+		if (open && !touchScreen()) {
 			searchRef.current?.focus();
 		}
 	}, [open]);

@@ -67,6 +67,14 @@ export function contextFraction(latestUsage: ChatUsage | undefined, models: Chat
 	return Math.min(1, promptTokens / (model.maxInputTokens + (model.maxOutputTokens ?? 0)));
 }
 
+/**
+ * Where a chat cleans itself: 90% of the model window (CONTEXT_CLEANING_TRIGGER_RATIO on the host) or the budget
+ * setting when that is lower. Undefined when cleaning is off or the window is unknown.
+ */
+export function cleaningCeiling(budget: number | undefined, windowTokens: number | undefined): number | undefined {
+	return budget && windowTokens ? Math.min(budget, Math.floor(windowTokens * 0.9)) : undefined;
+}
+
 /** "3%" beside the context ring. */
 export function formatFraction(fraction: number): string {
 	const percent = Math.round(fraction * 100);

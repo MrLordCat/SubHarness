@@ -11,11 +11,18 @@ import {
 } from "../context/provider-handoff";
 import type { ChatContextSettingsSource } from "./chat-controller";
 import { compactionModelSetting, COMPACTION_MODEL_SETTING } from "./compaction";
+import { CLEANING_TARGET_DEFAULT, CLEANING_TARGET_MAX, CLEANING_TARGET_MIN, CLEANING_TARGET_SETTING, resolveChatContextBudget, resolveCleaningTarget } from "./context-cleaning";
 
-const WATCHED = ["sharedContextLength", "sharedContextFollowCodex", "codexWorkingContextTarget", "providerSwitchContextTokens", COMPACTION_MODEL_SETTING];
+const WATCHED = ["sharedContextLength", "sharedContextFollowCodex", "codexWorkingContextTarget", "providerSwitchContextTokens", "chatContextBudget", CLEANING_TARGET_SETTING, COMPACTION_MODEL_SETTING];
 
 function clamp(value: number, minimum: number, maximum: number): number {
 	return Math.floor(Math.min(maximum, Math.max(minimum, value)));
+}
+
+/** What the setting stores for a target the user picked: nothing for the default. */
+export function cleaningTargetValue(percent: number): number | undefined {
+	const value = clamp(percent, CLEANING_TARGET_MIN, CLEANING_TARGET_MAX);
+	return value === CLEANING_TARGET_DEFAULT ? undefined : value;
 }
 
 /**
@@ -45,6 +52,10 @@ export function createChatContextSettingsSource(): ChatContextSettingsSource & v
 				switchTokens: resolveProviderSwitchContextTokens(config),
 				switchMin: SHARED_CONTEXT_MIN,
 				switchMax: SHARED_CONTEXT_MAX,
+				cleaningTarget: resolveCleaningTarget(config),
+				cleaningTargetMin: CLEANING_TARGET_MIN,
+				cleaningTargetMax: CLEANING_TARGET_MAX,
+				cleaningBudget: resolveChatContextBudget(config),
 				compactionModel: compactionModelSetting(config),
 			};
 		},
@@ -55,7 +66,8 @@ export function createChatContextSettingsSource(): ChatContextSettingsSource & v
 				...(change.shared === undefined ? [] : [config.update("sharedContextLength", clamp(change.shared, CODEX_WORKING_CONTEXT_MIN, SHARED_CONTEXT_MAX), global)]),
 				...(change.followCodex === undefined ? [] : [config.update("sharedContextFollowCodex", change.followCodex, global)]),
 				...(change.switchTokens === undefined ? [] : [config.update("providerSwitchContextTokens", clamp(change.switchTokens, SHARED_CONTEXT_MIN, SHARED_CONTEXT_MAX), global)]),
-				// The default is stored as no value, so the setting does not show as changed.
+				// Defaults are stored as no value, so the setting does not show as changed.
+				...(change.cleaningTarget === undefined ? [] : [config.update(CLEANING_TARGET_SETTING, cleaningTargetValue(change.cleaningTarget), global)]),
 				...(change.compactionModel === undefined ? [] : [config.update(COMPACTION_MODEL_SETTING, change.compactionModel.trim() || undefined, global)]),
 			]);
 		},

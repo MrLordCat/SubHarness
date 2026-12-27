@@ -239,6 +239,7 @@ export function createHarnessDemo(scene: string | null): HarnessDemo | undefined
 		contextSettings: {
 			shared: 475_000, sharedMin: 131_072, sharedMax: 1_048_576, followCodex: true, codexModel: "gpt-6.2-sol", codexWindow: 475_000,
 			switchTokens: 250_000, switchMin: 32_768, switchMax: 1_048_576, compactionModel: "",
+			cleaningTarget: 60, cleaningTargetMin: 20, cleaningTargetMax: 80, cleaningBudget: 1_048_576,
 		},
 		messages: [
 			{

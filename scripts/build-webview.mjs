@@ -32,6 +32,7 @@ const harnessOptions = harness ? {
 	entryPoints: {
 		harness: "src/chat/webview/harness.ts",
 		chat: "src/chat/webview/main.tsx",
+		remote: "src/chat/webview/harness-remote.tsx",
 	},
 	outdir: "artifacts/chat-harness",
 } : undefined;
@@ -58,6 +59,7 @@ const harnessHtml = `<!DOCTYPE html>
 async function buildHarnessPage() {
 	await mkdir("artifacts/chat-harness", { recursive: true });
 	await writeFile("artifacts/chat-harness/index.html", harnessHtml, "utf8");
+	await writeFile("artifacts/chat-harness/remote.html", harnessHtml.replace("chat.css", "remote.css").replace("chat.js", "remote.js"), "utf8");
 }
 
 try {

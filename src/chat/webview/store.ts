@@ -316,6 +316,11 @@ export class ChatStore {
 		this.listeners.forEach(listener => listener());
 	};
 
+	/** A window before 2.3.14 takes no stars from a phone or browser; it is told by the context settings it does not send. */
+	get canStarModels(): boolean {
+		return !this.remote || this.contextSettings !== undefined;
+	}
+
 	/** Shows the star at once; the host's next model list confirms it. */
 	setFavoriteModel = (modelId: string, favorite: boolean): void => {
 		const others = this.favoriteModels.filter(id => id !== modelId);

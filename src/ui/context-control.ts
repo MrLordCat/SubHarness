@@ -7,6 +7,8 @@ import {
 } from "../claude/claude-provider";
 import { CODEX_WORKING_CONTEXT_MIN } from "../codex/codex-provider";
 import type { CodexContextWindowSource, CodexFollowReason, CodexFollowTarget, CodexModelContextWindow } from "../codex/context-windows";
+import { CLEANING_TARGET_MAX, CLEANING_TARGET_MIN, CLEANING_TARGET_SETTING, resolveCleaningTarget } from "../chat/context-cleaning";
+import { cleaningTargetValue } from "../chat/context-settings";
 import { CONFIG_SECTION } from "../constants";
 import {
 	getFollowedCodexContext,
@@ -59,6 +61,8 @@ export interface ContextControlState {
 	providerSwitchTarget: number;
 	providerSwitchMinimum: number;
 	providerSwitchMaximum: number;
+	/** Percent of the ceiling a chat keeps after a cleaning. */
+	cleaningTarget: number;
 }
 
 const PROVIDER_SWITCH_MIN = 32_768;
@@ -137,6 +141,7 @@ export function resolveContextControlState(
 		providerSwitchTarget: resolveProviderSwitchContextTokens(configuration),
 		providerSwitchMinimum: PROVIDER_SWITCH_MIN,
 		providerSwitchMaximum: PROVIDER_SWITCH_MAX,
+		cleaningTarget: resolveCleaningTarget(configuration),
 	};
 }
 
@@ -207,6 +212,12 @@ export function registerContextControlCommand(
 				current.providerSwitchMaximum,
 				current.providerSwitchTarget
 			);
+			const cleaningTarget = clampInteger(
+				(message as { cleaningTarget?: unknown }).cleaningTarget,
+				CLEANING_TARGET_MIN,
+				CLEANING_TARGET_MAX,
+				current.cleaningTarget
+			);
 			await Promise.all([
 				// Following Codex keeps the stored slider value for when the toggle is turned off.
 				...(followCodex ? [] : [config.update("sharedContextLength", sharedTarget, vscode.ConfigurationTarget.Global)]),
@@ -214,6 +225,7 @@ export function registerContextControlCommand(
 				config.update("deepSeekContextLength", deepSeekContextTarget, vscode.ConfigurationTarget.Global),
 				config.update("deepSeekDefaultMaxOutputTokens", deepSeekMaxOutputTarget, vscode.ConfigurationTarget.Global),
 				config.update("providerSwitchContextTokens", providerSwitchTarget, vscode.ConfigurationTarget.Global),
+				...(cleaningTarget !== current.cleaningTarget ? [config.update(CLEANING_TARGET_SETTING, cleaningTargetValue(cleaningTarget), vscode.ConfigurationTarget.Global)] : []),
 			]);
 			refresh();
 			const saved = currentState();
@@ -322,6 +334,12 @@ export function renderContextControl(webview: vscode.Webview, state: ContextCont
 		<p>Maximum estimated input tokens, tool schemas included, that a model receives when it takes over a chat from another model. Only the newest turns that fit are transferred; older turns stay in the shared transcript. Claude resume recovery keeps its own, stricter limit.</p>
 	</section>
 	<section class="card">
+		<div class="row"><h2>Kept after a context cleaning</h2><span class="value" id="cleaningValue"></span></div>
+		<input id="cleaningTarget" type="range" min="${CLEANING_TARGET_MIN}" max="${CLEANING_TARGET_MAX}" step="5" value="${state.cleaningTarget}">
+		<div class="bounds"><span>${CLEANING_TARGET_MIN}%</span><span>${CLEANING_TARGET_MAX}%</span></div>
+		<p>A chat cleans its history when a request would fill 90% of the model's window, or llamacpp.chatContextBudget when that is lower, and keeps this share of that ceiling. Lower values summarize more and clean less often.</p>
+	</section>
+	<section class="card">
 		<div class="row"><h2>DeepSeek context</h2><span class="value" id="deepSeekContextValue"></span></div>
 		<input id="deepSeekContext" type="range" min="${state.deepSeekContextMinimum}" max="${state.deepSeekContextMaximum}" step="1024" value="${state.deepSeekContextTarget}">
 		<div class="bounds"><span>${formatTokenCount(state.deepSeekContextMinimum)}</span><span>${formatTokenCount(state.deepSeekContextMaximum)}</span></div>
@@ -341,6 +359,7 @@ export function renderContextControl(webview: vscode.Webview, state: ContextCont
 		const deepSeekContext = document.getElementById('deepSeekContext');
 		const deepSeekOutput = document.getElementById('deepSeekOutput');
 		const providerSwitch = document.getElementById('providerSwitch');
+		const cleaningTarget = document.getElementById('cleaningTarget');
 		const compact = value => value >= 1000000 ? (value / 1000000).toFixed(2).replace(/\\.00$/, '') + 'M' : (value / 1000).toFixed(1).replace(/\\.0$/, '') + 'k';
 		let codexMaximum = ${state.codexMaximum};
 		const claudeMinimum = ${state.claudeMinimum}, claudeMaximum = ${state.claudeMaximum};
@@ -358,6 +377,7 @@ export function renderContextControl(webview: vscode.Webview, state: ContextCont
 			const value = Number(shared.value);
 			document.getElementById('sharedValue').textContent = compact(value);
 			document.getElementById('switchValue').textContent = compact(Number(providerSwitch.value));
+			document.getElementById('cleaningValue').textContent = cleaningTarget.value + '%';
 			document.getElementById('effective').textContent = 'Effective: Codex ' + compact(Math.min(value, codexMaximum))
 				+ ' (${CODEX_WINDOW_SOURCE_LABELS[state.codexMaximumSource]} window ' + compact(codexMaximum) + ') · Claude '
 				+ compact(Math.min(claudeMaximum, Math.max(claudeMinimum, value))) + ' (bounds ' + compact(claudeMinimum) + '–' + compact(claudeMaximum)
@@ -375,7 +395,8 @@ export function renderContextControl(webview: vscode.Webview, state: ContextCont
 		deepSeekContext.addEventListener('input', update);
 		deepSeekOutput.addEventListener('input', update);
 		providerSwitch.addEventListener('input', update);
-		document.getElementById('save').addEventListener('click', () => vscode.postMessage({ type: 'save', followCodex: followCodex.checked, sharedTarget: manualTarget, providerSwitchTarget: Number(providerSwitch.value), deepSeekContextTarget: Number(deepSeekContext.value), deepSeekMaxOutputTarget: Number(deepSeekOutput.value) }));
+		cleaningTarget.addEventListener('input', update);
+		document.getElementById('save').addEventListener('click', () => vscode.postMessage({ type: 'save', followCodex: followCodex.checked, sharedTarget: manualTarget, providerSwitchTarget: Number(providerSwitch.value), cleaningTarget: Number(cleaningTarget.value), deepSeekContextTarget: Number(deepSeekContext.value), deepSeekMaxOutputTarget: Number(deepSeekOutput.value) }));
 		window.addEventListener('message', event => {
 			if (event.data?.type === 'saved') document.getElementById('status').textContent = 'Saved';
 			if (event.data?.type === 'followed') {

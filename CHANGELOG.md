@@ -1,7 +1,29 @@
 # Changelog
 
-## Unreleased
+## 2.3.14 - 2026-12-27
 
+- Added: **Keep after cleaning** in the context popup and on the Provider
+  Context page (`llamacpp.chat.cleaningTarget`, 20 to 80%, 60 by default) sets
+  how much of the context a self-cleaning keeps. The popup also has **Compact
+  now**.
+- Added: a phone or browser can change the context settings and star models.
+  The window must run this version.
+- Changed: on a phone the model, thinking, limits and context popups are
+  sheets as wide as the screen with larger targets, and the limit always shows
+  its number. The Tools button, which had no effect there, is gone.
+- Changed: on a touch screen Enter starts a new line; the Send button sends.
+- Changed: the model picker switches between **Starred** and **All** at the
+  top, shows each model's context window and a bar for each provider's limit,
+  and no longer raises the keyboard of a phone when it opens.
+- Changed: the limits popup lists the chat's own subscription first.
+- Fixed: a cleaning in the middle of an answer did not reach Claude and Codex.
+  The chat showed "Context cleaned 428k → 168k", but the running session went
+  on with the full history until Claude compacted it by itself to a few
+  thousand tokens. The cleaned history now starts a new session at once.
+- Changed: Claude and Codex keep about 60% of the ceiling after a cleaning, as
+  documented, instead of at most 175,000 estimated tokens.
+- Fixed: after a window reload the saved session of an added Claude account was
+  never found, so the chat went on with a shortened history.
 - Changed: a `run_checks` call reads "Ran checks: compile, test" in the chat
   instead of its raw arguments.
 - Docs: new README screenshots with sample data, taken by

@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
+import { readdir, readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -305,14 +306,41 @@ export function classifyClaudeResumeBoundary(
  * `tool_use` is not a safe place to append a new user turn, even when its
  * base transcript file exists.
  */
+/**
+ * The messages of a session saved under another account's CLAUDE_CONFIG_DIR. The SDK's getSessionMessages looks only
+ * in this process's own config folder, so it reports every session of an added account as missing.
+ */
+async function readClaudeSessionMessages(configDir: string, sessionId: string): Promise<Record<string, unknown>[]> {
+	const projects = path.join(configDir, "projects");
+	for (const project of await readdir(projects)) {
+		let text: string;
+		try {
+			text = await readFile(path.join(projects, project, `${path.basename(sessionId)}.jsonl`), "utf8");
+		} catch {
+			continue;
+		}
+		return text.split("\n").flatMap(line => {
+			try {
+				const entry = asRecord(JSON.parse(line));
+				return (entry.type === "user" || entry.type === "assistant") && entry.isSidechain !== true ? [entry] : [];
+			} catch {
+				return [];
+			}
+		});
+	}
+	return [];
+}
+
 export async function validatePersistedClaudeSession(
 	sessionId: string,
 	cwd: string,
-	resumeSessionAt?: string
+	resumeSessionAt?: string,
+	configDir?: string
 ): Promise<ClaudePersistedSessionValidation> {
 	try {
-		const sdk = await import("@anthropic-ai/claude-agent-sdk");
-		const messages = await sdk.getSessionMessages(sessionId, { dir: cwd, limit: 10_000 });
+		const messages: readonly unknown[] = configDir
+			? await readClaudeSessionMessages(configDir, sessionId)
+			: await (await import("@anthropic-ai/claude-agent-sdk")).getSessionMessages(sessionId, { dir: cwd, limit: 10_000 });
 		if (messages.length === 0) {
 			return { exists: false, resumeBoundaryValid: false, reason: "session_missing" };
 		}

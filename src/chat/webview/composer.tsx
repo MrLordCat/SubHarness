@@ -20,6 +20,7 @@ import { ContextIndicator } from "./context-popup";
 import { formatQuotaExhausted, parseUriList, type CacheHitLabel } from "./format";
 import { Icon } from "./icons";
 import { ModelPicker } from "./model-picker";
+import { touchScreen } from "./popup";
 import { readPastedFiles } from "./pasted-files";
 import { QuotaIndicator } from "./quota-indicator";
 import { ThinkingPicker } from "./thinking-picker";
@@ -70,7 +71,8 @@ interface ComposerProps {
 	onSetFavoriteModel?: (modelId: string, favorite: boolean) => void;
 	onSelectThinking: (value: string) => void;
 	onRefreshQuota: () => void;
-	onSetToolsEnabled: (names: string[], enabled: boolean) => void;
+	/** Absent on a phone or browser: the window takes tool choices only from its own view, so no Tools button shows. */
+	onSetToolsEnabled?: (names: string[], enabled: boolean) => void;
 	onPickAttachments: () => void;
 	onAddAttachments: (uris: string[]) => void;
 	/** What `/` at the start of the message offers; absent in the editor of a sent message. */
@@ -290,6 +292,7 @@ export function Composer({
 	const selectedModel = selectedGroup?.models.find(model => model.id === selectedModelId);
 	const selectedQuota = selectedGroup === undefined ? undefined : quota.find(entry => entry.provider === selectedGroup.provider);
 	const quotaWarning = onCancel === undefined && selectedQuota ? formatQuotaExhausted(selectedQuota, Date.now()) : undefined;
+	const compactCommand = commands?.find(command => command.name === "compact");
 	const submit = () => {
 		if (!canSend) {
 			return;
@@ -306,7 +309,7 @@ export function Composer({
 		setText("");
 		sentAt.current = Date.now();
 		// Send gives its place to Stop, so the focus goes on in the text; on a phone that would raise the keyboard.
-		if (!window.matchMedia("(hover: none)").matches) {
+		if (!touchScreen()) {
 			textareaRef.current?.focus();
 		}
 	};
@@ -347,6 +350,10 @@ export function Composer({
 			return;
 		}
 		if (event.key !== "Enter" || event.shiftKey || event.isComposing) {
+			return;
+		}
+		// An on-screen keyboard has no Shift+Enter: there Enter starts a new line and the button sends.
+		if (touchScreen() && !event.ctrlKey && !event.metaKey) {
 			return;
 		}
 		if (run.running && onCancel) {
@@ -426,6 +433,7 @@ export function Composer({
 					rows={1}
 					placeholder={placeholder ?? (run.running && !onCancel ? "Add a message for the running agent…" : "Ask anything…")}
 					value={text}
+					enterkeyhint={touchScreen() ? "enter" : "send"}
 					{...menu.inputProps}
 					onInput={event => {
 						setText(event.currentTarget.value);
@@ -462,7 +470,7 @@ export function Composer({
 						{selectedModel?.thinking
 							? <ThinkingPicker thinking={selectedModel.thinking} selected={selectedThinking} onSelect={onSelectThinking} />
 							: null}
-						<ToolPicker tools={tools} alwaysAllowed={alwaysAllowed ?? []} onSetToolsEnabled={onSetToolsEnabled} />
+						{onSetToolsEnabled ? <ToolPicker tools={tools} alwaysAllowed={alwaysAllowed ?? []} onSetToolsEnabled={onSetToolsEnabled} /> : null}
 					</div>
 					{/* Status and buttons wrap together: on a second line the status starts left and the buttons stay right. */}
 					<div class="composer-actions">
@@ -472,7 +480,11 @@ export function Composer({
 							{cache?.level === "low" ? (
 								<span class="cache-indicator cache-low" role="img" aria-label={cache.title} title={cache.title}><Icon name="bolt" size={13} /><span class="composer-wide">{cache.text}</span></span>
 							) : null}
-							<ContextIndicator context={context} cache={cache} fraction={contextFraction} title={contextTitle} settings={contextSettings} models={models} />
+							<ContextIndicator context={context} cache={cache} fraction={contextFraction} title={contextTitle} settings={contextSettings} models={models}
+								windowTokens={selectedModel && selectedModel.maxInputTokens > 0 ? selectedModel.maxInputTokens + (selectedModel.maxOutputTokens ?? 0) : undefined}
+								compact={compactCommand}
+								onCompact={() => onCommand?.("compact")}
+							/>
 						</div>
 						<div class="composer-buttons">
 							{canStop ? (
