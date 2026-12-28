@@ -60,6 +60,7 @@ suite("Chat prompt instructions", () => {
 		const bullets = BASE_CHAT_INSTRUCTIONS.split("\n").slice(1);
 		assert.ok(bullets.length >= 7 && bullets.every(line => line.startsWith("- ")));
 		assert.ok(BASE_CHAT_INSTRUCTIONS.includes("<userRequest>"));
+		assert.match(BASE_CHAT_INSTRUCTIONS, /independent reads and searches together.*read_file files/);
 	});
 
 	test("lists workspace folders and omits the shell line when it is unknown", async () => {

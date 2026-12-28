@@ -5,8 +5,9 @@ import { createRequire } from "node:module";
 import * as os from "node:os";
 import * as path from "node:path";
 import * as vscode from "vscode";
+import { awakeTimeout } from "../awake-timeout";
 import { PendingToolRegistry } from "../tools/delegated-turn-state";
-import { z, type ZodType } from "zod";
+import type { ZodType } from "zod";
 
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import type {
@@ -382,7 +383,7 @@ interface ActiveTurn {
 	resolve: () => void;
 	reject: (error: Error) => void;
 	cancellation: vscode.Disposable;
-	timeout: NodeJS.Timeout;
+	timeout: { cancel(): void };
 	toolSettleTimer?: NodeJS.Timeout;
 	settled: boolean;
 	partialTextSeen: boolean;
@@ -836,14 +837,7 @@ export class ClaudeAgentSession implements vscode.Disposable {
 		const mcpTools = this.options.tools.map((definition, index) => {
 			const mcpName = createMcpToolName(definition.name, index);
 			this.toolsByClaudeName.set(`mcp__vscode__${mcpName}`, definition);
-			const schema = createZodShape(definition.inputSchema);
-			return sdk.tool(
-				mcpName,
-				createToolDescription(definition),
-				schema,
-				async args => this.delegateTool(definition.name, asRecord(args)),
-				{ alwaysLoad: isCoreTool(definition.name) }
-			);
+			return createClaudeMcpTool(sdk, definition, mcpName, args => this.delegateTool(definition.name, args));
 		});
 		const vscodeServer = sdk.createSdkMcpServer({
 			name: "vscode",
@@ -925,7 +919,7 @@ export class ClaudeAgentSession implements vscode.Disposable {
 				this.failActiveTurn(new vscode.CancellationError(), "cancelled");
 				void this.interrupt();
 			});
-			const timeout = setTimeout(() => {
+			const timeout = awakeTimeout(() => {
 				this.failActiveTurn(new Error("Claude produced no completed response for 300 seconds"), "timed_out");
 				void this.interrupt();
 			}, CLAUDE_ACTIVE_TURN_TIMEOUT_MS);
@@ -1456,8 +1450,8 @@ export class ClaudeAgentSession implements vscode.Disposable {
 		if (!active) {
 			return;
 		}
-		clearTimeout(active.timeout);
-		active.timeout = setTimeout(() => {
+		active.timeout.cancel();
+		active.timeout = awakeTimeout(() => {
 			// While VS Code runs delegated tools the SDK stays silent by design;
 			// the model can also think (xhigh) for minutes before its first token.
 			// Neither is a hang: only fail when the model itself is idle AND no
@@ -1539,7 +1533,7 @@ export class ClaudeAgentSession implements vscode.Disposable {
 			return undefined;
 		}
 		active.settled = true;
-		clearTimeout(active.timeout);
+		active.timeout.cancel();
 		clearTimeout(active.toolSettleTimer);
 		active.cancellation.dispose();
 		this.lastTurnProducedOutput = active.reportedTextChars > 0
@@ -1569,6 +1563,17 @@ function createMcpToolName(name: string, index: number): string {
 	return normalized || `vscode_tool_${index}`;
 }
 
+/** Build the same MCP definition used by the session, including its concurrency annotation. */
+export function createClaudeMcpTool(
+	sdk: typeof import("@anthropic-ai/claude-agent-sdk", { with: { "resolution-mode": "import" } }),
+	definition: vscode.LanguageModelChatTool,
+	name: string,
+	handler: (args: Record<string, unknown>) => Promise<CallToolResult>
+) {
+	return sdk.tool(name, createToolDescription(definition), createZodShape(definition.inputSchema),
+		async args => handler(asRecord(args)), claudeToolOptions(definition));
+}
+
 function createToolDescription(tool: vscode.LanguageModelChatTool): string {
 	const schema = tool.inputSchema && typeof tool.inputSchema === "object"
 		? `\nInput schema: ${JSON.stringify(tool.inputSchema)}`
@@ -1588,29 +1593,43 @@ function createZodShape(schema: object | undefined): Record<string, ZodType> {
 	return shape;
 }
 
+type Zod = typeof import("zod");
+let zodModule: Zod | undefined;
+
+/** Loaded with the first Claude session: it takes about 50 ms, which every start of VS Code would pay otherwise. */
+function zod(): Zod["z"] {
+	zodModule ??= createRequire(__filename)("zod") as Zod;
+	return zodModule.z;
+}
+
 function zodForSchema(schema: Record<string, unknown>): ZodType {
 	let validator: ZodType;
 	if (Array.isArray(schema.enum) && schema.enum.length > 0) {
 		const enumValues = schema.enum;
-		validator = z.unknown().refine(value => enumValues.includes(value), {
+		validator = zod().unknown().refine(value => enumValues.includes(value), {
 			message: `Expected one of: ${enumValues.map(value => JSON.stringify(value)).join(", ")}`,
 		});
 	} else if (schema.type === "string") {
-		validator = z.string();
+		validator = zod().string();
 	} else if (schema.type === "number") {
-		validator = z.number();
+		validator = zod().number();
 	} else if (schema.type === "integer") {
-		validator = z.number().int();
+		validator = zod().number().int();
 	} else if (schema.type === "boolean") {
-		validator = z.boolean();
+		validator = zod().boolean();
 	} else if (schema.type === "array") {
-		validator = z.array(zodForSchema(asRecord(schema.items)));
+		validator = zod().array(zodForSchema(asRecord(schema.items)));
 	} else if (schema.type === "object" || schema.properties) {
-		validator = z.object(createZodShape(schema));
+		validator = zod().object(createZodShape(schema));
 	} else {
-		validator = z.unknown();
+		validator = zod().unknown();
 	}
 	return typeof schema.description === "string" ? validator.describe(schema.description) : validator;
+}
+
+/** Only tools explicitly marked safe may run concurrently in the SDK. */
+export function claudeToolOptions(tool: vscode.LanguageModelChatTool): { alwaysLoad: boolean; annotations?: { readOnlyHint: true } } {
+	return { alwaysLoad: isCoreTool(tool.name), ...((tool as { parallel?: boolean }).parallel === true ? { annotations: { readOnlyHint: true } } : {}) };
 }
 
 function isCoreTool(name: string): boolean {

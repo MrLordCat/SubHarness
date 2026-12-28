@@ -48,6 +48,16 @@ export interface ChatProviderRegistration {
  */
 const CATALOG_REUSE_MS = 3_000;
 /**
+ * A change of one provider leaves the catalogs of the others valid: they are reused this long. At startup every
+ * provider reports several changes within seconds, and each used to re-read all of them.
+ */
+const PROVIDER_REUSE_MS = 20_000;
+/**
+ * The first change is announced at once, the ones that follow within this time together: each announcement makes
+ * VS Code and the chat read the catalog.
+ */
+const CHANGE_ANNOUNCE_MS = 300;
+/**
  * A provider whose catalog read fails keeps its last catalog this long, so one failed read
  * (a timeout, a file being rewritten) does not empty the model picker and the favorites.
  */
@@ -83,6 +93,10 @@ export class ProviderRegistry implements vscode.Disposable {
 	private readonly owners = new Map<string, ChatProviderRegistration>();
 	private readonly subscriptions: vscode.Disposable[];
 	private readonly catalogs = new Map<boolean, CatalogEntry>();
+	/** Each provider's last answer, until that provider reports a change. */
+	private readonly providerCatalogs = new Map<ChatProviderRegistration, { silent: boolean; at: number; models: readonly vscode.LanguageModelChatInformation[] }>();
+	private announcing: NodeJS.Timeout | undefined;
+	private announceAgain = false;
 	private readonly health = new Map<ChatProviderRegistration, ProviderCatalogHealth>();
 	private readonly log?: (event: string, data: Record<string, unknown>) => void;
 	private readonly now: () => number;
@@ -110,11 +124,26 @@ export class ProviderRegistry implements vscode.Disposable {
 		this.subscriptions = registrations.flatMap(registration => {
 			const listener = registration.provider.onDidChangeLanguageModelChatInformation?.(() => {
 				for (const [id, owner] of this.owners) { if (owner === registration) { this.owners.delete(id); } }
-				this.generation++; this.catalogs.clear();
-				this.changed.fire();
+				this.generation++; this.catalogs.clear(); this.providerCatalogs.delete(registration);
+				this.announce();
 			});
 			return listener ? [listener] : [];
 		});
+	}
+
+	private announce(): void {
+		if (this.announcing) {
+			this.announceAgain = true;
+			return;
+		}
+		this.announcing = setTimeout(() => {
+			this.announcing = undefined;
+			if (this.announceAgain) {
+				this.announceAgain = false;
+				this.announce();
+			}
+		}, CHANGE_ANNOUNCE_MS);
+		this.changed.fire();
 	}
 
 	async models(options: { silent: boolean }, token: vscode.CancellationToken): Promise<vscode.LanguageModelChatInformation[]> {
@@ -140,26 +169,54 @@ export class ProviderRegistry implements vscode.Disposable {
 
 	private async loadModels(options: { silent: boolean }): Promise<vscode.LanguageModelChatInformation[]> {
 		const source = new vscode.CancellationTokenSource();
+		const generation = this.generation;
 		try {
 			const results = await Promise.allSettled(this.registrations.map(async registration => ({
-				registration, models: await registration.provider.provideLanguageModelChatInformation(options, source.token) ?? [],
+				registration, models: await this.readProvider(registration, options, source.token),
 			})));
+			// After a change during the reads a newer load decides what is remembered.
+			const current = generation === this.generation;
 			const models = new Map<string, vscode.LanguageModelChatInformation>();
 			const owners = new Map<string, ChatProviderRegistration>();
 			for (const [index, result] of results.entries()) {
 				const registration = this.registrations[index];
 				const catalog = result.status === "fulfilled"
-					? this.recordCatalog(registration, result.value.models)
+					? current ? this.recordCatalog(registration, result.value.models) : result.value.models
 					: this.fallbackCatalog(registration, result.reason);
 				for (const model of catalog) {
 					if (owners.has(model.id) && owners.get(model.id) !== registration) { throw new Error(`Model has multiple provider owners: ${model.id}`); }
 					owners.set(model.id, registration); models.set(model.id, model);
 				}
 			}
-			this.owners.clear(); for (const [id, owner] of owners) { this.owners.set(id, owner); }
+			if (current) {
+				this.owners.clear();
+				for (const [id, owner] of owners) { this.owners.set(id, owner); }
+			}
 			return [...models.values()].sort((a, b) => a.name.localeCompare(b.name));
 		} finally {
 			source.dispose();
+		}
+	}
+
+	private async readProvider(
+		registration: ChatProviderRegistration, options: { silent: boolean }, token: vscode.CancellationToken
+	): Promise<readonly vscode.LanguageModelChatInformation[]> {
+		const silent = options.silent === true;
+		const known = this.providerCatalogs.get(registration);
+		if (known && known.silent === silent && this.now() - known.at < PROVIDER_REUSE_MS) {
+			return known.models;
+		}
+		let changed = false;
+		// A change during the read makes its answer old before it is stored.
+		const listener = registration.provider.onDidChangeLanguageModelChatInformation?.(() => { changed = true; });
+		try {
+			const models = await registration.provider.provideLanguageModelChatInformation(options, token) ?? [];
+			if (!changed && listener) {
+				this.providerCatalogs.set(registration, { silent, at: this.now(), models });
+			}
+			return models;
+		} finally {
+			listener?.dispose();
 		}
 	}
 
@@ -217,7 +274,7 @@ export class ProviderRegistry implements vscode.Disposable {
 		await Promise.allSettled(this.registrations.map(async registration => registration.abandonConversation?.(conversationId)));
 	}
 
-	dispose(): void { for (const subscription of this.subscriptions) { subscription.dispose(); } this.owners.clear(); this.catalogs.clear(); this.health.clear(); this.changed.dispose(); }
+	dispose(): void { clearTimeout(this.announcing); for (const subscription of this.subscriptions) { subscription.dispose(); } this.owners.clear(); this.providerCatalogs.clear(); this.catalogs.clear(); this.health.clear(); this.changed.dispose(); }
 }
 
 function raceCancellation<T>(promise: Promise<T>, token: vscode.CancellationToken): Promise<T> {

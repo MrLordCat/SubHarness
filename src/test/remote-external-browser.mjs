@@ -1,6 +1,6 @@
 // Optional real-browser smoke test: node src/test/remote-external-browser.mjs
 // Bundles the actual Shell with an in-memory client; it never contacts a relay.
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import console from "node:console";
 import process from "node:process";
 import { clearTimeout, setTimeout } from "node:timers";
@@ -10,6 +10,18 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { build } from "esbuild";
+
+// Node 20.10–21 expose WebSocket behind this flag; the test adds no browser-driver dependency.
+if (!globalThis.WebSocket) {
+	const flag = "--experimental-websocket";
+	if (!process.allowedNodeEnvironmentFlags.has(flag) || process.execArgv.includes(flag)) {
+		throw new Error("The touch browser test needs Node 20.10 or later with WebSocket support.");
+	}
+	const args = [...process.execArgv.filter(arg => arg !== "--no-experimental-websocket"), flag, ...process.argv.slice(1)];
+	const child = spawnSync(process.execPath, args, { stdio: "inherit" });
+	if (child.error) { throw child.error; }
+	process.exit(child.status ?? 1);
+}
 
 const fixture = String.raw`
 import "./src/remote-web/vscode-shim";
@@ -41,11 +53,15 @@ const machine = { deviceId: "device", name: "Machine", online: true, projects: [
 let hold = external;
 let failNext = false;
 let createdCount = 0;
+let directoryRefreshes = 0;
+let accountRefreshes = 0;
+let reconnects = 0;
 let held = [];
-const connection = { state: { kind: "online", endpointId: "relay-1", deviceState: "trusted", relayProtocol: 1, serverTime: 0 }, reconnectNow() {} };
+const connection = { state: { kind: "online", endpointId: "relay-1", deviceState: "trusted", relayProtocol: 1, serverTime: 0 }, reconnectNow() { reconnects++; } };
 const directory = {
   current: { selfState: "trusted", devices: [] }, pendingOnRefresh: false,
   async refresh() {
+    directoryRefreshes++;
     if (this.pendingOnRefresh) { this.pendingOnRefresh = false; this.current = { selfState: "pending", devices: [] }; emit(); }
     return this.current;
   },
@@ -62,7 +78,7 @@ const init = id => ({
     thinking: { levels: [{ value: "low", label: "Low" }, { value: "high", label: "High" }], default: "low" } }] }],
   selectedModelId: "model", selectedThinking: "low",
   tools: [{ id: "tools", label: "Tools", tools: Array.from({ length: 77 }, (_, i) => ({ name: "tool" + i, description: "Tool", enabled: i < 44 })) }],
-  approvals: [], changes: { files: [], sinceTurn: [] }, quota: [{ provider: "Claude 1", windows: [{ label: "5h", percent: 0 }] }],
+  approvals: [], changes: { files: [{ id: "change", path: "src/phone.css", status: "modified", additions: 12, deletions: 3 }], sinceTurn: [{ turn: 1, files: 1 }] }, quota: [{ provider: "Claude 1", windows: [{ label: "5h", percent: 0 }] }],
   activity: [], run: { running: false }, favoriteModels: ["model"],
   contextSettings: { shared: 258400, sharedMin: 131072, sharedMax: 1048576, followCodex: false, switchTokens: 250000, switchMin: 32768, switchMax: 1048576,
     cleaningTarget: 60, cleaningTargetMin: 20, cleaningTargetMax: 80, cleaningBudget: 1048576, compactionModel: "" },
@@ -79,6 +95,7 @@ const account = {
   machines: [machine],
   project(ref) { return this.machines.flatMap(item => item.projects).find(item => item.ref === ref); },
   refresh() {
+    accountRefreshes++;
     if (failNext) { failNext = false; return Promise.reject(new Error("private-error")); }
     return hold ? new Promise(resolve => held.push(resolve)) : Promise.resolve();
   },
@@ -121,11 +138,16 @@ async function checkPhoneChatLayout() {
     "chat title is not above the project line beside Back");
   assert(contextLine.bottom <= headerBox.bottom, "project line is outside the header");
   const pane = document.querySelector(".remote-split-chat").getBoundingClientRect();
-  const composer = document.querySelector(".chat-root > .composer").getBoundingClientRect();
-  const box = document.querySelector(".chat-root > .composer .composer-box");
+  const composer = document.querySelector(".chat-dock > .composer").getBoundingClientRect();
+  const box = document.querySelector(".chat-dock > .composer .composer-box");
   assert(Math.abs(composer.left - pane.left) < 1 && Math.abs(composer.right - pane.right) < 1,
     "composer does not reach the edges");
   assert(parseFloat(getComputedStyle(box).borderLeftWidth) === 0, "composer has an outer frame");
+  const panel = document.querySelector(".chat-dock > .changes-panel");
+  const panelBox = panel.getBoundingClientRect();
+  assert(panelBox.left === composer.left && panelBox.right === composer.right && Math.abs(panelBox.bottom - composer.top) < 1 &&
+    parseFloat(getComputedStyle(panel).borderLeftWidth) === 0, "the changed files are not a row of the input's sheet");
+  assert(panel.querySelector(".changes-keep").getBoundingClientRect().height >= 32, "Keep is too small for a finger");
   const message = document.querySelector(".chat-message:has(.msg-assistant)");
   const messageStyle = getComputedStyle(message);
   assert(message.getBoundingClientRect().width === pane.width && parseFloat(messageStyle.paddingLeft) === 8 &&
@@ -133,7 +155,7 @@ async function checkPhoneChatLayout() {
   assert(getComputedStyle(message.querySelector(".md")).fontSize === getComputedStyle(document.querySelector(".chat-root")).fontSize,
     "message font size changed");
   assert(parseFloat(getComputedStyle(document.querySelector(".user-bubble")).borderLeftWidth) === 0, "user message has an outer frame");
-  const row = document.querySelector(".chat-root > .composer .composer-row").getBoundingClientRect();
+  const row = document.querySelector(".chat-dock > .composer .composer-row").getBoundingClientRect();
   assert(row.height <= 36, "composer controls take more than one row");
   for (const selector of [".model-picker", ".thinking-picker", ".quota-chip .composer-wide", ".quota-picker", ".context-indicator", ".composer-buttons", ".user-copy"]) {
     const element = document.querySelector(selector);
@@ -293,7 +315,219 @@ async function run() {
   assert(!stockSeen, "stock list flashed");
   return "loading, full-width chat, link, reconnect, drafts, Back, refresh races/errors, create, empty, recovery";
 }
-run().then(result => { document.body.dataset.testResult = "pass"; document.getElementById("result").textContent = result; },
+async function runTouch() {
+  await wait(() => typeof window.dispatchTouch === "function", "CDP touch bridge");
+  const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
+  const touch = async (selector, dx, dy, duration = 350, options = {}) => {
+    const element = document.querySelector(selector);
+    assert(element, "missing touch target " + selector);
+    const rect = element.getBoundingClientRect();
+    const x = Math.round(rect.left + Math.min(35, rect.width / 2));
+    const y = Math.round(rect.top + (options.offsetY ?? Math.min(20, rect.height / 2)));
+    await new Promise((resolve, reject) => {
+      window.touchFinished = error => error ? reject(new Error(error)) : resolve();
+      window.dispatchTouch(JSON.stringify({ x, y, dx, dy, duration, mode: options.mode }));
+    });
+    await pause(240);
+  };
+  if (external) {
+    await wait(() => bridge.getSnapshot().catalogStatus === "loading", "touch catalog");
+    release();
+    await wait(() => bridge.getSnapshot().catalogStatus === "ready", "touch catalog ready");
+  } else {
+    await wait(() => visible(".remote-split-list .remote-chat"), "touch standalone list");
+    await touch(".remote-machine-name", 0, 40);
+    assert(directoryRefreshes === 0 && accountRefreshes === 0, "short pull refreshed");
+    hold = true;
+    const pendingPull = touch(".remote-machine-name", 0, 150);
+    await wait(() => held.length === 1, "pending list refresh");
+    assert(document.querySelector(".remote-pull-refresh").getBoundingClientRect().height > 0, "refresh spinner hidden while loading");
+    release();
+    await pendingPull;
+    await wait(() => directoryRefreshes === 1 && accountRefreshes === 1, "list refresh");
+    connection.state = { kind: "waiting", retryAt: Date.now() + 10000, reason: "offline", attempt: 1 };
+    emit();
+    await wait(() => document.querySelector(".remote-card p"), "offline list");
+    await touch(".remote-card p", 0, 150);
+    assert(reconnects === 1, "offline pull did not reconnect");
+    assert(document.querySelector(".remote-pull-refresh").getBoundingClientRect().height > 0, "reconnect spinner hidden while waiting");
+    connection.state = { kind: "online", endpointId: "relay-1", deviceState: "trusted", relayProtocol: 1, serverTime: 0 };
+    emit();
+    await wait(() => visible(".remote-split-list .remote-chat"), "list restored");
+    await pause(450);
+  }
+  const open = async () => {
+    if (external) assert(bridge.openChat(chatHandle(project.ref, "a")), "touch open");
+    else document.querySelector(".remote-split-list .remote-chat").click();
+    await wait(() => document.querySelector(".composer textarea"), "touch chat");
+    await pause(240);
+  };
+  const chatClosed = () => external ? screen() === "empty" : visible(".remote-split-list .remote-chat");
+  await open();
+  const flickEvents = [];
+  const recordFlick = event => flickEvents.push({ type: event.type, time: Math.round(event.timeStamp),
+    x: event.changedTouches[0]?.clientX, prevented: event.defaultPrevented });
+  for (const type of ["touchstart", "touchmove", "touchend", "touchcancel"]) { document.addEventListener(type, recordFlick, { passive: true }); }
+  await touch(".msg-assistant", 105, 0, 35, { mode: "flick" });
+  for (const type of ["touchstart", "touchmove", "touchend", "touchcancel"]) { document.removeEventListener(type, recordFlick); }
+  assert(chatClosed(), "fast flick did not go back: " + JSON.stringify(flickEvents));
+  if (!external) assert(getComputedStyle(document.querySelector(".remote-split-list")).animationName === "none", "list replayed its entry animation after swipe");
+  await open();
+  window.closeDuringTouch = () => {
+    if (external) bridge.closeChat();
+    else document.querySelector(".remote-split-chat > .remote-root > .remote-header > .remote-back").click();
+  };
+  await touch(".msg-assistant", 100, 0, 350, { mode: "close-during" });
+  window.closeDuringTouch = undefined;
+  await wait(chatClosed, "close during touch");
+  await open();
+  assert(!document.querySelector(".remote-split-chat").style.transform, "closing mid-drag left a transform");
+  await touch(".msg-assistant", 0, 170);
+  assert(visible(".remote-split-chat"), "vertical drag closed chat");
+
+  const code = document.createElement("pre");
+  code.className = "touch-code";
+  code.style.cssText = "position:absolute;z-index:10;left:30px;top:200px;width:220px;height:60px;overflow-x:auto;background:white";
+  const codeLine = document.createElement("span");
+  codeLine.style.cssText = "display:block;width:900px";
+  codeLine.textContent = "Wide code block";
+  code.append(codeLine);
+  document.querySelector(".remote-split-chat > .remote-root").append(code);
+  code.scrollLeft = 300;
+  await touch(".touch-code", 170, 0);
+  assert(visible(".remote-split-chat"), "horizontal code scroll closed chat");
+  assert(code.scrollLeft < 300, "horizontal code scrolling did not stay native");
+  code.remove();
+
+  const selected = document.getSelection();
+  selected.selectAllChildren(document.querySelector(".msg-assistant"));
+  assert(!selected.isCollapsed, "selection fixture");
+  await touch(".msg-assistant", 190, 0);
+  assert(visible(".remote-split-chat"), "swipe with a text selection closed chat");
+  selected.removeAllRanges();
+  await touch(".msg-assistant", 190, 0, 350, { mode: "cancel" });
+  assert(visible(".remote-split-chat") && !document.querySelector(".remote-split-chat").style.transform, "touchcancel did not restore chat");
+  await touch(".msg-assistant", 190, 0, 350, { mode: "pinch" });
+  assert(visible(".remote-split-chat") && !document.querySelector(".remote-split-chat").style.transform, "pinch claimed the chat swipe");
+
+  const button = document.createElement("button");
+  button.className = "touch-drag-button";
+  button.textContent = "Gesture target";
+  button.style.cssText = "position:absolute;z-index:10;left:30px;top:200px;width:120px;height:50px";
+  let clicks = 0;
+  button.addEventListener("click", () => clicks++);
+  document.querySelector(".remote-split-chat > .remote-root").append(button);
+  window.touchDuring = () => { window.touchFollowed = !!document.querySelector(".remote-split-chat").style.transform; };
+  await touch(".touch-drag-button", 45, 0, 550);
+  window.touchDuring = undefined;
+  assert(window.touchFollowed === !matchMedia("(prefers-reduced-motion: reduce)").matches, "reduced-motion follow behavior");
+  assert(visible(".remote-split-chat") && clicks === 0, "short swipe closed chat or clicked");
+  assert(!document.querySelector(".remote-split-chat").style.transform, "short swipe left a transform");
+  const buttonRect = button.getBoundingClientRect();
+  await new Promise((resolve, reject) => {
+    window.touchFinished = error => error ? reject(new Error(error)) : resolve();
+    window.dispatchTouch(JSON.stringify({ mode: "mouse", x: Math.round(buttonRect.left + 80), y: Math.round(buttonRect.top + 20) }));
+  });
+  assert(clicks === 1, "touch click guard swallowed a mouse click");
+  await touch(".touch-drag-button", 0, 0, 100);
+  assert(clicks === 2, "touch click guard swallowed the next tap");
+  button.remove();
+
+  document.querySelector(".model-picker .picker-trigger").click();
+  await wait(() => document.querySelector(".model-popup .popup-head"), "model sheet");
+  await pause(240);
+  assert(getComputedStyle(document.querySelector(".model-popup .popup-head"), "::before").content !== "none", "sheet drag handle missing");
+  const modelList = document.querySelector(".model-popup .picker-list");
+  const longContent = document.createElement("div");
+  longContent.style.cssText = "flex:none;height:900px";
+  modelList.append(longContent);
+  modelList.scrollTop = 120;
+  const listBefore = modelList.scrollTop;
+  assert(listBefore > 0, "model list fixture did not scroll");
+  const rect = modelList.getBoundingClientRect();
+  assert(modelList.contains(document.elementFromPoint(rect.left + 35, rect.top + 30)), "sheet scroll target is covered");
+  const moves = [];
+  const observeMove = event => moves.push(event.defaultPrevented);
+  document.addEventListener("touchmove", observeMove, { passive: true });
+  await touch(".model-popup .picker-list", 0, 90, 350, { offsetY: 30 });
+  document.removeEventListener("touchmove", observeMove);
+  assert(document.querySelector(".model-popup") && moves.length > 0 && moves.every(prevented => !prevented), "scrolled sheet content lost native scrolling");
+  modelList.scrollTop = 0;
+  await touch(".model-popup .picker-list", 0, 180, 350, { offsetY: 30 });
+  await wait(() => !document.querySelector(".model-popup"), "sheet content swipe close");
+  document.querySelector(".model-picker .picker-trigger").click();
+  await wait(() => document.querySelector(".model-popup .popup-head"), "model sheet reopened");
+  await pause(240);
+  await touch(".model-popup .popup-head-title", 190, 0);
+  assert(document.querySelector(".model-popup") && visible(".remote-split-chat"), "horizontal sheet drag navigated back");
+  await touch(".model-popup .popup-head-title", 0, 160);
+  await wait(() => !document.querySelector(".model-popup"), "sheet head swipe close");
+  assert(document.activeElement === document.querySelector(".model-picker .picker-trigger"), "sheet did not restore focus");
+  assert(visible(".remote-split-chat"), "sheet swipe closed chat");
+
+  document.querySelector(".context-trigger").click();
+  await wait(() => document.querySelector(".context-popup .context-slider"), "context slider");
+  const slider = document.querySelector(".context-popup .context-slider");
+  slider.value = slider.min;
+  slider.dispatchEvent(new Event("input", { bubbles: true }));
+  const beforeSlider = slider.value;
+  await touch(".context-popup .context-slider", 100, 0);
+  assert(slider.value !== beforeSlider, "range slider lost its native drag");
+  await touch(".context-popup .context-slider", 0, 150);
+  assert(document.querySelector(".context-popup"), "slider drag dismissed sheet");
+  document.querySelector(".context-popup .popup-head-close").click();
+  await wait(() => !document.querySelector(".context-popup"), "context sheet close");
+
+  const field = document.querySelector(".composer textarea");
+  field.focus();
+  await touch(".composer textarea", 190, 0);
+  assert(visible(".remote-split-chat"), "editing field allowed swipe back");
+  field.focus();
+  field.value = Array(40).fill("a long line").join("\n");
+  field.dispatchEvent(new Event("input", { bubbles: true }));
+  field.style.height = "36px";
+  field.style.overflowY = "auto";
+  field.scrollTop = 100;
+  assert(field.scrollTop > 0, "textarea fixture did not scroll");
+  await touch(".composer textarea", 0, 65);
+  assert(document.activeElement === field, "scrolling textarea hid the keyboard");
+  field.scrollTop = 0;
+  field.setSelectionRange(0, 0);
+  await touch(".composer textarea", 0, 65);
+  assert(document.activeElement !== field, "composer swipe did not blur");
+  field.style.removeProperty("height");
+  field.style.removeProperty("overflow-y");
+
+  window.dispatchEvent(new CustomEvent("aab-show-image", { detail: { source: { kind: "file", target: "image.png" }, label: "fixture" } }));
+  await wait(() => document.querySelector("dialog.image-viewer[open]"), "image dialog");
+  const stage = document.querySelector(".image-viewer-stage");
+  stage.classList.add("image-viewer-actual");
+  await touch(".image-viewer-title", 0, 180);
+  assert(document.querySelector("dialog.image-viewer[open]"), "zoomed image closed");
+  stage.classList.remove("image-viewer-actual");
+  await touch(".image-viewer-title", 0, 240);
+  await wait(() => !document.querySelector("dialog.image-viewer[open]"), "image swipe close");
+
+  const returnControl = document.querySelector(".model-picker .picker-trigger");
+  returnControl.focus();
+  window.acquireVsCodeApi().postMessage({ type: "openFileReference", target: "first.txt" });
+  await wait(() => document.querySelector(".remote-file"), "first file");
+  window.acquireVsCodeApi().postMessage({ type: "openFileReference", target: "second.txt" });
+  await wait(() => document.querySelector(".remote-file .remote-title")?.textContent.includes("second.txt"), "second file");
+  await touch(".remote-file .remote-title", 190, 0);
+  await wait(() => document.querySelector(".remote-file .remote-title")?.textContent.includes("first.txt"), "back one file");
+  await touch(".remote-file .remote-title", 190, 0);
+  await wait(() => !document.querySelector(".remote-file"), "back to chat");
+  assert(visible(".remote-split-chat"), "file swipe left chat");
+  assert(document.activeElement === returnControl, "file swipe did not restore focus");
+
+  await touch(".msg-assistant", 190, 0);
+  await wait(chatClosed, "swipe back");
+  return external ? "touch: native scroll, code scroll, short swipe, sheet, keyboard, image, files, back"
+    : "touch: short pull, refresh, reconnect, native scroll, code scroll, sheet, keyboard, image, files, back";
+}
+
+(location.search.includes("touch") ? runTouch() : run()).then(result => { document.body.dataset.testResult = "pass"; document.getElementById("result").textContent = result; },
   error => { document.body.dataset.testResult = "fail"; document.getElementById("result").textContent = error.stack || String(error); });
 `;
 
@@ -350,6 +584,96 @@ const browser = [
 	"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
 ].find(candidate => candidate && existsSync(candidate));
 if (!browser) { throw new Error("Edge or Chrome is required for this optional smoke test."); }
+async function runTouchBrowser(browserPath, profile, url, name) {
+	const child = spawn(browserPath, ["--headless", "--disable-gpu", "--no-sandbox", "--disable-extensions",
+		"--user-data-dir=" + profile, "--remote-debugging-port=0", "about:blank"], { windowsHide: true });
+	child.stdout.resume();
+	child.stderr.resume();
+	let socket;
+	try {
+		const portFile = path.join(profile, "DevToolsActivePort");
+		for (let i = 0; i < 200 && !existsSync(portFile); i++) { await new Promise(resolve => setTimeout(resolve, 50)); }
+		if (!existsSync(portFile)) { throw new Error("Browser did not open a debugging port"); }
+		const port = readFileSync(portFile, "utf8").split("\n")[0];
+		const targets = await (await globalThis.fetch("http://127.0.0.1:" + port + "/json/list")).json();
+		const target = targets.find(item => item.type === "page");
+		if (!target) { throw new Error("Browser has no page target"); }
+		socket = new globalThis.WebSocket(target.webSocketDebuggerUrl);
+		await new Promise((resolve, reject) => {
+			socket.addEventListener("open", resolve, { once: true });
+			socket.addEventListener("error", reject, { once: true });
+		});
+		let sequence = 0;
+		const pending = new Map();
+		const call = (method, params = {}) => new Promise((resolve, reject) => {
+			const id = ++sequence;
+			pending.set(id, { resolve, reject });
+			socket.send(JSON.stringify({ id, method, params }));
+		});
+		socket.addEventListener("message", event => {
+			const message = JSON.parse(String(event.data));
+			if (message.id) {
+				const request = pending.get(message.id);
+				pending.delete(message.id);
+				if (message.error) { request?.reject(new Error(message.error.message)); }
+				else { request?.resolve(message.result); }
+			} else if (message.method === "Runtime.bindingCalled" && message.params.name === "dispatchTouch") {
+				void (async () => {
+					let error = null;
+					try {
+						const { x, y, dx, dy, duration, mode } = JSON.parse(message.params.payload);
+						if (mode === "mouse") {
+							await call("Input.dispatchMouseEvent", { type: "mousePressed", x, y, button: "left", clickCount: 1 });
+							await call("Input.dispatchMouseEvent", { type: "mouseReleased", x, y, button: "left", clickCount: 1 });
+						} else {
+							await call("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y, id: 1 }] });
+							const steps = mode === "flick" ? 2 : 5;
+							for (let step = 1; step <= steps; step++) {
+								await new Promise(resolve => setTimeout(resolve, duration / steps));
+								const point = { x: x + dx * step / steps, y: y + dy * step / steps, id: 1 };
+								await call("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [point] });
+								if (step === 2 && mode === "close-during") { await call("Runtime.evaluate", { expression: "window.closeDuringTouch()" }); }
+								if (step === 3) { await call("Runtime.evaluate", { expression: "window.touchDuring?.()" }); }
+								if (step === 1 && mode === "pinch") {
+									await call("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [point, { x: x + 20, y: y + 20, id: 2 }] });
+									await call("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+									break;
+								}
+							}
+							if (mode !== "pinch") { await call("Input.dispatchTouchEvent", { type: mode === "cancel" ? "touchCancel" : "touchEnd", touchPoints: [] }); }
+						}
+					} catch (failure) { error = String(failure); }
+					await call("Runtime.evaluate", { expression: "window.touchFinished(" + JSON.stringify(error) + ")" });
+				})();
+			}
+		});
+		await call("Runtime.enable");
+		await call("Runtime.addBinding", { name: "dispatchTouch" });
+		await call("Page.enable");
+		await call("Emulation.setDeviceMetricsOverride", { width: 400, height: 900, deviceScaleFactor: 1, mobile: true });
+		await call("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
+		if (name.includes("reduced motion")) {
+			await call("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "reduce" }] });
+		}
+		await call("Page.navigate", { url });
+		for (let i = 0; i < 600; i++) {
+			await new Promise(resolve => setTimeout(resolve, 100));
+			const result = await call("Runtime.evaluate", {
+				expression: "JSON.stringify({status:document.body?.dataset.testResult,result:document.getElementById('result')?.textContent})",
+				returnByValue: true,
+			});
+			const value = result.result?.value && JSON.parse(result.result.value);
+			if (value?.status === "fail") { throw new Error("Touch " + name + " failed: " + value.result); }
+			if (value?.status === "pass") { console.log("Browser 400 " + name + ": " + value.result); return; }
+		}
+		throw new Error("Touch " + name + " timed out");
+	} finally {
+		socket?.close();
+		child.kill();
+		await new Promise(resolve => child.exitCode !== null || child.signalCode !== null ? resolve() : child.once("close", resolve));
+	}
+}
+
 const dir = mkdtempSync(path.join(tmpdir(), "subharness-remote-test-"));
 let server;
 try {
@@ -381,7 +705,7 @@ try {
 	});
 	await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
 	const port = server.address().port;
-	const scenarios = [
+	const scenarios = process.argv.includes("--touch-only") ? [] : [
 		{ width: 400, route: "/", name: "external" }, { width: 1400, route: "/", name: "external" },
 		{ width: 400, route: "/?legacy", name: "legacy" }, { width: 400, route: "/real", name: "real startup" },
 		{ width: 400, route: "/real?throw", name: "real fallback" },
@@ -404,6 +728,11 @@ try {
 			throw new Error("Browser " + scenario.width + " " + scenario.name + " failed: " + result.slice(0, 1000));
 		}
 		console.log("Browser " + scenario.width + " " + scenario.name + ": " + result);
+	}
+	await runTouchBrowser(browser, path.join(dir, "touch-external"), "http://127.0.0.1:" + port + "/?touch", "external touch");
+	if (!process.argv.includes("--touch-only")) {
+		await runTouchBrowser(browser, path.join(dir, "touch-legacy"), "http://127.0.0.1:" + port + "/?legacy&touch", "standalone touch");
+		await runTouchBrowser(browser, path.join(dir, "touch-reduced"), "http://127.0.0.1:" + port + "/?touch", "reduced motion touch");
 	}
 } finally {
 	if (server) { await new Promise(resolve => server.close(resolve)); }

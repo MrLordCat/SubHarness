@@ -15,6 +15,7 @@ import type { RemoteClient } from "./client";
 import { chatHandle, findChat, findNewChatProject, listSnapshot, type ExternalCatalogStatus, type ExternalListBridge, type ExternalMachine } from "./external-list";
 import { pickFiles } from "./file-picker";
 import { FileViewer, type OpenedFile } from "./file-viewer";
+import { attachChatGestures, attachListRefresh } from "./gestures";
 import { forgetKeys } from "./keys";
 import { filterRemoteList, groupRemoteList, isRemoteChatSelected, remotePaneVisibility, resolveOfflineOpen, type RemoteChatTarget } from "../remote/list-groups";
 import { setChatSink } from "./vscode-shim";
@@ -71,6 +72,7 @@ async function refreshExternalCatalog(client: RemoteClient, endpoint: string): P
 export function Shell({ client, external }: { client: RemoteClient; external?: ExternalListBridge }) {
 	useClient(client);
 	const [session, setSession] = useState<ChatSession | undefined>(undefined);
+	const [skipListEntry, setSkipListEntry] = useState(false);
 	const currentSession = useRef(session);
 	currentSession.current = session;
 	const sequence = useRef(0);
@@ -81,6 +83,7 @@ export function Shell({ client, external }: { client: RemoteClient; external?: E
 	const [linking, setLinking] = useState(false);
 	const [catalogLoad, setCatalogLoad] = useState<{ endpoint: string; status: "loading" | "ready" | "error" } | undefined>(undefined);
 	const listPane = useRef<HTMLDivElement>(null);
+	const listMain = useRef<HTMLElement>(null);
 	const chatPane = useRef<HTMLDivElement>(null);
 	const focusChatOnCommit = useRef(false);
 	// undefined means no restoration is pending; null means use the list itself.
@@ -145,6 +148,36 @@ export function Shell({ client, external }: { client: RemoteClient; external?: E
 	}
 	const showService = !!snapshot && snapshot.screen !== "chat" && snapshot.screen !== "empty";
 	const visibility = external ? { list: showService, chat: snapshot?.screen === "chat" } : remotePaneVisibility(wide, !!active);
+	useEffect(() => {
+		if (external || !visibility.list || !listMain.current) { return; }
+		let cancelReconnect = (): void => {};
+		const detach = attachListRefresh(listMain.current, async () => {
+			const connection = client.connection.state;
+			if (connection.kind !== "online") {
+				// A successful connection bootstraps the directory and catalog itself.
+				await new Promise<void>(resolve => {
+					let unsubscribe = (): void => {};
+					const finish = (): void => {
+						clearTimeout(timeout);
+						unsubscribe();
+						cancelReconnect = () => {};
+						resolve();
+					};
+					const timeout = setTimeout(finish, 15_000);
+					unsubscribe = client.onDidChange(() => {
+						const kind = client.connection.state.kind;
+						if (kind === "online" || kind === "waiting" || kind === "signedOut" || kind === "stopped") { finish(); }
+					});
+					cancelReconnect = finish;
+					client.connection.reconnectNow();
+					if (client.connection.state.kind === "online") { finish(); }
+				});
+			} else {
+				await refreshExternalCatalog(client, connection.endpointId);
+			}
+		});
+		return () => { detach(); cancelReconnect(); };
+	}, [client, external, visibility.list]);
 	const [rowsEntering, setRowsEntering] = useState(false);
 	const rowsAnimated = useRef(false);
 	const rowsTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -175,6 +208,7 @@ export function Shell({ client, external }: { client: RemoteClient; external?: E
 				focusChatOnCommit.current = true;
 			}
 		}
+		setSkipListEntry(false);
 		const next = { target, key: ++sequence.current, chatId: "chatId" in target ? target.chatId : undefined };
 		currentSession.current = next;
 		setSession(next);
@@ -274,23 +308,25 @@ export function Shell({ client, external }: { client: RemoteClient; external?: E
 	const mounted = external ? session : active;
 	return (
 		<div class="remote-root">
-			<div class={`remote-split${active ? " remote-split-chat-open" : wide ? " remote-split-overview" : ""}${external ? " remote-split-external" : ""}${showService ? " remote-split-service" : ""}`}>
+			<div class={`remote-split${active ? " remote-split-chat-open" : wide ? " remote-split-overview" : ""}${external ? " remote-split-external" : ""}${showService ? " remote-split-service" : ""}${skipListEntry ? " remote-gesture-returned" : ""}`}>
 				<div ref={listPane} class="remote-split-list" tabIndex={-1} aria-hidden={!visibility.list} inert={!visibility.list}>
 					<header class="remote-header">
 						<span class="remote-title">SubHarness Remote</span>
 						<ConnectionBadge state={state} />
 					</header>
-					<main class={`remote-main${rowsEntering ? " remote-rows-enter" : ""}`}>
+					<main ref={listMain} class={`remote-main${rowsEntering ? " remote-rows-enter" : ""}`}>
+						{!external && <div class="remote-pull-refresh" role="status" aria-hidden="true"><span class="remote-pull-spinner" /> Refreshing chats…</div>}
 						<Body client={client} state={state} onOpen={open} selected={selected} external={external}
 							linking={linking} onLinkDone={() => setLinking(false)} catalogStatus={catalogStatus} />
 					</main>
 				</div>
 				<div ref={chatPane} class="remote-split-chat" aria-hidden={!visibility.chat} inert={!visibility.chat}>
 					{mounted ? (
-						<ChatScreen key={mounted.key} client={client} wide={wide} drafts={external ? drafts.current : undefined}
+						<ChatScreen key={mounted.key} client={client} wide={wide} visible={visibility.chat} drafts={external ? drafts.current : undefined}
 							target={"create" in mounted.target && mounted.chatId
 								? { ref: mounted.target.ref, chatId: mounted.chatId, title: mounted.target.title } : mounted.target}
 							onBack={close}
+							onSwipeBack={() => { setSkipListEntry(true); close(); }}
 							onChatId={chatId => {
 								const current = currentSession.current;
 								if (current?.target === mounted.target && current.chatId !== chatId) {
@@ -662,8 +698,8 @@ function ChatState({ state }: { state: RemoteChatSummary["state"] }) {
 	return <span class={`remote-state remote-state-${state}`}>{label}</span>;
 }
 
-function ChatScreen({ client, target, wide, drafts, onBack, onChatId }: {
-	client: RemoteClient; target: Target; wide: boolean; drafts?: Map<string, ChatDraft>; onBack(): void; onChatId(chatId: string): void;
+function ChatScreen({ client, target, wide, visible, drafts, onBack, onSwipeBack, onChatId }: {
+	client: RemoteClient; target: Target; wide: boolean; visible: boolean; drafts?: Map<string, ChatDraft>; onBack(): void; onSwipeBack(): void; onChatId(chatId: string): void;
 }) {
 	// A newly created chat gains an ID without replacing its live view. If the screen is later
 	// unmounted by a connection state, the ID passed on remount reopens it instead of creating another.
@@ -718,6 +754,10 @@ function ChatScreen({ client, target, wide, drafts, onBack, onChatId }: {
 		opened.current = next;
 		setFiles(next);
 	};
+	useEffect(() => {
+		if (!visible || !chatRoot.current) { return; }
+		return attachChatGestures(chatRoot.current, onSwipeBack, () => showFiles(opened.current.slice(0, -1)));
+	}, [visible]);
 	const openFile = (target: string): void => {
 		if (opened.current.length === 0) {
 			const focused = document.activeElement;

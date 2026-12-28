@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import * as fs from "node:fs";
 import * as fsp from "node:fs/promises";
 import * as path from "node:path";
+import { createInterface } from "node:readline";
 import * as vscode from "vscode";
 import { DELETE_FOLDER, WRITE_OUTSIDE_WORKSPACE } from "../approvals";
 import { defaultEditDiagnosticsSource, reportEditErrors, snapshotDiagnostics, type EditDiagnosticsSource } from "./edit-diagnostics";
@@ -34,7 +35,9 @@ interface GrepRequest {
 	patternRoot?: string;
 	caseSensitive: boolean;
 	maxResults: number;
+	contextLines: number;
 	roots: readonly string[];
+	findFiles?: (query: string | vscode.RelativePattern, maxResults: number, token: vscode.CancellationToken) => Thenable<vscode.Uri[]>;
 	token: vscode.CancellationToken;
 }
 
@@ -190,6 +193,46 @@ export function checkCancellation(token: vscode.CancellationToken): void {
 	if (token.isCancellationRequested) {
 		throw new vscode.CancellationError();
 	}
+}
+
+// Tool instances share this queue so edits to the same file cannot overwrite each other.
+const fileQueues = new Map<string, Promise<void>>();
+
+async function withFileQueue<T>(file: string, token: vscode.CancellationToken, action: () => Promise<T>): Promise<T> {
+	const resolved = path.resolve(file);
+	const key = process.platform === "win32" ? resolved.toLowerCase() : resolved;
+	const previous = fileQueues.get(key) ?? Promise.resolve();
+	let release!: () => void;
+	const current = new Promise<void>(resolve => { release = resolve; });
+	fileQueues.set(key, current);
+	await previous;
+	try {
+		checkCancellation(token);
+		return await action();
+	} finally {
+		release();
+		if (fileQueues.get(key) === current) { fileQueues.delete(key); }
+	}
+}
+
+function similarLines(text: string, oldString: string): string {
+	const oldLines = oldString.split(/\r?\n/);
+	const first = oldLines.find(line => line.trim().length > 0)?.trim();
+	if (!first) { return ""; }
+	const lines = text.split(/\r?\n/);
+	const matches: number[] = [];
+	for (let index = 0; index < lines.length && matches.length < 3; index++) {
+		if (lines[index].trim() === first) { matches.push(index); }
+	}
+	if (matches.length === 0) { return ""; }
+	const linesPerMatch = Math.min(oldLines.length, Math.floor(12 / matches.length));
+	const charsPerMatch = Math.floor((800 - (matches.length - 1)) / matches.length);
+	const excerpts = matches.map(index => {
+		const excerpt = lines.slice(index, index + linesPerMatch)
+			.map((line, offset) => `${index + offset + 1}: ${line}`).join("\n");
+		return excerpt.length > charsPerMatch ? excerpt.slice(0, charsPerMatch - 1) + "…" : excerpt;
+	});
+	return `\nSimilar lines: ${matches.map(index => index + 1).join(", ")}. Actual text:\n${excerpts.join("\n")}`;
 }
 
 function countLines(text: string): number {
@@ -354,11 +397,66 @@ function formatDiagnostic(shown: string, diagnostic: vscode.Diagnostic): string 
 	return `${shown}:${diagnostic.range.start.line + 1}:${diagnostic.range.start.character + 1} ${severity} ${message}${suffix}`;
 }
 
-function formatMatches(matches: readonly string[], maxResults: number, stopped: boolean): string {
-	if (matches.length === 0) {
-		return "No matches.";
+interface GrepMatch {
+	file: string;
+	line: number;
+	text: string;
+}
+
+async function formatMatches(matches: readonly GrepMatch[], request: GrepRequest, stopped: boolean): Promise<string> {
+	if (matches.length === 0) { return "No matches."; }
+	const output: string[] = [];
+	if (request.contextLines === 0) {
+		for (const match of matches) {
+			output.push(`${displayPath(match.file, request.roots)}:${match.line}: ${match.text}`);
+		}
+	} else {
+		const files = new Map<string, GrepMatch[]>();
+		for (const match of matches) {
+			const group = files.get(match.file) ?? [];
+			group.push(match);
+			files.set(match.file, group);
+		}
+		for (const [file, found] of files) {
+			checkCancellation(request.token);
+			const byLine = new Map(found.map(match => [match.line, match.text]));
+			const wanted = new Set<number>();
+			for (const match of found) {
+				for (let line = Math.max(1, match.line - request.contextLines); line <= match.line + request.contextLines; line++) { wanted.add(line); }
+			}
+			const context = new Map<number, string>();
+			const lastLine = Math.max(...wanted);
+			try {
+				const input = fs.createReadStream(file, { encoding: "utf8" });
+				const reader = createInterface({ input, crlfDelay: Infinity });
+				input.on("error", () => reader.close());
+				let line = 0;
+				try {
+					for await (const text of reader) {
+						checkCancellation(request.token);
+						line++;
+						if (wanted.has(line)) { context.set(line, text.slice(0, MAX_MATCH_COLUMN)); }
+						if (line >= lastLine) { break; }
+					}
+				} finally {
+					reader.close();
+					input.destroy();
+				}
+			} catch (error) {
+				if (request.token.isCancellationRequested || error instanceof vscode.CancellationError) { throw new vscode.CancellationError(); }
+				// A file that disappeared still reports the matches ripgrep found.
+			}
+			for (const [line, text] of byLine) { context.set(line, text); }
+			let previous = 0;
+			for (const line of [...context.keys()].sort((a, b) => a - b)) {
+				if (output.length > 0 && (previous === 0 || line > previous + 1)) { output.push("--"); }
+				output.push(`${displayPath(file, request.roots)}:${line}${byLine.has(line) ? ":" : "-"} ${context.get(line)}`);
+				previous = line;
+			}
+		}
 	}
-	return stopped ? `${matches.join("\n")}\n… stopped at ${maxResults} matches` : matches.join("\n");
+	if (stopped) { output.push(`… stopped at ${request.maxResults} matches`); }
+	return output.join("\n");
 }
 
 interface NormalizedGrepPattern {
@@ -417,7 +515,7 @@ function ripgrepArgs(request: GrepRequest): string[] {
 	return args;
 }
 
-function grepInRoot(executable: string, request: GrepRequest, root: string, matches: string[]): Promise<boolean> {
+function grepInRoot(executable: string, request: GrepRequest, root: string, matches: GrepMatch[]): Promise<boolean> {
 	return new Promise<boolean>((resolve, reject) => {
 		let remainder = "";
 		let stderr = "";
@@ -444,7 +542,7 @@ function grepInRoot(executable: string, request: GrepRequest, root: string, matc
 				return;
 			}
 			const file = path.resolve(root, match[1]);
-			matches.push(`${displayPath(file, request.roots)}:${match[2]}: ${match[3].trim().slice(0, MAX_MATCH_COLUMN)}`);
+			matches.push({ file, line: Number(match[2]), text: match[3].trim().slice(0, MAX_MATCH_COLUMN) });
 			if (matches.length >= request.maxResults) {
 				stopped = true;
 				child.kill();
@@ -497,7 +595,7 @@ function grepInRoot(executable: string, request: GrepRequest, root: string, matc
 }
 
 async function grepWithRipgrep(executable: string, request: GrepRequest): Promise<string> {
-	const matches: string[] = [];
+	const matches: GrepMatch[] = [];
 	let stopped = false;
 	for (const root of request.roots) {
 		checkCancellation(request.token);
@@ -507,7 +605,7 @@ async function grepWithRipgrep(executable: string, request: GrepRequest): Promis
 			break;
 		}
 	}
-	return formatMatches(matches, request.maxResults, stopped);
+	return formatMatches(matches, request, stopped);
 }
 
 async function grepWithScan(request: GrepRequest): Promise<string> {
@@ -521,15 +619,13 @@ async function grepWithScan(request: GrepRequest): Promise<string> {
 		const message = error instanceof Error ? error.message : String(error);
 		throw new Error(`Invalid regular expression: ${message}`, { cause: error });
 	}
-	const uris = await vscode.workspace.findFiles(
-		request.patternRoot === undefined
-			? request.includePattern ?? "**/*"
-			: new vscode.RelativePattern(vscode.Uri.file(request.patternRoot), request.includePattern ?? "**/*"),
-		undefined,
-		MAX_SCAN_FILES,
-		request.token
-	);
-	const output: string[] = [];
+	const pattern = request.patternRoot === undefined
+		? request.includePattern ?? "**/*"
+		: new vscode.RelativePattern(vscode.Uri.file(request.patternRoot), request.includePattern ?? "**/*");
+	const uris = request.findFiles
+		? await request.findFiles(pattern, MAX_SCAN_FILES, request.token)
+		: await vscode.workspace.findFiles(pattern, undefined, MAX_SCAN_FILES, request.token);
+	const output: GrepMatch[] = [];
 	let stopped = false;
 	for (const uri of uris) {
 		if (request.token.isCancellationRequested) {
@@ -557,17 +653,14 @@ async function grepWithScan(request: GrepRequest): Promise<string> {
 			if (!matcher.test(lines[index])) {
 				continue;
 			}
-			output.push(`${displayPath(uri.fsPath, request.roots)}:${index + 1}: ${lines[index].trim().slice(0, MAX_MATCH_COLUMN)}`);
+			output.push({ file: uri.fsPath, line: index + 1, text: lines[index].trim().slice(0, MAX_MATCH_COLUMN) });
 			if (output.length >= request.maxResults) {
 				stopped = true;
 				break;
 			}
 		}
 	}
-	if (output.length === 0) {
-		return "No matches.";
-	}
-	return stopped ? `${output.join("\n")}\n… stopped at ${request.maxResults} matches` : output.join("\n");
+	return formatMatches(output, request, stopped);
 }
 
 export function findBundledRipgrep(appRoot: string = vscode.env.appRoot): string | undefined {
@@ -585,6 +678,7 @@ export function findBundledRipgrep(appRoot: string = vscode.env.appRoot): string
 export function createCoreTools(options: {
 	roots?: WorkspaceRoots;
 	ripgrepPath?: () => string | undefined;
+	findFiles?: (query: string | vscode.RelativePattern, maxResults: number, token: vscode.CancellationToken) => Thenable<vscode.Uri[]>;
 	diagnostics?: EditDiagnosticsSource | false;
 } = {}): ChatTool[] {
 	const rootProvider = options.roots ?? vscodeWorkspaceRoots;
@@ -645,54 +739,41 @@ export function createCoreTools(options: {
 		}
 	};
 
-	const readFile: ChatTool = {
-		name: "read_file",
-		group: CHAT_TOOL_GROUPS.files,
-		readOnly: true,
-		description: "Reads a text file from the workspace. Returns at most 2000 lines or 200,000 characters, and no more than your model takes in one tool result; a shorter page ends with the startLine to continue from. Use startLine and endLine for a range.",
-		inputSchema: {
-			type: "object",
-			properties: {
-				filePath: { type: "string", description: "Absolute path or a path relative to the first workspace folder." },
-				startLine: { type: "integer", minimum: 1, description: "First line to return (1-based)." },
-				endLine: { type: "integer", minimum: 1, description: "Last line to return (1-based, inclusive)." },
-			},
-			required: ["filePath"],
-		},
-		async invoke(input: unknown, token: vscode.CancellationToken, context?: ChatToolInvokeContext): Promise<string> {
-			checkCancellation(token);
-			const record = inputRecord(input);
-			const file = resolveToolPath(record.filePath, roots());
-			const shown = displayPath(file, roots());
-			const charBudget = resultBudget(MAX_READ_CHARS, context?.resultChars);
-			const startLine = integerField(record, "startLine", 1, 1);
-			const endLineSpecified = record.endLine !== undefined;
-			const endLine = integerField(record, "endLine", startLine + MAX_READ_LINES - 1, 1);
-			if (endLine < startLine) {
-				throw new Error('"endLine" must be greater than or equal to "startLine".');
-			}
-			const stats = await fsp.stat(file).catch((error: unknown) => {
-				throw readFailure(error, shown);
-			});
-			if (stats.isDirectory()) {
-				throw new Error(`${shown} is a directory; use list_dir to list it.`);
-			}
-			const buffer = await fsp.readFile(file).catch((error: unknown) => {
-				throw readFailure(error, shown);
-			});
-			checkCancellation(token);
-			if (buffer.subarray(0, BINARY_SAMPLE_BYTES).includes(0)) {
-				throw new Error(`${shown} looks like a binary file; read_file only reads text. Use view_image for an image, or inspect another binary file with a terminal command.`);
-			}
-			const allLines = buffer.toString("utf8").split(/\r?\n/);
-			if (allLines.length > 0 && allLines[allLines.length - 1] === "") {
-				allLines.pop();
-			}
+	const prepareReadFile = async (record: Record<string, unknown>, token: vscode.CancellationToken): Promise<(charBudget: number, compact?: boolean) => string> => {
+		const file = resolveToolPath(record.filePath, roots());
+		const shown = displayPath(file, roots());
+		const startLine = integerField(record, "startLine", 1, 1);
+		const endLineSpecified = record.endLine !== undefined;
+		const endLine = integerField(record, "endLine", startLine + MAX_READ_LINES - 1, 1);
+		if (endLine < startLine) {
+			throw new Error('"endLine" must be greater than or equal to "startLine".');
+		}
+		const stats = await fsp.stat(file).catch((error: unknown) => {
+			throw readFailure(error, shown);
+		});
+		if (stats.isDirectory()) {
+			throw new Error(`${shown} is a directory; use list_dir to list it.`);
+		}
+		const buffer = await fsp.readFile(file).catch((error: unknown) => {
+			throw readFailure(error, shown);
+		});
+		checkCancellation(token);
+		if (buffer.subarray(0, BINARY_SAMPLE_BYTES).includes(0)) {
+			throw new Error(`${shown} looks like a binary file; read_file only reads text. Use view_image for an image, or inspect another binary file with a terminal command.`);
+		}
+		const document = vscode.workspace.textDocuments.find(candidate => candidate.uri.scheme === "file" && sameFile(candidate.uri.fsPath, file) && candidate.isDirty);
+		const dirtyNote = document ? ", with unsaved changes" : "";
+		const allLines = (document?.getText() ?? buffer.toString("utf8")).split(/\r?\n/);
+		if (allLines.length > 0 && allLines[allLines.length - 1] === "") {
+			allLines.pop();
+		}
+		return (charBudget: number, compact = false): string => {
+			const label = compact && shown.length > 24 ? `${shown.slice(0, 9)}…${shown.slice(-14)}` : shown;
 			if (allLines.length === 0) {
-				return `File: ${shown} (lines 0-0 of 0)`;
+				return `File: ${label} (lines 0-0 of 0${dirtyNote})`;
 			}
 			if (startLine > allLines.length) {
-				return `File: ${shown} (lines ${startLine}-${startLine} of ${allLines.length})\n(startLine is past the end of the file)`;
+				return `File: ${label} (lines ${startLine}-${startLine} of ${allLines.length}${dirtyNote})\n${compact ? "(past end)" : "(startLine is past the end of the file)"}`;
 			}
 			const requestedEnd = Math.min(endLine, allLines.length);
 			const cappedEnd = Math.min(requestedEnd, startLine + MAX_READ_LINES - 1);
@@ -716,7 +797,7 @@ export function createCoreTools(options: {
 				rendered.push(allLines[startLine - 1].slice(0, charBudget));
 			}
 			const lastLine = rendered.length > 0 ? startLine + rendered.length - 1 : startLine;
-			let output = `File: ${shown} (lines ${startLine}-${lastLine} of ${allLines.length})`;
+			let output = `File: ${label} (lines ${startLine}-${lastLine} of ${allLines.length}${dirtyNote})`;
 			if (rendered.length > 0) {
 				output += `\n${rendered.join("\n")}`;
 			}
@@ -727,11 +808,102 @@ export function createCoreTools(options: {
 				const cut = cutLine !== undefined ? `; line ${startLine} has ${cutLine.toLocaleString("en-US")} characters, only the first ${charBudget.toLocaleString("en-US")} are shown` : "";
 				// Without endLine the reader wants the whole file, so the page continues to its end.
 				const wantedEnd = endLineSpecified ? requestedEnd : allLines.length;
-				output += lastLine < wantedEnd
-					? `\n… (stopped at ${reason}${cut}). Continue with startLine: ${lastLine + 1}.`
-					: `\n… (stopped at ${reason}${cut}).`;
+				output += compact
+					? (lastLine < wantedEnd ? `\n… Continue with startLine: ${lastLine + 1}.` : "\n… (line cut).")
+					: lastLine < wantedEnd
+						? `\n… (stopped at ${reason}${cut}). Continue with startLine: ${lastLine + 1}.`
+						: `\n… (stopped at ${reason}${cut}).`;
 			}
 			return output;
+		};
+	};
+
+	const readFile: ChatTool = {
+		name: "read_file",
+		group: CHAT_TOOL_GROUPS.files,
+		readOnly: true,
+		parallel: true,
+		description: "Reads a file or up to 10 file ranges. Use filePath and optional startLine/endLine, or files for several independent reads. Results are paged within a shared character limit.",
+		inputSchema: {
+			type: "object",
+			properties: {
+				filePath: { type: "string", description: "Absolute path or a path relative to the first workspace folder." },
+				startLine: { type: "integer", minimum: 1, description: "First line to return (1-based)." },
+				endLine: { type: "integer", minimum: 1, description: "Last line to return (1-based, inclusive)." },
+				files: { type: "array", minItems: 1, maxItems: 10, description: "File paths and optional ranges to read together; do not combine with the single-file fields.", items: {
+					type: "object", properties: {
+						filePath: { type: "string", description: "Absolute or workspace-relative file path." },
+						startLine: { type: "integer", minimum: 1, description: "First line (1-based)." },
+						endLine: { type: "integer", minimum: 1, description: "Last line (1-based, inclusive)." },
+					}, required: ["filePath"], additionalProperties: false,
+				} },
+			},
+		},
+		async invoke(input: unknown, token: vscode.CancellationToken, context?: ChatToolInvokeContext): Promise<string> {
+			checkCancellation(token);
+			const record = inputRecord(input);
+			const hasFiles = record.files !== undefined;
+			if (hasFiles === (record.filePath !== undefined) || (hasFiles && (record.startLine !== undefined || record.endLine !== undefined))) {
+				throw new Error('Use either "filePath" with optional startLine/endLine, or "files", not both.');
+			}
+			const budget = resultBudget(MAX_READ_CHARS, context?.resultChars);
+			if (!hasFiles) {
+				return (await prepareReadFile(record, token))(budget);
+			}
+			if (!Array.isArray(record.files) || record.files.length < 1 || record.files.length > 10) {
+				throw new Error('"files" must be an array of 1 to 10 file ranges.');
+			}
+			const pages = await Promise.all(record.files.map(async (entry: unknown) => {
+				try {
+					return await prepareReadFile(inputRecord(entry), token);
+				} catch (error) {
+					if (token.isCancellationRequested || error instanceof vscode.CancellationError) { throw new vscode.CancellationError(); }
+					const value = typeof entry === "object" && entry !== null && "filePath" in entry ? (entry as { filePath: unknown }).filePath : undefined;
+					const shown = typeof value === "string" ? value : String(value ?? "<missing path>");
+					const message = error instanceof Error ? error.message : String(error);
+					return (chars: number, compact = false): string => {
+						const full = `File: ${shown}: ${message}`;
+						if (!compact || full.length <= chars) { return full; }
+						const limit = Math.max(32, chars);
+						const clip = (value: string, length: number): string => value.length <= length ? value : `${value.slice(0, length - 1)}…`;
+						const label = clip(shown, Math.floor((limit - 8) / 2));
+						return `File: ${label}: ${clip(message, limit - 8 - label.length)}`;
+					};
+				}
+			}));
+			checkCancellation(token);
+			const limit = Math.min(MAX_READ_CHARS, Math.max(budget, typeof context?.resultChars === "number" && Number.isFinite(context.resultChars) ? Math.floor(context.resultChars) : MAX_READ_CHARS));
+			const full = pages.map(page => page(limit));
+			if (full.join("\n\n").length <= limit) { return full.join("\n\n"); }
+			// Reserve space for each header and continuation, then divide the remainder fairly.
+			let compact = false;
+			let minimum = pages.map((page, index) => Math.min(full[index].length, page(1).length));
+			if (minimum.reduce((sum, size) => sum + size, 2 * (pages.length - 1)) > limit) {
+				compact = true;
+				minimum = pages.map((page, index) => Math.min(full[index].length, page(1, true).length));
+			}
+			const allocations = [...minimum];
+			let available = Math.max(0, limit - 2 * (pages.length - 1) - allocations.reduce((sum, size) => sum + size, 0));
+			let waiting = allocations.map((size, index) => size < full[index].length ? index : -1).filter(index => index >= 0);
+			while (available > 0 && waiting.length > 0) {
+				const share = Math.max(1, Math.floor(available / waiting.length));
+				for (const index of waiting) {
+					const extra = Math.min(share, available, full[index].length - allocations[index]);
+					allocations[index] += extra;
+					available -= extra;
+				}
+				waiting = waiting.filter(index => allocations[index] < full[index].length);
+			}
+			return pages.map((page, index) => {
+				if (full[index].length <= allocations[index]) { return full[index]; }
+				let low = 1, high = limit, best = page(1, compact);
+				while (low <= high) {
+					const middle = Math.floor((low + high) / 2);
+					const rendered = page(middle, compact);
+					if (rendered.length <= allocations[index]) { best = rendered; low = middle + 1; } else { high = middle - 1; }
+				}
+				return best;
+			}).join("\n\n");
 		},
 	};
 
@@ -739,6 +911,7 @@ export function createCoreTools(options: {
 		name: "view_image",
 		group: CHAT_TOOL_GROUPS.files,
 		readOnly: true,
+		parallel: true,
 		description: "Shows an image file (PNG, JPEG, GIF or WebP, up to 3.75 MB) to the model, e.g. a screenshot or a diagram in the workspace. Use read_file for text files.",
 		inputSchema: {
 			type: "object",
@@ -781,6 +954,7 @@ export function createCoreTools(options: {
 		name: "list_dir",
 		group: CHAT_TOOL_GROUPS.files,
 		readOnly: true,
+		parallel: true,
 		description: "Lists the entries of a directory in the workspace. Directories end with a slash and come before files, each group sorted alphabetically.",
 		inputSchema: {
 			type: "object",
@@ -824,6 +998,7 @@ export function createCoreTools(options: {
 		name: "file_search",
 		group: CHAT_TOOL_GROUPS.search,
 		readOnly: true,
+		parallel: true,
 		description: "Finds files in the workspace by a glob pattern such as **/*.ts or src/**/test*. Returns workspace-relative paths, one per line.",
 		inputSchema: {
 			type: "object",
@@ -842,15 +1017,20 @@ export function createCoreTools(options: {
 			if (currentRoots.length === 0) {
 				throw new Error("Open a workspace folder to search files.");
 			}
-			const uris = await vscode.workspace.findFiles(query, undefined, maxResults, token);
+			const uris = await (options.findFiles
+				? options.findFiles(query, maxResults + 1, token)
+				: vscode.workspace.findFiles(query, undefined, maxResults + 1, token));
 			checkCancellation(token);
 			if (uris.length === 0) {
 				return "No files matched.";
 			}
-			return uris
+			const files = uris.slice(0, maxResults)
 				.map(uri => displayPath(uri.fsPath, currentRoots))
-				.sort((left, right) => left.localeCompare(right))
-				.join("\n");
+				.sort((left, right) => left.localeCompare(right));
+			if (uris.length > maxResults) {
+				files.push(`… (more than ${maxResults} files match; narrow the pattern or raise maxResults)`);
+			}
+			return files.join("\n");
 		},
 	};
 
@@ -858,6 +1038,7 @@ export function createCoreTools(options: {
 		name: "grep_search",
 		group: CHAT_TOOL_GROUPS.search,
 		readOnly: true,
+		parallel: true,
 		description: "Searches text in the workspace and returns matching lines with their file and line number. Use isRegexp for a regular expression; otherwise the query is matched literally.",
 		inputSchema: {
 			type: "object",
@@ -867,6 +1048,7 @@ export function createCoreTools(options: {
 				includePattern: { type: "string", description: "Glob relative to the first workspace folder that limits which files are searched, for example src/**/*.ts." },
 				caseSensitive: { type: "boolean", description: "Match case exactly (default false)." },
 				maxResults: { type: "integer", minimum: 1, maximum: 1000, description: "Maximum number of matching lines (default 100)." },
+				contextLines: { type: "integer", minimum: 0, maximum: 5, description: "Lines of context around each match (default 0, max 5)." },
 			},
 			required: ["query"],
 		},
@@ -886,6 +1068,8 @@ export function createCoreTools(options: {
 				patternRoot: normalized.patternRoot,
 				caseSensitive: booleanField(record, "caseSensitive", false),
 				maxResults: integerField(record, "maxResults", 100, 1, 1000),
+				contextLines: integerField(record, "contextLines", 0, 0, 5),
+				findFiles: options.findFiles,
 				roots: normalized.roots,
 				token,
 			};
@@ -916,46 +1100,63 @@ export function createCoreTools(options: {
 			const file = resolveToolPath(record.filePath, roots());
 			const content = stringField(record, "content", true);
 			const shown = displayPath(file, roots());
-			const exists = await fsp.stat(file).then(
-				() => true,
-				(error: unknown) => {
-					if (errorCode(error) === "ENOENT") {
-						return false;
+			return withFileQueue(file, token, async () => {
+				const exists = await fsp.stat(file).then(
+					() => true,
+					(error: unknown) => {
+						if (errorCode(error) === "ENOENT") {
+							return false;
+						}
+						throw readFailure(error, shown);
 					}
-					throw readFailure(error, shown);
+				);
+				if (exists) {
+					throw new Error(`${shown} already exists; use replace_string_in_file to change it.`);
 				}
-			);
-			if (exists) {
-				throw new Error(`${shown} already exists; use replace_string_in_file to change it.`);
-			}
-			const eol = await eolForFile(file, roots());
-			const body = content.includes("\n") ? content.replace(/\r\n|\n/g, eol) : content;
-			await fsp.mkdir(path.dirname(file), { recursive: true });
-			checkCancellation(token);
-			const source = diagnostics();
-			const snapshots = new Map<string, readonly vscode.Diagnostic[]>();
-			capture(file, source, snapshots);
-			await fsp.writeFile(file, body, "utf8");
-			return `Created ${shown} (${countLines(body)} lines, ${eolName(eol)}).` + await report(source, snapshots, token);
+				const eol = await eolForFile(file, roots());
+				const body = content.includes("\n") ? content.replace(/\r\n|\n/g, eol) : content;
+				await fsp.mkdir(path.dirname(file), { recursive: true });
+				checkCancellation(token);
+				const source = diagnostics();
+				const snapshots = new Map<string, readonly vscode.Diagnostic[]>();
+				capture(file, source, snapshots);
+				await fsp.writeFile(file, body, { encoding: "utf8", flag: "wx" }).catch((error: unknown) => {
+					if (errorCode(error) === "EEXIST") { throw new Error(`${shown} already exists; use replace_string_in_file to change it.`); }
+					throw error;
+				});
+				return `Created ${shown} (${countLines(body)} lines, ${eolName(eol)}).` + await report(source, snapshots, token);
+			});
 		},
 	};
 
 	const replaceOnce = async (file: string, oldRaw: string, newRaw: string, token: vscode.CancellationToken): Promise<string> => {
 		const shown = displayPath(file, roots());
-		const diskText = await fsp.readFile(file, "utf8").catch((error: unknown) => {
+		const buffer = await fsp.readFile(file).catch((error: unknown) => {
 			throw readFailure(error, shown);
 		});
 		checkCancellation(token);
-		const hadBom = diskText.startsWith("\uFEFF");
-		const diskBody = hadBom ? diskText.slice(1) : diskText;
-		const document = vscode.workspace.textDocuments.find(candidate => sameFile(candidate.uri.fsPath, file));
-		const base = document?.getText() ?? diskBody;
+		const document = vscode.workspace.textDocuments.find(candidate => candidate.uri.scheme === "file" && sameFile(candidate.uri.fsPath, file));
+		let hadBom = false;
+		let base: string;
+		if (document) {
+			base = document.getText();
+		} else {
+			let diskText: string;
+			try {
+				if ((buffer[0] === 0xff && buffer[1] === 0xfe) || (buffer[0] === 0xfe && buffer[1] === 0xff)) { throw new Error("UTF-16 BOM"); }
+				diskText = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(buffer);
+			} catch {
+				throw new Error(`${shown} is not UTF-8. Open it in VS Code with its encoding, or change it with a terminal command that preserves the encoding.`);
+			}
+			hadBom = diskText.startsWith("\uFEFF");
+			base = hadBom ? diskText.slice(1) : diskText;
+		}
 		const crlf = base.includes("\r\n");
 		const oldString = crlf ? oldRaw.replace(/\r?\n/g, "\r\n") : oldRaw;
 		const newString = crlf ? newRaw.replace(/\r?\n/g, "\r\n") : newRaw;
 		const occurrences = countOccurrences(base, oldString);
 		if (occurrences === 0) {
-			throw new Error(`oldString was not found in ${shown}. Read the file again and copy the exact text, including whitespace.`);
+			throw new Error(`oldString was not found in ${shown}. Read the file again and copy the exact text, including whitespace.${similarLines(base, oldRaw)}`);
 		}
 		if (occurrences > 1) {
 			throw new Error(`oldString occurs ${occurrences} times in ${shown}; include more surrounding lines so it is unique.`);
@@ -1007,7 +1208,7 @@ export function createCoreTools(options: {
 			const source = diagnostics();
 			const snapshots = new Map<string, readonly vscode.Diagnostic[]>();
 			capture(file, source, snapshots);
-			const result = await replaceOnce(file, oldRaw, newRaw, token);
+			const result = await withFileQueue(file, token, () => replaceOnce(file, oldRaw, newRaw, token));
 			return result + await report(source, snapshots, token);
 		},
 	};
@@ -1120,7 +1321,7 @@ export function createCoreTools(options: {
 					const oldRaw = stringField(entry, "oldString");
 					const newRaw = stringField(entry, "newString", true);
 					capture(file, source, snapshots);
-					const result = await replaceOnce(file, oldRaw, newRaw, token);
+					const result = await withFileQueue(file, token, () => replaceOnce(file, oldRaw, newRaw, token));
 					successful.add(file);
 					applied += 1;
 					lines.push(`${index + 1}. ${result}`);
@@ -1187,23 +1388,25 @@ export function createCoreTools(options: {
 			const file = resolveToolPath(record.filePath, roots());
 			const recursive = booleanField(record, "recursive", false);
 			const shown = displayPath(file, roots());
-			const stats = await fsp.stat(file).catch((error: unknown) => {
-				throw readFailure(error, shown);
-			});
-			if (stats.isDirectory()) {
-				if (roots().some(root => sameFile(root, file))) {
-					throw new Error(`Cannot delete the workspace folder ${shown}.`);
-				}
-				if (!recursive && (await fsp.readdir(file)).length > 0) {
-					throw new Error(`${shown} is not empty; pass recursive: true to delete the folder and everything in it.`);
+			return withFileQueue(file, token, async () => {
+				const stats = await fsp.stat(file).catch((error: unknown) => {
+					throw readFailure(error, shown);
+				});
+				if (stats.isDirectory()) {
+					if (roots().some(root => sameFile(root, file))) {
+						throw new Error(`Cannot delete the workspace folder ${shown}.`);
+					}
+					if (!recursive && (await fsp.readdir(file)).length > 0) {
+						throw new Error(`${shown} is not empty; pass recursive: true to delete the folder and everything in it.`);
+					}
+					checkCancellation(token);
+					await fsp.rm(file, { recursive: true, force: false });
+					return `Deleted folder ${shown}.`;
 				}
 				checkCancellation(token);
-				await fsp.rm(file, { recursive: true, force: false });
-				return `Deleted folder ${shown}.`;
-			}
-			checkCancellation(token);
-			await fsp.rm(file, { force: false });
-			return `Deleted ${shown}.`;
+				await fsp.rm(file, { force: false });
+				return `Deleted ${shown}.`;
+			});
 		},
 	};
 
@@ -1211,6 +1414,7 @@ export function createCoreTools(options: {
 		name: "get_errors",
 		group: CHAT_TOOL_GROUPS.diagnostics,
 		readOnly: true,
+		parallel: true,
 		description: "Returns the errors and warnings that VS Code reports for the given files, or for the whole workspace when filePaths is omitted. Each line gives the file, position, severity, message and the source code.",
 		inputSchema: {
 			type: "object",

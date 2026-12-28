@@ -33,14 +33,14 @@ class TerminalHost implements CocoTerminalHost, vscode.Disposable {
 	readonly onDidStartTerminalShellExecution = this.start.event;
 	readonly onDidEndTerminalShellExecution = this.end.event;
 	readonly onDidCloseTerminal = this.closed.event;
-	readonly terminals: Array<{ terminal: vscode.Terminal; options: vscode.TerminalOptions; calls: string[]; input: unknown[]; shown: boolean; shows: number }> = [];
+	readonly terminals: Array<{ terminal: vscode.Terminal; options: vscode.TerminalOptions; calls: string[]; input: unknown[]; shown: boolean; shows: number; disposals: number }> = [];
 	readonly commands: Array<{ execution: vscode.TerminalShellExecution; terminal: vscode.Terminal; push: (text: string) => void; finish: () => void }> = [];
 	integrationEnabled = true;
 	/** False: executeCommand fires no start event, like VS Code when it cannot match the shell's command line. */
 	reportStart = true;
 
 	createTerminal(options: vscode.TerminalOptions): vscode.Terminal {
-		const entry = { terminal: undefined as unknown as vscode.Terminal, options, calls: [] as string[], input: [] as unknown[], shown: false, shows: 0 };
+		const entry = { terminal: undefined as unknown as vscode.Terminal, options, calls: [] as string[], input: [] as unknown[], shown: false, shows: 0, disposals: 0 };
 		const integration = {
 			cwd: typeof options.cwd === "string" ? vscode.Uri.file(options.cwd) : options.cwd,
 			executeCommand: (command: string) => {
@@ -55,6 +55,7 @@ class TerminalHost implements CocoTerminalHost, vscode.Disposable {
 			name: options.name, shellIntegration: this.integrationEnabled ? integration : undefined,
 			show: () => { entry.shown = true; entry.shows++; }, sendText: (text: string, newLine: boolean) => entry.input.push({ text, newLine }),
 			dispose: () => {
+				entry.disposals++;
 				this.commands.filter(command => command.terminal === entry.terminal).forEach(command => command.finish());
 				this.closed.fire(entry.terminal);
 			},
@@ -556,7 +557,12 @@ suite("Coco interactive terminals", () => {
 		assert.strictEqual(differentResult.terminalId, firstResult.terminalId);
 		assert.strictEqual(host.terminals.length, 1, "no extra terminal for the same chat");
 		assert.deepStrictEqual(host.terminals[0].calls, ["first", "matching", `cd "${cwd}"`, "must start in requested cwd"]);
-		await assert.rejects(manager.run({ command: "wrong cwd", terminalId: firstResult.terminalId, cwd }, source.token), /cwd does not match/);
+		await assert.rejects(manager.run({ command: "wrong cwd", terminalId: firstResult.terminalId, cwd }, source.token), error => {
+			assert.ok(error instanceof Error);
+			assert.match(error.message, /cwd does not match/);
+			assert.ok(error.message.includes(vscode.Uri.file(otherCwd).fsPath));
+			return true;
+		});
 	});
 
 	test("only enters existing directories without shell-special characters", () => {
@@ -605,6 +611,39 @@ suite("Coco interactive terminals", () => {
 		const movedResult = await moved;
 		assert.notStrictEqual(movedResult.terminalId, firstResult.terminalId);
 		assert.strictEqual(host.terminals[1].options.cwd, cwd, "the replacement opens in the requested directory");
+	});
+
+	test("cancellation during the directory change does not create a replacement", async () => {
+		const cwd = temporaryDirectory("coco-test-target-"), otherCwd = path.resolve("coco-test-elsewhere");
+		const first = manager.run({ command: "first" }, source.token);
+		await host.next(1); host.complete(0);
+		await first;
+		Object.assign(host.terminals[0].terminal.shellIntegration!, { cwd: vscode.Uri.file(otherCwd) });
+		const moved = manager.run({ command: "must not run", cwd }, source.token);
+		await host.next(2);
+		source.cancel();
+		await assert.rejects(moved, error => error instanceof vscode.CancellationError);
+		assert.strictEqual(host.terminals.length, 1);
+		assert.strictEqual(host.terminals[0].disposals, 1);
+		assert.strictEqual(host.terminals[0].calls.length, 2);
+	});
+
+	test("cancellation closes the replacement and leaves a user's command in the original terminal", async () => {
+		const cwd = temporaryDirectory("coco-test-target-"), otherCwd = path.resolve("coco-test-elsewhere");
+		const first = manager.run({ command: "first" }, source.token);
+		await host.next(1); host.complete(0);
+		await first;
+		Object.assign(host.terminals[0].terminal.shellIntegration!, { cwd: vscode.Uri.file(otherCwd) });
+		const moved = manager.run({ command: "replacement command", cwd }, source.token);
+		await host.next(2); host.complete(1, 1);
+		await host.next(3);
+		const manual = {} as vscode.TerminalShellExecution;
+		host.start.fire({ terminal: host.terminals[0].terminal, shellIntegration: host.terminals[0].terminal.shellIntegration!, execution: manual });
+		source.cancel();
+		await assert.rejects(moved, error => error instanceof vscode.CancellationError);
+		assert.strictEqual(host.terminals[0].disposals, 0);
+		assert.strictEqual(host.terminals[1].disposals, 1);
+		assert.deepStrictEqual(host.terminals[1].calls, ["replacement command"]);
 	});
 
 	test("creates a replacement after the user closes the idle terminal", async () => {
@@ -672,6 +711,55 @@ suite("Coco interactive terminals", () => {
 		const automatic = await manager.run({ command: "use idle terminal", timeoutMs: 0 }, source.token);
 		assert.strictEqual(automatic.terminalId, second.terminalId);
 		assert.strictEqual(host.terminals.length, 2, "the user's active shell must be skipped without creating an unnecessary third shell");
+	});
+
+	test("waits for delayed output after the end event and finishes as soon as the stream drains", async () => {
+		const pending = manager.run({ command: "delayed output" }, source.token);
+		await host.next(1);
+		const command = host.commands[0];
+		host.end.fire({ terminal: command.terminal, shellIntegration: command.terminal.shellIntegration!, execution: command.execution, exitCode: 0 });
+		let settled = false;
+		void pending.then(() => { settled = true; });
+		await new Promise<void>(resolve => setTimeout(resolve, 300));
+		assert.strictEqual(settled, false, "the stream must not be cut off after 200 ms");
+		command.push("late output"); command.finish();
+		const result = await Promise.race([pending, new Promise<never>((_, reject) => setTimeout(() => reject(new Error("did not finish promptly")), 1000))]);
+		assert.strictEqual(result.output, "late output");
+		assert.strictEqual(result.outputError, undefined);
+	});
+
+	test("an earlier command timeout also reports a stream still draining", async () => {
+		const pending = manager.run({ command: "short wait", timeoutMs: 100 }, source.token);
+		await host.next(1);
+		const command = host.commands[0];
+		host.end.fire({ terminal: command.terminal, shellIntegration: command.terminal.shellIntegration!, execution: command.execution, exitCode: 0 });
+		const result = await pending;
+		assert.strictEqual(result.state, "completed");
+		assert.match(formatTerminalSnapshot(result, 12000), /still arriving.*read_terminal/);
+		command.push("later"); command.finish();
+		assert.strictEqual((await manager.read(result.terminalId)).output, "later");
+	});
+
+	test("bounds a never-ending stream and keeps later output available through read_terminal", async () => {
+		manager.dispose();
+		manager = new CocoTerminalManager(host, 20, undefined, "Chat", { drainTimeoutMs: 120 });
+		const pending = manager.run({ command: "streaming" }, source.token);
+		await host.next(1);
+		const command = host.commands[0];
+		host.end.fire({ terminal: command.terminal, shellIntegration: command.terminal.shellIntegration!, execution: command.execution, exitCode: 0 });
+		const interval = setInterval(() => command.push("chunk "), 20);
+		try {
+			const result = await pending;
+			assert.strictEqual(result.state, "completed");
+			assert.match(formatTerminalSnapshot(result, 12000), /still arriving.*read_terminal.*terminalId/);
+			assert.ok(result.output.includes("chunk"));
+			command.push("after timeout"); command.finish();
+			const read = await manager.read(result.terminalId, 1000);
+			assert.match(read.output, /after timeout/);
+			assert.strictEqual(read.outputError, undefined);
+		} finally {
+			clearInterval(interval);
+		}
 	});
 
 	test("collapses progress before applying the output cap", async () => {

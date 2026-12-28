@@ -1,5 +1,6 @@
 import { CHAT_TOOL_GROUPS, type ChatTool } from "../chat/tools/types";
-import { getCurrentWorkspaceScopeId } from "./scope";
+import { renderMemoryReview } from "./memory-review";
+import { filterEntriesVisibleInWorkspace, getCurrentWorkspaceScopeId } from "./scope";
 import type { SharedMemoryService } from "./shared-memory-service";
 import type { SharedMemoryKind } from "./types";
 
@@ -10,6 +11,7 @@ interface StoreMemoryInput {
 	title: string;
 	content: string;
 	tags?: string[];
+	keywords?: string[];
 	pinned?: boolean;
 	scope: AgentMemoryScope;
 	kind?: SharedMemoryKind;
@@ -25,6 +27,8 @@ interface SearchMemoryInput {
 	scope?: AgentMemoryScope;
 	/** Return every character of matching entries (default clips long content). */
 	full?: boolean;
+	review?: boolean;
+	offset?: number;
 }
 
 interface DeleteMemoryInput {
@@ -48,6 +52,11 @@ const STORE_SCHEMA = {
 		title: { type: "string", description: "Short descriptive title for the durable fact or decision." },
 		content: { type: "string", description: "Self-contained memory content that remains understandable in a future chat." },
 		tags: { type: "array", items: { type: "string" }, description: "Optional lowercase search tags." },
+		keywords: {
+			type: "array",
+			items: { type: "string" },
+			description: "8 to 16 words or short phrases a future request about this may use: in English and in the user's language, with synonyms, names of features and symptoms. Search relies on them; they are not shown with the entry. Give them for every new entry.",
+		},
 		pinned: { type: "boolean", description: "Prioritize this entry after it passes scope, expiry, and relevance checks." },
 		scope: {
 			type: "string",
@@ -75,6 +84,8 @@ const SEARCH_SCHEMA = {
 		includeExpired: { type: "boolean", description: "Include expired entries for maintenance and review." },
 		scope: { type: "string", enum: SCOPE_ENUM, description: "Optionally restrict results to global memory or memory owned by the current project." },
 		full: { type: "boolean", description: "Return the complete text of every entry instead of clipping long ones (default false)." },
+		review: { type: "boolean", description: "For cleaning the memory: a report of likely duplicates, expired, oldest and longest entries, then all entries in full, page by page. query, limit and full are ignored." },
+		offset: { type: "number", minimum: 0, description: "With review: the entry to continue from, as the last page says." },
 	},
 	additionalProperties: false,
 };
@@ -109,6 +120,7 @@ function inputObject<T>(input: unknown): T {
 
 async function storeMemory(memory: SharedMemoryService, input: StoreMemoryInput): Promise<string> {
 	const destination = resolveScope(input.scope);
+	await memory.refresh();
 	const existing = input.id ? memory.get(input.id) : undefined;
 	if (existing?.scope === "workspace" && existing.scopeId !== getCurrentWorkspaceScopeId()) {
 		throw new Error("Cannot update memory owned by another project.");
@@ -123,7 +135,13 @@ async function storeMemory(memory: SharedMemoryService, input: StoreMemoryInput)
 		`Saved ${label}/${entry.kind} memory ${entry.id}: ${entry.title}`,
 		`Size: ${entry.content.length} chars (~${estimatedTokens} tokens).`,
 	];
-	for (const candidate of memory.similarEntries(entry, 2)) {
+	if (input.id && !existing) {
+		lines.push(`Note: no entry had the id ${input.id}, so a new one was created. If you meant to update an entry, search for its current id.`);
+	}
+	if (!entry.keywords) {
+		lines.push("Note: the entry has no keywords, so requests in another language or with other words may not find it. Save it again by id with keywords.");
+	}
+	for (const candidate of memory.similarEntries(entry, 2, { workspaceId: getCurrentWorkspaceScopeId() })) {
 		lines.push(
 			`Warning: close to existing ${candidate.id} "${candidate.title}" (similarity ${candidate.similarity.toFixed(2)}). ` +
 			`Update that id if this is the same fact; keep each entry one thought.`
@@ -132,8 +150,15 @@ async function storeMemory(memory: SharedMemoryService, input: StoreMemoryInput)
 	return lines.join("\n");
 }
 
-function searchMemory(memory: SharedMemoryService, input: SearchMemoryInput): string {
+async function searchMemory(memory: SharedMemoryService, input: SearchMemoryInput): Promise<string> {
 	const selectedScope = input.scope ? resolveScope(input.scope) : undefined;
+	await memory.refresh();
+	if (input.review === true) {
+		const workspaceId = selectedScope?.scopeId ?? getCurrentWorkspaceScopeId();
+		const visible = filterEntriesVisibleInWorkspace(memory.list(), workspaceId)
+			.filter(entry => !selectedScope || entry.scope === selectedScope.scope);
+		return renderMemoryReview(visible, { offset: Number(input.offset) || 0 });
+	}
 	const entries = memory.search(input.query ?? "", input.limit ?? 12, {
 		workspaceId: selectedScope?.scopeId ?? getCurrentWorkspaceScopeId(),
 		includeExpired: input.includeExpired === true,

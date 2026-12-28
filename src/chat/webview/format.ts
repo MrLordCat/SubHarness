@@ -259,6 +259,13 @@ export function describeToolCall(name: string, input: unknown): ToolCallDescript
 		const record = inputRecord(input);
 		switch (name) {
 			case "read_file": {
+				if (Array.isArray(record.files) && record.files.length > 0) {
+					const first = textField(inputRecord(record.files[0]), "filePath");
+					if (first !== undefined) {
+						const more = record.files.length - 1;
+						return { title: `Read ${baseName(first)}${more > 0 ? ` and ${more} more` : ""}` };
+					}
+				}
 				const file = textField(record, "filePath");
 				if (file === undefined) {
 					return fallbackDescription(name, input);

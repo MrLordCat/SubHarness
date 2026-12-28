@@ -5,6 +5,8 @@ import * as vscode from "vscode";
 import { createChatToolSource, DENIED_TOOL_RESULT } from "../chat/tool-executor";
 import { ChatToolCatalog, isCopilotOnlyTool, TOOL_OVERRIDES_KEY, type ToolRegistry } from "../chat/tools/catalog";
 import { createCoreTools } from "../chat/tools/core-tools";
+import { createSymbolTools } from "../chat/tools/symbol-tools";
+import { createWebTools } from "../chat/tools/web-tools";
 import { compileDangerousCommandRules, DEFAULT_DANGEROUS_COMMANDS, DEFAULT_DANGEROUS_COMMAND_NAMES, findDangerousCommand, findDangerousCommands } from "../chat/tools/danger";
 import { createChatTerminalTools } from "../chat/tools/terminal-tools";
 import { MAX_IMAGE_BYTES, type ChatTool, type ChatToolOutput } from "../chat/tools/types";
@@ -454,6 +456,19 @@ suite("chat tool policy", () => {
 		assert.deepStrictEqual(runs, ["guarded"]);
 	});
 
+	test("only explicitly safe built-ins get parallel tool definitions", () => {
+		const guarded = chatTool("held", { readOnly: true, parallel: true, needsConfirmation: () => ({ title: "t", detail: "d", reason: "r" }) });
+		const memory = chatTool("memory", { readOnly: true });
+		const source = createChatToolSource({ enabledTools: () => [...createCoreTools({ diagnostics: false }), ...createSymbolTools(), ...createWebTools(), guarded, memory], groups: () => [], setEnabled: async () => undefined });
+		const names = source.tools.filter(tool => (tool as { parallel?: boolean }).parallel === true).map(tool => tool.name).sort();
+		assert.deepStrictEqual(names, ["fetch_webpage", "file_search", "get_errors", "grep_search", "list_code_usages", "list_dir", "read_file", "view_image", "workspace_symbols"]);
+		const schema = source.tools.find(tool => tool.name === "read_file")!.inputSchema as { required?: string[]; additionalProperties?: boolean; properties: { files: { items: { required: string[]; additionalProperties: boolean } } } };
+		assert.strictEqual(schema.required, undefined);
+		assert.strictEqual(schema.additionalProperties, false);
+		assert.deepStrictEqual(schema.properties.files.items.required, ["filePath"]);
+		assert.strictEqual(schema.properties.files.items.additionalProperties, false);
+	});
+
 	test("a non-object call names the tool and the fields it takes", async () => {
 		const source = createChatToolSource({
 			enabledTools: () => createCoreTools({ roots: { roots: () => [] }, diagnostics: false }),
@@ -462,7 +477,7 @@ suite("chat tool policy", () => {
 		});
 		await assert.rejects(
 			source.invoke("read_file", "src/a.ts" as never, token()),
-			/Tool input for read_file must be a JSON object with these fields: filePath \(required\), startLine, endLine\./
+			/Tool input for read_file must be a JSON object with these fields: filePath, startLine, endLine, files\./
 		);
 	});
 });

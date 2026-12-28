@@ -26,7 +26,9 @@ import { getFollowedCodexContext, onDidChangeFollowedCodexContext } from "./cont
 import { registerModelBehaviorCommands } from "./ui/model-behavior-commands";
 import { LlamaQuickActionsProvider } from "./ui/quick-access";
 import { SessionQualityPanel } from "./ui/session-quality-panel";
-import { MemoryManagerPanel, estimateMemoryTokens } from "./ui/memory-manager";
+import { estimateMemoryTokens } from "./memory/memory-review";
+import { MemoryManagerPanel } from "./ui/memory-manager";
+import { restoreMemoryFromBackup } from "./ui/memory-restore";
 import { ApiProviderManagerPanel } from "./ui/api-provider-manager";
 import { ApiProviderService } from "./api-providers/api-provider-service";
 import { ProviderDirectory } from "./providers/provider-directory";
@@ -979,6 +981,15 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 		quickActionsProvider.refresh();
 	}));
 	context.subscriptions.push(apiProviderService.onDidChangeBalance(() => quickActionsProvider.refresh()));
+	context.subscriptions.push(memoryService.startWatching());
+	if (memoryService.loadIssue) {
+		logService.log("memory.load_issue", { message: memoryService.loadIssue });
+		void vscode.window.showWarningMessage(memoryService.loadIssue, "Restore Entries").then(action => {
+			if (action) {
+				void vscode.commands.executeCommand("llamacpp.restoreMemory");
+			}
+		});
+	}
 	context.subscriptions.push(memoryService.onDidChange(() => quickActionsProvider.refresh()));
 	context.subscriptions.push(memoryService.onDidChange(() => MemoryManagerPanel.refreshIfOpen()));
 	context.subscriptions.push(tokenUsageHistory.onDidChange(() => quickActionsProvider.refresh()));
@@ -2583,8 +2594,12 @@ const performanceStatusBar = vscode.window.createStatusBarItem(vscode.StatusBarA
 				return;
 			}
 			await memoryService.clear();
-			vscode.window.showInformationMessage("Shared memory cleared.");
+			vscode.window.showInformationMessage("Shared memory cleared. \"SubHarness: Restore Shared Memory\" brings entries back.");
 		})
+	);
+
+	context.subscriptions.push(
+		vscode.commands.registerCommand("llamacpp.restoreMemory", () => restoreMemoryFromBackup(memoryService))
 	);
 
 	context.subscriptions.push(

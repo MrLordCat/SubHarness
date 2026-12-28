@@ -418,6 +418,9 @@ export function renderChatMessage(message: ChatMessage, options: Pick<LanguageMo
 				results.push(toolResult(callId, STOPPED_TOOL_RESULT));
 			}
 		}
+		// Calls that ran side by side finish in any order. The order of the calls is the same in the turn that made
+		// them and in every later request, which keeps the provider's prompt cache.
+		results.sort((left, right) => calls.indexOf(left.callId) - calls.indexOf(right.callId));
 		if (results.length > 0) {
 			converted.push(vscode.LanguageModelChatMessage.User(results));
 		}

@@ -68,8 +68,8 @@ Tool Result Format and Knowledge Verification, with readable mode labels instead
 of raw setting values. Individual providers no longer repeat Working Context
 rows; their tooltips show the effective value.
 
-**Memory** opens Shared Memory when clicked and keeps Memory Health and, when
-entries exist, Clear All Entries.
+**Memory** opens Shared Memory when clicked and keeps Memory Health, Review with
+the Agent, Restore Entries and, when entries exist, Clear All Entries.
 
 Coco has its own Tokens, Prompt Cache and Context metric rows (with Throughput
 when available), the static **Context Window** row, and a usage history

@@ -98,6 +98,57 @@ suite("Provider registry contracts", () => {
 		const directory = new ProviderDirectory({ getSecret: async () => undefined, getApiProfiles: async () => [], getConfigValue: (_key, fallback) => fallback, getProviderSources: () => [custom], getSubscriptionStatuses: () => new Map([[custom.id, { state: "connected", summary: "Connected" }]]), probeIntervalMs: 0 });
 		try { await directory.refresh(); assert.strictEqual(directory.stateOf(custom.id), "online"); } finally { directory.dispose(); }
 	});
+	test("a change of one provider reads only that provider again, and a burst of changes is announced twice", async () => {
+		let now = 1_000_000;
+		const reads: string[] = [];
+		const emitters = new Map(["one", "two"].map(name => [name, new vscode.EventEmitter<void>()]));
+		const counted = (name: string): vscode.LanguageModelChatProvider => ({
+			...adapter(`${name}::model`),
+			onDidChangeLanguageModelChatInformation: emitters.get(name)!.event,
+			provideLanguageModelChatInformation: async () => {
+				reads.push(name);
+				return [{ id: `${name}::model`, name, family: "test", version: "1", maxInputTokens: 100, maxOutputTokens: 10, capabilities: {} }];
+			},
+		});
+		const registry = new ProviderRegistry([...emitters.keys()].map(id => ({ id, provider: counted(id), ownsModel: () => false })), { now: () => now });
+		let updates = 0;
+		registry.onDidChange(() => updates++);
+		try {
+			await registry.models({ silent: true }, token);
+			assert.deepStrictEqual(reads.splice(0), ["one", "two"]);
+			for (let count = 0; count < 5; count++) { emitters.get("two")!.fire(); }
+			assert.deepStrictEqual((await registry.models({ silent: true }, token)).map(model => model.id), ["one::model", "two::model"]);
+			assert.deepStrictEqual(reads.splice(0), ["two"]);
+			await new Promise(resolve => setTimeout(resolve, 400));
+			assert.strictEqual(updates, 2);
+			now += 21_000;
+			emitters.get("one")!.fire();
+			await registry.models({ silent: true }, token);
+			assert.deepStrictEqual(reads.splice(0), ["one", "two"], "a kept catalog does not get old");
+		} finally { registry.dispose(); }
+	});
+	test("an answer that a change made old is not remembered over the newer one", async () => {
+		const changed = new vscode.EventEmitter<void>();
+		const answers: ((ids: string[]) => void)[] = [];
+		const slow: vscode.LanguageModelChatProvider = {
+			...adapter("example::old"),
+			onDidChangeLanguageModelChatInformation: changed.event,
+			provideLanguageModelChatInformation: () => new Promise(resolve => answers.push(ids => resolve(ids.map(id =>
+				({ id, name: id, family: "test", version: "1", maxInputTokens: 100, maxOutputTokens: 10, capabilities: {} }))))),
+		};
+		const registry = new ProviderRegistry([{ id: "example", provider: slow, ownsModel: () => false }]);
+		try {
+			const before = registry.models({ silent: true }, token);
+			changed.fire();
+			const after = registry.models({ silent: true }, token);
+			answers[1](["example::new"]);
+			await after;
+			answers[0](["example::old"]);
+			await before;
+			assert.strictEqual(registry.resolve("example::new").id, "example");
+			assert.throws(() => registry.resolve("example::old"), /No registered provider/);
+		} finally { registry.dispose(); changed.dispose(); }
+	});
 	test("invalidates catalog ownership when an adapter changes and disposes its subscriptions", async () => {
 		const changed = new vscode.EventEmitter<void>(), implementation = { ...adapter("example::model"), onDidChangeLanguageModelChatInformation: changed.event };
 		const registry = new ProviderRegistry([{ id: "example", provider: implementation, ownsModel: () => false }]);

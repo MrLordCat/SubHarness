@@ -6,6 +6,8 @@ export interface SharedMemoryEntry {
 	title: string;
 	content: string;
 	tags: string[];
+	/** Words people may search with, in English and their own language; used for ranking, never shown to the model. */
+	keywords?: string[];
 	pinned: boolean;
 	scope: SharedMemoryScope;
 	scopeId?: string;
@@ -22,6 +24,7 @@ export interface SharedMemoryUpsertInput {
 	title: string;
 	content: string;
 	tags?: string[];
+	keywords?: string[];
 	pinned?: boolean;
 	scope?: SharedMemoryScope;
 	scopeId?: string;
@@ -61,6 +64,14 @@ export interface SharedMemorySimilarEntry {
 	id: string;
 	title: string;
 	similarity: number;
+}
+
+/** An entry of a backup that is gone or has another text now. */
+export interface SharedMemoryRestoreCandidate {
+	entry: SharedMemoryEntry;
+	backedUpAt: number;
+	/** The entry as it is now; absent when it is gone. */
+	replaces?: SharedMemoryEntry;
 }
 
 export interface SharedMemoryHealthIssue {

@@ -36,6 +36,7 @@
 	min-width: 36px;
 	min-height: 36px;
 	border: 0;
+	border-radius: 10px;
 	background: transparent;
 	color: var(--vscode-foreground);
 	font-size: 26px;
@@ -360,6 +361,13 @@
 	outline-offset: -2px;
 }
 
+/* An opened chat focuses Back for screen readers; on a touch screen its ring only looks like a stuck button. */
+@media (hover: none) and (pointer: coarse) {
+	.remote-root .remote-split-chat .remote-back:focus-visible {
+		outline: none;
+	}
+}
+
 .remote-root .remote-collapse {
 	display: grid;
 	grid-template-rows: 0fr;
@@ -484,6 +492,37 @@
 	flex: 0 0 auto;
 }
 
+.remote-pull-refresh {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	gap: 8px;
+	height: 0;
+	overflow: hidden;
+	color: var(--vscode-descriptionForeground);
+	font-size: 12px;
+}
+
+.remote-pull-spinner {
+	width: 14px;
+	height: 14px;
+	border: 2px solid currentColor;
+	border-right-color: transparent;
+	border-radius: 50%;
+}
+
+.remote-pull-refreshing .remote-pull-spinner {
+	animation: remote-pull-spin 800ms linear infinite;
+}
+
+@keyframes remote-pull-spin {
+	to { transform: rotate(360deg); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.remote-pull-refreshing .remote-pull-spinner { animation: none; }
+}
+
 .remote-root .remote-split-list > .remote-main {
 	flex: 1 1 0;
 	min-width: 0;
@@ -494,8 +533,21 @@
 }
 
 @media (max-width: 1023px) {
+	.remote-root .remote-split-chat {
+		touch-action: pan-y pinch-zoom;
+	}
+
 	.remote-root .remote-split-chat-open > .remote-split-list {
 		display: none;
+	}
+
+	.remote-root .remote-split-chat-open.remote-gesture-back:not(.remote-split-external) > .remote-split-list {
+		display: flex;
+	}
+
+	.remote-root .remote-gesture-back > .remote-split-list,
+	.remote-root .remote-split.remote-gesture-returned:not(.remote-split-chat-open) > .remote-split-list {
+		animation: none !important;
 	}
 
 	.remote-root .remote-split-chat-open > .remote-split-chat {
@@ -786,25 +838,133 @@
 		--aab-gutter: 8px;
 	}
 
-	.remote-root .remote-split-chat .chat-root > .composer {
+	/* Everything below the messages is one sheet: the panels are its rows, the input is its end. */
+	.remote-root .remote-split-chat .chat-dock {
+		--remote-dock-line: var(--vscode-input-border, var(--vscode-widget-border, rgba(128, 128, 128, 0.35)));
+
+		display: flex;
+		flex: 0 0 auto;
+		flex-direction: column;
+		border-top: 1px solid var(--remote-dock-line);
+		border-radius: 16px 16px 0 0;
+		background: var(--vscode-input-background);
+		transition: border-color var(--aab-fast) ease;
+	}
+
+	.remote-root .remote-split-chat .chat-dock:has(.composer-input:focus) {
+		border-top-color: var(--vscode-focusBorder);
+	}
+
+	.remote-root .remote-split-chat .chat-dock > :is(.todo-panel, .changes-panel, .open-subagents, .queued-messages, .approval-stack) {
+		margin: 0;
+		padding: 4px 8px 4px 14px;
+		border: 0;
+		border-bottom: 1px solid color-mix(in srgb, var(--remote-dock-line) 60%, transparent);
+		border-radius: 0;
+		background: transparent;
+		font-size: 13px;
+	}
+
+	.remote-root .remote-split-chat .chat-dock > .approval-stack {
+		padding: 8px;
+	}
+
+	.remote-root .remote-split-chat .approval-card {
+		font-size: 13px;
+	}
+
+	.remote-root .remote-split-chat .approval-card .approval-actions {
+		flex-wrap: wrap;
+		gap: 8px;
+	}
+
+	.remote-root .remote-split-chat .approval-card .approval-actions button {
+		min-height: 36px;
+		border-radius: 8px;
+		font-size: 13px;
+	}
+
+	.remote-root .remote-split-chat .question-option {
+		padding: 6px 0;
+	}
+
+	.remote-root .remote-split-chat .question-input {
+		font-size: 16px;
+	}
+
+	.remote-root .remote-split-chat .subagent-stop {
+		min-height: 28px;
+		padding: 0 10px;
+	}
+
+	.remote-root .remote-split-chat .chat-dock :is(.todo-toggle, .changes-toggle, .open-subagents-toggle) {
+		gap: 6px;
+		min-height: 36px;
+		font-size: 13px;
+	}
+
+	.remote-root .remote-split-chat .chat-dock :is(.todo-list, .open-subagents-list) {
+		font-size: 13px;
+	}
+
+	.remote-root .remote-split-chat .chat-dock .todo-list {
+		max-height: 30vh;
+		overflow-y: auto;
+		overscroll-behavior: contain;
+	}
+
+	.remote-root .remote-split-chat .chat-dock .todo-item {
+		padding: 3px 0;
+	}
+
+	.remote-root .remote-split-chat .chat-dock .changes-head :is(.change-additions, .change-deletions) {
+		font-size: 12px;
+	}
+
+	.remote-root .remote-split-chat .chat-dock .changes-button {
+		min-height: 32px;
+		padding: 0 14px;
+		border-radius: 8px;
+		font-size: 13px;
+	}
+
+	.remote-root .remote-split-chat .chat-dock .changes-notice {
+		margin: 0;
+		padding: 4px 0;
+		font-size: 12px;
+	}
+
+	.remote-root .remote-split-chat .chat-dock .changes-row {
+		min-height: 36px;
 		padding: 0;
 	}
 
-	.remote-root .remote-split-chat .chat-root > .composer .composer-box {
+	.remote-root .remote-split-chat .chat-dock .change-path {
+		font-size: 12px;
+		line-height: 32px;
+	}
+
+	.remote-root .remote-split-chat .chat-dock :is(.change-file-action, .queued-message-remove, .open-subagent-close, .open-subagent-stop) {
+		min-width: 32px;
+		height: 32px;
+	}
+
+	.remote-root .remote-split-chat .chat-dock > .composer {
+		padding: 0;
+	}
+
+	.remote-root .remote-split-chat .chat-dock > .composer .composer-box {
 		padding: 6px 8px 8px;
 		border: 0;
 		border-radius: 0;
+		background: transparent;
+		box-shadow: none;
 	}
 
-	.remote-root .remote-split-chat .chat-root > .composer .composer-input {
+	.remote-root .remote-split-chat .chat-dock > .composer .composer-input {
 		min-height: 38px;
 		padding: 7px 8px;
 		border-radius: 8px;
-	}
-
-	.remote-root .remote-split-chat .chat-root > .composer .composer-input:focus-visible {
-		outline: 1px solid var(--vscode-focusBorder);
-		outline-offset: -1px;
 	}
 
 	.remote-root .remote-split-chat .chat-message:has(.msg-user) {
@@ -858,16 +1018,16 @@
 	}
 
 	/* The input's popups are sheets that rise over the input, as wide as the screen. */
-	.remote-root .remote-split-chat .chat-root > .composer {
+	.remote-root .remote-split-chat .chat-dock > .composer {
 		position: relative;
 		z-index: 5;
 	}
 
-	.remote-root .remote-split-chat .chat-root > .composer .picker {
+	.remote-root .remote-split-chat .chat-dock > .composer .picker {
 		position: static;
 	}
 
-	.remote-root .remote-split-chat .chat-root > .composer .picker > .picker-popup {
+	.remote-root .remote-split-chat .chat-dock > .composer .picker > .picker-popup {
 		--aab-popup-from: 24px;
 
 		top: auto;
@@ -889,7 +1049,7 @@
 		transform: none !important;
 	}
 
-	.remote-root .remote-split-chat .chat-root > .composer .popup-head {
+	.remote-root .remote-split-chat .chat-dock > .composer .popup-head {
 		position: sticky;
 		z-index: 2;
 		top: -6px;
@@ -899,6 +1059,27 @@
 		justify-content: space-between;
 		min-height: 44px;
 		background: var(--vscode-quickInput-background, var(--vscode-editor-background));
+		touch-action: none;
+	}
+
+	@media (any-pointer: coarse) {
+		.remote-root .remote-split-chat .composer .popup-head {
+			min-height: 52px;
+			padding-top: 8px;
+		}
+
+		.remote-root .remote-split-chat .composer .popup-head::before {
+			position: absolute;
+			top: 2px;
+			left: 50%;
+			width: 36px;
+			height: 4px;
+			border-radius: 4px;
+			background: var(--vscode-descriptionForeground);
+			content: "";
+			opacity: 0.5;
+			transform: translateX(-50%);
+		}
 	}
 
 	.remote-root .remote-split-chat .popup-head-title,

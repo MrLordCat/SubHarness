@@ -19,12 +19,14 @@ The current format is version 2:
 ```json
 {
   "version": 2,
+  "revision": 41,
   "entries": [
     {
       "id": "stable-id",
       "title": "Current project build command",
       "content": "Run npm run check before packaging the VSIX.",
       "tags": ["build", "validation"],
+      "keywords": ["сборка", "проверка перед релизом", "installer", "bundle"],
       "pinned": false,
       "scope": "workspace",
       "scopeId": "file:///D:/GitHub/llama-vscode-chat",
@@ -38,11 +40,26 @@ The current format is version 2:
 
 Version-one entries migrate automatically to `scope: "global"` and
 `kind: "other"`. Their ids, text, tags, pin state, and timestamps are retained.
-The migrated document is persisted during initialization.
+The migrated document is written with the next change; starting VS Code does not
+rewrite the file.
 
-Writes use a temporary file and rename. Invalid startup data is preserved as an
-`.invalid-<timestamp>` backup before a new empty document is created. Invalid
-manual edits are rejected on reload without replacing active in-memory data.
+Every VS Code window of the profile uses the same file. A change takes a lock
+file, reads the file again, is applied to what it holds at that moment and
+replaces it through a temporary file and rename, so windows do not undo each
+other's changes. If the file cannot be read or locked, the change fails and the
+file stays as it is. Other windows notice a new version within three seconds and
+before every request and memory tool call. `revision` counts the writes: a file
+without it was written by version 2.3.14 or older, which replaced the whole file
+with its own copy, and the entries this window knows are merged back in.
+
+A file that is not valid JSON is copied to `.invalid-<timestamp>`; memory goes
+on with the entries the window has loaded, or with the newest backup, and VS
+Code shows a warning.
+
+`memory/backups/` keeps the 20 newest copies: one before the first change of a
+day, and one before clearing, restoring and each review. **SubHarness: Restore
+Shared Memory** lists the entries of the backups that are deleted or changed now
+and brings the chosen ones back.
 
 ## Scope And Types
 
@@ -80,17 +97,25 @@ In the SubHarness chat, the extension adds a `<memory>` block to the user
 request when the index or a relevant entry is new or edited. Entries are first
 filtered by active project scope and expiry, then ranked with:
 
-- weighted exact title, tag, and content terms;
-- BM25-style document frequency and length normalization;
-- conservative trigram matching for misspellings and related word forms;
+- the words of the title, tags, keywords and text, in this order of weight,
+  without Russian and English endings and stop words;
+- BM25 document frequency; only the text part is normalized by length;
+- trigram matching for words that no entry contains, such as typos;
 - exact title-phrase and pinned boosts after relevance is established;
 - update time as the final tie-breaker.
+
+`keywords` are search words in English and the user's language. They connect a
+request in one language with an entry in another and are never sent to the
+model. Agents give them with every new entry.
 
 The block starts with an index of the visible entries, newest first, up to 100
 lines; a longer store ends with a count and a hint to use
 `llamacpp_search_memory`. It then carries the full text of the pinned entries
-and of the entries that match the message. Pinned entries are included even
-when the message shares no terms with them, within half of the entry budget.
+and of at most four entries about the subject of the message: an entry needs a
+distinctive word in its title, tags or keywords and at least 55% of the best
+score. Small talk gets none. Texts over 1,600 characters are cut in the middle.
+Pinned entries are included even when the message shares no terms with them,
+within half of the entry budget.
 
 Later requests resend an entry only when it is new or was edited, and resend
 the index only when it changed; earlier requests stay byte-stable for
@@ -108,12 +133,27 @@ automatic retrieval.
 Both injection paths can be turned off with `llamacpp.memoryEnabled` or
 `llamacpp.memoryAutoInject`; see [CHAT.md](CHAT.md#memory).
 
+## Review
+
+Similar and outdated entries pile up. When the entries of a project (with the
+global ones) take more than `llamacpp.memoryReviewTokens` estimated tokens
+(30,000 by default, 0 turns it off), the next request also asks the agent to
+review the memory after the user's task: merge entries about the same thing,
+correct or delete what is no longer true, shorten the long ones. The answer
+starts with a note about it. This happens at most once a day per project, only
+while the three memory tools are turned on, and after a backup.
+
+**SubHarness: Review Shared Memory with the Agent** and Quick Access → Memory →
+**Review with the Agent** start the same in a new chat at any time.
+
 ## Agent Tools
 
 - `llamacpp_store_memory`: create or update an entry with mandatory `global`
   or `workspace` scope. Workspace identity is always filled by the extension.
 - `llamacpp_search_memory`: hybrid search over global plus current-project
-  entries, optionally restricted to one of those scopes.
+  entries, optionally restricted to one of those scopes. `review: true` returns
+  a report instead (likely duplicates, expired, oldest and longest entries) and
+  then every entry in full, similar ones next to each other, page by page.
 - `llamacpp_delete_memory`: delete one entry by exact id and mandatory scope.
   Workspace deletion is rejected if the entry belongs to another project.
 
@@ -123,19 +163,19 @@ with `SubHarness: Clear Shared Memory`.
 
 ## Limits
 
-- 500 entries total.
+- 1,000 entries total.
 - 160 characters per title.
 - 24,000 characters per stored content value.
 - 4,096 characters per entry content saved by the agent tools or the memory
   panel (`MAX_NEW_CONTENT_CHARS`); longer text is rejected, so keep one
   thought per entry.
-- 16 normalized tags, 48 characters each.
+- 16 normalized tags and 24 keywords, 48 characters each.
 - 32,768 tokens maximum automatic injection budget.
 
 Search indexing considers at most the first 12,000 content characters per
 entry to keep retrieval responsive; stored and returned content is not reduced.
-When the store is full, the oldest non-pinned entry is evicted. A store made
-entirely of pinned entries rejects additional entries.
+When the store is full, an expired entry makes room; without one, the new entry
+is rejected with a request to clean up. Nothing else is removed silently.
 
 ## Safety Model
 

@@ -9,6 +9,19 @@ Chats are end-to-end encrypted between your devices. The relay at
 `remote.nodividin.ee` routes and stores only ciphertext: it sees which of your
 devices are connected and when, not what the chats say.
 
+## Phone layout
+
+Below 600 pixels everything under the messages is one sheet across the screen:
+the todo list, the changed files with **Keep** and **Undo**, waiting approvals,
+open subagents and queued messages are its rows, and the input is its end.
+
+## Phone gestures
+
+On a narrow screen, swipe right to return from a file or chat. Swipe down on a
+composer sheet or an unzoomed image to close it, or on the focused composer to
+hide the keyboard. In the built-in chat list, pull down from the top to refresh
+the devices and chats. The buttons remain available for each action.
+
 ## What you need
 
 - A nodividin.ee account with Remote access.

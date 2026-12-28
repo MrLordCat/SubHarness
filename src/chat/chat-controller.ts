@@ -12,7 +12,8 @@ import { accountlessModelId, compactChatHistory, COMPACTION_MODEL_CHAT, estimate
 import { cleaningPaysOff, cleaningReplayTokens, CONTEXT_CLEANING_MAX_BUDGET, CONTEXT_CLEANING_MIN_SAVING_RATIO, CONTEXT_CLEANING_REPLAY_RATIO, estimateRequestTokens, measuredTokenScale, modelCleaningBudget, planContextCleaning, providerTokenScale, reportedTokenScale, staleOnlyCompaction, type ChatCleaningEvent } from "./context-cleaning";
 import { chatRequestBreakdown, type ChatRequestBreakdownEvent } from "./request-breakdown";
 import { activeCompaction, systemMessage, type ChatCompactionPart } from "./lm-messages";
-import { MEMORY_INDEX_ID, type ChatMemoryContext, type ChatMemorySource } from "./memory-context";
+import { MEMORY_INDEX_ID, type ChatMemoryContext, type ChatMemoryReview, type ChatMemorySource } from "./memory-context";
+import { MEMORY_TOOL_NAMES } from "../memory/tools";
 import type { ChatMemoryStore } from "./memory-store";
 import { CHAT_MAX_REQUESTS, DEFAULT_CHAT_TITLE, titleFromParts, type ChatSessionStore, type StoredSubagent } from "./session-store";
 import { chatExportFileName, renderChatMarkdown } from "./chat-export";
@@ -98,6 +99,8 @@ export interface ChatControllerDeps {
 	state: vscode.Memento;
 	/** Settings shared by every workspace, such as the starred models; without it they stay in `state`. */
 	globalState?: vscode.Memento;
+	/** Whether any chat works now; one that waits for the user's answer does not. */
+	onWorking?(working: boolean): void;
 	log?: (event: string, data: Record<string, unknown>) => void;
 	/** Records the files each turn changed; without it the chat has no Keep/Undo. */
 	changes?: ChatChangeTrackerLike;
@@ -205,6 +208,10 @@ export interface ChatCompactionDeps {
 
 const ACTIVE_SESSION_KEY = "llamacpp.chat.activeSession";
 const LAST_MODEL_KEY = "llamacpp.chat.lastModel";
+/** The models of the last start, in the global state. The chat shows them until the providers have answered. */
+const MODEL_CACHE_KEY = "llamacpp.chat.modelCache";
+const MODEL_CACHE_MAX_CHARS = 400_000;
+const MODEL_CACHE_DELAY_MS = 5_000;
 /** Starred model ids; kept in the global state, so every workspace shares them. */
 const FAVORITE_MODELS_KEY = "llamacpp.chat.favoriteModels";
 const FAVORITE_MODELS_LIMIT = 200;
@@ -227,6 +234,7 @@ const QUOTA_COALESCE_MS = 2_000;
 const QUOTA_REFRESH_INTERVAL_MS = 30_000;
 const MEMORY_COALESCE_MS = 150;
 const MEMORY_ID_MAX_CHARS = 80;
+const MEMORY_REVIEW_TEXT = "Review the shared memory: merge duplicates, correct or delete outdated entries, shorten the long ones.";
 const NO_MODEL_NOTICE = "No model is available. Configure a provider first.";
 const COMPACTING_DETAIL = "Compacting context…";
 const CLEANING_DETAIL = "Cleaning context…";
@@ -1061,9 +1069,13 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 	private readonly _modelChangeSubscription: vscode.Disposable;
 	private _models: vscode.LanguageModelChatInformation[] = [];
 	private _modelsLoaded = false;
+	private _modelsTask: Promise<void> | undefined;
+	private _modelCacheTimer: NodeJS.Timeout | undefined;
 	private _selectedModelId: string | undefined;
 	private readonly _runtimes = new Map<string, SessionRuntime>();
 	private _activeId: string | undefined;
+	/** Chats whose next request is a memory review the user asked for. */
+	private readonly _memoryReviews = new Set<string>();
 	private _sessionTask: Promise<void> | undefined;
 	private _sessionLoaded = false;
 	private _sessionSwitch: Promise<void> = Promise.resolve();
@@ -1085,6 +1097,8 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 
 	constructor(deps: ChatControllerDeps) {
 		this._deps = deps;
+		const known = deps.globalState?.get<vscode.LanguageModelChatInformation[]>(MODEL_CACHE_KEY);
+		this._models = Array.isArray(known) ? known.filter(model => typeof model?.id === "string" && typeof model.name === "string") : [];
 		this._modelChangeSubscription = deps.onDidChangeModels(() => { void this._onModelsChanged(); });
 		this._quotaSubscription = deps.quota?.onDidChange?.(() => this._scheduleQuotaBroadcast());
 		this._memorySubscription = deps.memoryStore?.onDidChange?.(() => this._scheduleMemoryBroadcast());
@@ -1123,6 +1137,20 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 		});
 		this._attachments.set(webview, attachment);
 		return attachment;
+	}
+
+	/** Has the agent clean up the shared memory in a chat of its own; false when its memory tools are turned off. */
+	async reviewMemory(): Promise<boolean> {
+		if (!this._canReviewMemory()) {
+			return false;
+		}
+		await this.newChat();
+		const runtime = this._active();
+		if (runtime) {
+			this._memoryReviews.add(runtime.meta.id);
+			void this._send(runtime, MEMORY_REVIEW_TEXT).catch(error => this._log("chat.memory.review_failed", { message: errorMessage(error) }));
+		}
+		return true;
 	}
 
 	newChat(): Promise<void> {
@@ -1821,6 +1849,7 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 		this._remotePreviews.dispose();
 		this._remoteChatsChanged.dispose();
 		this._remoteNotices.dispose();
+		clearTimeout(this._modelCacheTimer);
 		this._quotaSubscription?.dispose();
 		this._accountSubscription?.dispose();
 		this._contextSettingsSubscription?.dispose();
@@ -1851,11 +1880,25 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 		};
 		const webview = source.kind === "local" ? source.webview : undefined;
 		switch (message.type) {
-			case "ready":
-				await this._ensureModels();
+			case "ready": {
+				// The chat shows with the models known last time; the providers' answers replace them within seconds.
+				const loading = this._ensureModels();
+				const early = !this._modelsLoaded && this._models.length > 0;
+				if (early) {
+					this._refreshSelection();
+				} else {
+					await loading;
+				}
 				await this._ensureSession();
+				this._refreshSelection();
 				this._reply(source, this._initMessage());
+				this._log("chat.ready", { earlyModels: early, models: this._models.length });
+				if (early) {
+					await loading;
+					this._broadcastModels();
+				}
 				return;
+			}
 			case "send":
 				await this._send(await target(), message.text, message.attachments);
 				return;
@@ -2371,6 +2414,7 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 			if (!started) {
 				runtime.preparing = undefined;
 				cts.dispose();
+				this._broadcastActivity();
 			}
 			runtime.busy = false;
 			this._deliverQueued(runtime);
@@ -2459,7 +2503,9 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 			const reports = runtime.pendingReports && runtime.pendingReports.length > 0
 				? `<subagent_reports>\nBackground subagents finished before the Stop; their reports were not collected:\n\n${runtime.pendingReports.join("\n\n")}\n</subagent_reports>`
 				: undefined;
-			const hostContext = [this._turnContext(), reports, openSubagentsContext(runtime.subagents.values(), this._deps.remoteTasks?.openFor?.(runtime.meta.id))].filter(Boolean).join("\n\n") || undefined;
+			// A continuation and another project's task go on with work that is not this chat's user's request.
+			const review = continuation || delegated ? undefined : await this._memoryReview(runtime);
+			const hostContext = [this._turnContext(), reports, openSubagentsContext(runtime.subagents.values(), this._deps.remoteTasks?.openFor?.(runtime.meta.id)), review?.text].filter(Boolean).join("\n\n") || undefined;
 			let display: ChatAttachment[] | undefined;
 			let attachmentContext = "";
 			let images: ChatToolImage[] = [];
@@ -2531,7 +2577,7 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 			runtime.running = running;
 			runtime.preparing = undefined;
 			started = true;
-			runtime.completion = this._runTurn(running, model, history, turn);
+			runtime.completion = this._runTurn(running, model, history, turn, review?.notice);
 			await runtime.completion;
 		} finally {
 			if (!started) {
@@ -2547,8 +2593,10 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 		}
 	}
 
-	private async _runTurn(running: RunningTurn, model: vscode.LanguageModelChatInformation, history: ChatMessage[], turn: number): Promise<void> {
+	private async _runTurn(running: RunningTurn, model: vscode.LanguageModelChatInformation, history: ChatMessage[], turn: number, notice?: string): Promise<void> {
 		const runtime = running.runtime;
+		const intro: ChatStructuredPart[] = notice ? [{ kind: "notice", level: "info", text: notice }] : [];
+		intro.forEach(part => this._addPart(running, part));
 		const sink: AgentTurnSink = {
 			text: (kind, text) => {
 				if (!text) {
@@ -2751,8 +2799,8 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 			const fixedTokens = requestFixedTokens(system, source.tools);
 			const cleaned = await this._cleanContext(running, model, history, fixedTokens);
 			// A model switch compacts the cleaned history, and only when it is still over the switch limit.
-			const current: ChatMessage = { id: running.message.id, role: "assistant", turn, createdAt: running.message.createdAt, parts: [...cleaned] };
-			const initialParts = [...cleaned, ...await this._compactForModel(running, model, cleaned.length > 0 ? [...history, current] : history, fixedTokens)];
+			const current: ChatMessage = { id: running.message.id, role: "assistant", turn, createdAt: running.message.createdAt, parts: [...intro, ...cleaned] };
+			const initialParts = [...intro, ...cleaned, ...await this._compactForModel(running, model, cleaned.length > 0 ? [...history, current] : history, fixedTokens)];
 			this._recordBreakdown(running, model, history, initialParts.length > 0 ? [...history, { ...current, parts: [...initialParts] }] : history, system, source.tools, fixedTokens);
 			// What the request sent last carried: its reported prompt measures provider tokens per estimated token.
 			let sent = { parts: running.message.parts.length, usage: running.message.usage };
@@ -3494,6 +3542,29 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 			return this._deps.prompt?.turnContext();
 		} catch (error) {
 			this._log("chat.prompt.context_failed", { message: errorMessage(error) });
+			return undefined;
+		}
+	}
+
+	private _canReviewMemory(): boolean {
+		const names = new Set(this._deps.tools.tools.map(tool => tool.name));
+		return this._deps.memory?.review !== undefined && Object.values(MEMORY_TOOL_NAMES).every(name => names.has(name));
+	}
+
+	/** The memory clean-up that is due with this request, or that the user asked for; a failure leaves the turn without it. */
+	private async _memoryReview(runtime: SessionRuntime): Promise<ChatMemoryReview | undefined> {
+		const requested = this._memoryReviews.delete(runtime.meta.id);
+		if (!this._canReviewMemory()) {
+			return undefined;
+		}
+		try {
+			const review = await this._deps.memory?.review?.(requested);
+			if (review) {
+				this._log("chat.memory.review", { requested });
+			}
+			return review;
+		} catch (error) {
+			this._log("chat.memory.review_failed", { message: errorMessage(error) });
 			return undefined;
 		}
 	}
@@ -4417,24 +4488,53 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 		}
 	}
 
+	/**
+	 * Waits for the providers' own answer in `_models`. Only when reading it fails does the list remembered from the
+	 * last start stay: the provider then answers for a model that is gone, and the next call reads again.
+	 */
 	private async _ensureModels(): Promise<void> {
 		if (this._modelsLoaded) {
 			return;
 		}
-		try {
-			this._models = await this._fetchModels();
-			this._modelsLoaded = true;
-			this._refreshSelection();
-		} catch (error) {
-			this._log("chat.models.load_failed", { message: errorMessage(error) });
+		this._modelsTask ??= this._loadModels()
+			.catch(error => this._log("chat.models.load_failed", { message: errorMessage(error) }))
+			.finally(() => { this._modelsTask = undefined; });
+		await this._modelsTask;
+	}
+
+	private async _loadModels(): Promise<void> {
+		this._models = await this._fetchModels();
+		this._modelsLoaded = true;
+		this._refreshSelection();
+		this._rememberModels();
+	}
+
+	/** Keeps the list for the next start, once the changes of a start have settled. */
+	private _rememberModels(): void {
+		if (!this._deps.globalState || this._models.length === 0) {
+			return;
+		}
+		clearTimeout(this._modelCacheTimer);
+		this._modelCacheTimer = setTimeout(() => {
+			const models = JSON.stringify(this._models);
+			if (models.length <= MODEL_CACHE_MAX_CHARS && models !== JSON.stringify(this._deps.globalState?.get(MODEL_CACHE_KEY))) {
+				void this._deps.globalState?.update(MODEL_CACHE_KEY, JSON.parse(models));
+			}
+		}, MODEL_CACHE_DELAY_MS);
+		this._modelCacheTimer.unref?.();
+	}
+
+	/** Reads the window's chat before the user opens it, so that it shows at once. Creates no chat. */
+	async preload(): Promise<void> {
+		await this._ensureModels();
+		if (typeof this._deps.state.get<string>(ACTIVE_SESSION_KEY) === "string") {
+			await this._ensureSession();
 		}
 	}
 
 	private async _onModelsChanged(): Promise<void> {
 		try {
-			this._models = await this._fetchModels();
-			this._modelsLoaded = true;
-			this._refreshSelection();
+			await this._loadModels();
 			this._broadcastModels();
 		} catch (error) {
 			this._log("chat.models.refresh_failed", { message: errorMessage(error) });
@@ -4730,6 +4830,8 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 	private _broadcastActivity(): void {
 		// Run, approval and question changes all pass here; remote presence throttles what it sends.
 		this._remoteChatsChanged.fire();
+		this._deps.onWorking?.([...this._runtimes.values()].some(runtime =>
+			(runtime.running || runtime.preparing) && runtime.approvals.size === 0 && runtime.questions.size === 0));
 		const activity = this._activity();
 		const serialized = JSON.stringify(activity);
 		if (serialized === this._lastActivity) {

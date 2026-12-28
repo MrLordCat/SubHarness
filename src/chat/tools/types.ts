@@ -123,6 +123,8 @@ export interface ChatTool {
 	readonly group: string;
 	/** Never changes files, so the change tracker does not snapshot before it. */
 	readonly readOnly?: boolean;
+	/** Safe to run alongside other marked tools. Approval-requiring tools remain sequential. */
+	readonly parallel?: boolean;
 	/** Absolute paths this call may write; lets parallel chats tell their changes apart. */
 	writes?(input: unknown): string[];
 	/** Returns a confirmation when this exact call must be approved by the user; undefined runs it at once. */
@@ -131,6 +133,14 @@ export interface ChatTool {
 	available?(): boolean;
 	invoke(input: unknown, token: vscode.CancellationToken, context?: ChatToolInvokeContext): Promise<string | ChatToolOutput>;
 }
+
+/** The extra marker stays on the VS Code tool definition through provider adapters. */
+export type ParallelToolDefinition = vscode.LanguageModelChatTool & { readonly parallel?: boolean };
+
+/** Built-ins whose implementations live outside the core tools module. */
+export const PARALLEL_BUILTIN_TOOLS: ReadonlyMap<string, string> = new Map([
+	["list_code_usages", "search"], ["workspace_symbols", "search"], ["fetch_webpage", "web"],
+]);
 
 export const CHAT_TOOL_GROUPS = {
 	files: "files",

@@ -99,6 +99,152 @@ suite("Shared memory", () => {
 		assert.strictEqual(memory.list()[0].kind, "other");
 	});
 
+	test("windows that write at the same time keep each other's entries", async () => {
+		const windows = [memory, new SharedMemoryService(tempDirectory), new SharedMemoryService(tempDirectory)];
+		await Promise.all(windows.map(window => window.initialize()));
+		await Promise.all(windows.flatMap((window, index) => Array.from({ length: 6 }, (_item, number) =>
+			window.upsert({ title: `Window ${index} fact ${number}`, content: `Value ${index}-${number}` }))));
+
+		const fresh = new SharedMemoryService(tempDirectory);
+		await fresh.initialize();
+		assert.strictEqual(fresh.count, 18);
+		const names = await fs.readdir(path.dirname(memory.filePath));
+		assert.deepStrictEqual(names.filter(name => name.endsWith(".tmp") || name.endsWith(".lock")), []);
+	});
+
+	test("a window with an old copy neither rolls back an update nor brings a deleted entry back", async () => {
+		const updated = await memory.upsert({ title: "Port", content: "8080" });
+		const deleted = await memory.upsert({ title: "Obsolete", content: "Remove me" });
+		const other = new SharedMemoryService(tempDirectory);
+		await other.initialize();
+		await other.upsert({ id: updated.id, title: "Port", content: "9090" });
+		await other.remove(deleted.id);
+
+		// `memory` has not looked at the file since.
+		assert.strictEqual(memory.get(updated.id)?.content, "8080");
+		await memory.upsert({ title: "New fact", content: "From the first window" });
+		assert.strictEqual(memory.get(updated.id)?.content, "9090");
+		assert.strictEqual(memory.get(deleted.id), undefined);
+		await other.refresh();
+		assert.deepStrictEqual(other.list().map(entry => entry.title).sort(), ["New fact", "Port"]);
+	});
+
+	test("entries dropped by a window with SubHarness 2.3.14 or older come back", async () => {
+		const first = await memory.upsert({ title: "First", content: "Known to the old window", keywords: ["первый"] });
+		const oldCopy = [{ ...first, keywords: undefined }];
+		const second = await memory.upsert({ title: "Second", content: "Written after the old window started" });
+		// The old version writes its whole copy, without a revision.
+		await fs.writeFile(memory.filePath, JSON.stringify({ version: 2, entries: [
+			...oldCopy, { ...first, id: "old-window", title: "Third", keywords: undefined },
+		] }), "utf8");
+		await memory.refresh();
+
+		const fresh = new SharedMemoryService(tempDirectory);
+		await fresh.initialize();
+		assert.deepStrictEqual(fresh.list().map(entry => entry.id).sort(), [first.id, second.id, "old-window"].sort());
+		assert.deepStrictEqual(fresh.get(first.id)?.keywords, ["первый"]);
+	});
+
+	test("a window that read a file of 2.3.14 keeps its entries when an old window drops them", async () => {
+		const entry = await memory.upsert({ title: "First", content: "In every copy" });
+		const write = (entries: unknown[]) => fs.writeFile(memory.filePath, JSON.stringify({ version: 2, entries }), "utf8");
+		await write([entry, { ...entry, id: "second", title: "Second" }]);
+		const reader = new SharedMemoryService(tempDirectory);
+		await reader.initialize();
+		await write([entry]);
+		await reader.refresh();
+		assert.deepStrictEqual(reader.list().map(item => item.id).sort(), [entry.id, "second"].sort());
+		assert.strictEqual(JSON.parse(await fs.readFile(memory.filePath, "utf8")).entries.length, 2);
+	});
+
+	test("a window that lost its lock while it was held up writes nothing", async () => {
+		await memory.upsert({ title: "Kept", content: "Written before" });
+		const before = await fs.readFile(memory.filePath, "utf8");
+		const lock = path.join(path.dirname(memory.filePath), "shared-memory.lock");
+		const file = (memory as unknown as { file: { read(): Promise<unknown> } }).file;
+		const read = file.read.bind(file);
+		file.read = async () => {
+			await fs.writeFile(lock, JSON.stringify({ id: "another window", pid: 1, at: Date.now() }));
+			return read();
+		};
+		await assert.rejects(memory.upsert({ title: "Late", content: "Too late" }), /busy in another VS Code window/);
+		assert.strictEqual(await fs.readFile(memory.filePath, "utf8"), before);
+		assert.match(await fs.readFile(lock, "utf8"), /another window/, "the other window's lock stays");
+		file.read = read;
+		await fs.rm(lock);
+		await memory.upsert({ title: "Late", content: "Now it fits" });
+		assert.strictEqual(memory.count, 2);
+	});
+
+	test("a damaged file is kept aside and memory goes on from the newest backup", async () => {
+		await memory.upsert({ title: "Kept", content: "In the backup" });
+		await memory.backup("test");
+		await fs.writeFile(memory.filePath, "{ \"entries\": [", "utf8");
+
+		const fresh = new SharedMemoryService(tempDirectory);
+		await fresh.initialize();
+		assert.deepStrictEqual(fresh.list().map(entry => entry.title), ["Kept"]);
+		assert.match(fresh.loadIssue ?? "", /damaged.*invalid-\d+.*1 entries from the backup/);
+		const names = await fs.readdir(path.dirname(memory.filePath));
+		assert.ok(names.some(name => name.includes(".invalid-")));
+		assert.strictEqual(JSON.parse(await fs.readFile(memory.filePath, "utf8")).entries.length, 1);
+	});
+
+	test("a file that cannot be read is never replaced", async () => {
+		await fs.mkdir(memory.filePath, { recursive: true });
+		const fresh = new SharedMemoryService(tempDirectory);
+		await fresh.initialize();
+		assert.match(fresh.loadIssue ?? "", /could not be read/);
+		await assert.rejects(fresh.upsert({ title: "x", content: "y" }), /nothing was changed/);
+		await fs.rm(memory.filePath, { recursive: true });
+		assert.strictEqual((await fresh.upsert({ title: "x", content: "y" })).title, "x", "a failed write must not block the next one");
+	});
+
+	test("entries deleted or changed since a backup can be restored", async () => {
+		const deleted = await memory.upsert({ title: "Deleted", content: "Bring me back" });
+		const changed = await memory.upsert({ title: "Changed", content: "Old text" });
+		await memory.upsert({ title: "Same", content: "Unchanged" });
+		await memory.backup("test");
+		await memory.upsert({ id: changed.id, title: "Changed", content: "New text" });
+		await memory.remove(deleted.id);
+
+		const candidates = await memory.restorable();
+		assert.deepStrictEqual(candidates.map(candidate => [candidate.entry.title, candidate.entry.content, candidate.replaces?.content]).sort(), [
+			["Changed", "Old text", "New text"],
+			["Deleted", "Bring me back", undefined],
+		]);
+		await memory.restore(candidates.filter(candidate => !candidate.replaces).map(candidate => candidate.entry));
+		assert.strictEqual(memory.get(deleted.id)?.content, "Bring me back");
+		assert.strictEqual(memory.get(changed.id)?.content, "New text");
+
+		await memory.clear();
+		assert.strictEqual(memory.count, 0);
+		assert.strictEqual((await memory.restorable()).filter(candidate => !candidate.replaces).length >= 3, true, "clearing keeps a backup");
+	});
+
+	test("starting a window does not rewrite the file", async () => {
+		await memory.upsert({ title: "Fact", content: "Value" });
+		const before = await fs.stat(memory.filePath);
+		await new SharedMemoryService(tempDirectory).initialize();
+		assert.strictEqual((await fs.stat(memory.filePath)).mtimeMs, before.mtimeMs);
+	});
+
+	test("keywords connect a Russian request with an English entry and stay out of the prompt", async () => {
+		const entry = await memory.upsert({
+			title: "Package and install the VSIX",
+			content: "Run npm run package, then code --install-extension.",
+			keywords: ["Сборка расширения", "установка", "релиз"],
+		});
+		await memory.upsert({ title: "Coffee", content: "Black, no sugar.", keywords: ["кофе"] });
+
+		assert.deepStrictEqual(memory.search("собери и установи расширение").map(item => item.id), [entry.id]);
+		const context = await memory.buildPromptContext("как установить сборку?", 1024);
+		assert.deepStrictEqual(context?.entryIds, [entry.id]);
+		assert.ok(!context?.text.includes("релиз"));
+		const updated = await memory.upsert({ id: entry.id, title: entry.title, content: "Changed." });
+		assert.deepStrictEqual(updated.keywords, entry.keywords, "an update without keywords keeps them");
+	});
+
 	test("filters workspace, model, and expired memory during injection", async () => {
 		await memory.upsert({ title: "Global", content: "Qwen global rule", scope: "global" });
 		await memory.upsert({ title: "Workspace A", content: "Qwen workspace alpha", scope: "workspace", scopeId: "file:///a" });
@@ -281,11 +427,41 @@ suite("Shared memory", () => {
 		const search = tools.get(MEMORY_TOOL_NAMES.search)!;
 		assert.deepStrictEqual(
 			Object.keys((search.inputSchema as { properties: Record<string, unknown> }).properties),
-			["query", "limit", "includeExpired", "scope", "full"]
+			["query", "limit", "includeExpired", "scope", "full", "review", "offset"]
 		);
 		const token = new vscode.CancellationTokenSource().token;
 		assert.match(String(await search.invoke({ query: "Long entry" }, token)), /chars omitted/);
 		assert.ok(String(await search.invoke({ query: "Long entry", full: true }, token)).includes(long));
+	});
+
+	test("search with review: true reports what overlaps and pages through every entry", async () => {
+		const first = await memory.upsert({ title: "Terminal hangs after a long command", content: "The PowerShell terminal waits for a prompt; kill it and rerun." });
+		const second = await memory.upsert({ title: "Long command leaves the terminal hanging", content: "PowerShell shows no prompt: kill the terminal, then rerun the command." });
+		await memory.upsert({ title: "Expired fact", content: "Old", expiresAt: "2025-01-01T00:00:00.000Z" });
+		await memory.upsert({ title: "Elsewhere", content: "Hidden", scope: "workspace", scopeId: "file:///other" });
+		for (let index = 0; index < 8; index += 1) {
+			await memory.upsert({ title: `Topic${index}`, content: `subject${index} `.repeat(260) });
+		}
+		const search = createMemoryTools(memory).find(tool => tool.name === MEMORY_TOOL_NAMES.search)!;
+		const token = new vscode.CancellationTokenSource().token;
+		const pages: string[] = [];
+		for (let offset: number | undefined = 0; offset !== undefined && pages.length < 10;) {
+			const page = String(await search.invoke({ review: true, offset }, token));
+			pages.push(page);
+			const next = /offset: (\d+)\./.exec(page);
+			offset = next ? Number(next[1]) : undefined;
+		}
+		assert.ok(pages.length > 1 && pages.length < 10);
+		assert.ok(pages.every(page => page.length < 16_000));
+		const pair = pages[0].split("\n").find(line => line.includes(first.id) && line.includes(second.id));
+		assert.ok(pair, "the two terminal entries are reported as related");
+		assert.match(pages[0], /Expired:\n- \[[^\]]+\] Expired fact/);
+		assert.match(pages[0], /11 entries have no search keywords/);
+		const text = pages.join("\n");
+		assert.ok(!text.includes("Elsewhere"));
+		for (let index = 0; index < 8; index += 1) {
+			assert.strictEqual(text.split(`Topic${index} (global/other; created`).length, 2, `entry ${index} appears once`);
+		}
 	});
 
 	test("health report lists duplicates and the longest entries", async () => {
@@ -316,6 +492,29 @@ suite("Shared memory", () => {
 			(context!.entries ?? []).reduce((sum, entry) => sum + entry.text.length, 0) <= 512,
 			"per-entry delta payload must honor the same prompt budget"
 		);
+	});
+
+	test("a request gets the few entries about its subject, long ones cut, and none for small talk", async () => {
+		const subjects = ["billing", "parser", "calendar", "printer", "garden", "weather", "music", "camera", "bicycle", "kitchen", "library", "harbor"];
+		for (const subject of subjects) {
+			await memory.upsert({ title: `The ${subject} setup`, content: `How the ${subject} works here, checked in the last release.` });
+		}
+		const long = await memory.upsert({
+			title: "Release steps",
+			content: `START ${"detail ".repeat(500)} END`,
+			keywords: ["релиз", "выпустить версию", "коммит"],
+		});
+
+		for (const request of ["делай релиз", "сделай комит", "what are the release steps?"]) {
+			const context = await memory.buildPromptContext(request, 1_500);
+			assert.deepStrictEqual(context?.entryIds, [long.id], request);
+			assert.match(context!.text, /START [^]*chars omitted; llamacpp_search_memory with full: true[^]* END$/);
+			assert.ok(context!.text.length < 2_600);
+		}
+		assert.deepStrictEqual((await memory.buildPromptContext("the camera takes dark pictures", 1_500))?.entryIds.length, 1);
+		for (const request of ["да, продолжай", "ok", "спасибо, теперь дальше"]) {
+			assert.strictEqual(await memory.buildPromptContext(request, 1_500), undefined, request);
+		}
 	});
 
 	test("injects shared memory near the latest user turn to preserve the cached prefix", () => {

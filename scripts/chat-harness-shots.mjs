@@ -71,6 +71,13 @@ const SCENARIOS = [
 	{ name: "thinking-popup", width: 320, height: 700, params: { count: "2" }, actions: [{ click: ".thinking-picker .picker-trigger" }, { wait: 300 }] },
 	// The chat as Remote shows it on a phone.
 	{ name: "phone", phone: true, width: 390, height: 780, params: { demo: "done" } },
+	{ name: "phone-dock", phone: true, width: 390, height: 780, params: { demo: "running" } },
+	{ name: "phone-dock-light", phone: true, width: 390, height: 780, params: { demo: "running", theme: "light" } },
+	{ name: "phone-dock-320", phone: true, width: 320, height: 640, params: { demo: "running", theme: "light" } },
+	{ name: "phone-dock-open", phone: true, width: 390, height: 780, params: { demo: "running", theme: "light" }, actions: [{ click: ".todo-toggle" }, { click: ".changes-toggle" }, { wait: 300 }] },
+	{ name: "phone-dock-kept", phone: true, width: 390, height: 780, params: { demo: "done", theme: "light" }, actions: [{ click: ".changes-keep" }, { focus: ".composer textarea" }, { type: "Now the docs" }, { wait: 300 }] },
+	{ name: "phone-dock-approval", phone: true, width: 390, height: 780, params: { count: "2", subagents: "1", theme: "light" }, actions: [{ focus: ".composer textarea" }, { type: "run the danger command" }, { click: ".send-button" }, { wait: 500 }] },
+	{ name: "phone-dock-queued", phone: true, width: 390, height: 780, params: { demo: "running", queued: "1", theme: "light" } },
 	{ name: "phone-models", phone: true, width: 390, height: 780, params: { demo: "done" }, actions: [{ click: ".model-picker .picker-trigger" }, { wait: 300 }] },
 	{ name: "phone-models-all", phone: true, width: 390, height: 780, params: { demo: "done" }, actions: [{ click: ".model-picker .picker-trigger" }, { click: ".picker-view:last-child" }, { wait: 300 }] },
 	{ name: "phone-thinking", phone: true, width: 390, height: 780, params: { demo: "done" }, actions: [{ click: ".thinking-picker .picker-trigger" }, { wait: 300 }] },

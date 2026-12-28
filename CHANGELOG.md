@@ -1,5 +1,52 @@
 # Changelog
 
+## 2.4.0 - 2026-12-28
+
+- Fixed: shared memory lost entries when two VS Code windows were open. Each
+  window wrote the copy it had read at its start and so removed or rolled back
+  what the other one had saved. A change now applies to the current file under
+  a lock, and the other windows pick it up. Reload every window after the
+  update: windows on an older version still write the old way.
+- Added: backups of shared memory, one a day and one before clearing and before
+  a review, and the command **Restore Shared Memory**. A damaged or unreadable
+  file is no longer replaced with an empty one.
+- Added: memory entries have search keywords in English and the user's
+  language, and word endings no longer matter, so a Russian request finds an
+  English entry. A request gets at most four entries about its subject instead
+  of everything that shares a word with it.
+- Added: when the memory of a project grows over 30,000 tokens
+  (`llamacpp.memoryReviewTokens`), the agent is asked once a day to review it:
+  merge duplicates, correct or delete what is outdated. **Review Shared Memory
+  with the Agent** does it on request.
+- Added: the computer does not go to sleep on its own while an agent works in
+  the chat (`llamacpp.keepAwake`, on by default). After a sleep the time
+  limits of Claude and `run_checks` go on instead of running out at once.
+- Added: phone gestures in Remote. Swipe right to go back, swipe down to close
+  a sheet or an image or to hide the keyboard, pull the chat list to refresh it.
+- Changed: on a phone the todo list, changed files, approvals, open subagents
+  and queued messages are rows of one sheet with the input, no longer separate
+  cut-off cards, and Keep, Undo, Allow and Deny are large enough for a finger.
+- Fixed: on a narrow chat Stop covered the time of a running subagent. On a
+  touch screen Back no longer shows a square frame, and a tapped button of the
+  input no longer stays gray.
+- Changed: the chat opens at once with the models of the last start and is
+  loaded in the background when VS Code starts; the providers' answers follow.
+  A change of one provider no longer reads the catalogs of all others again.
+- Changed: `read_file` takes several files and ranges in one call,
+  `grep_search` can show lines around a match, and calls that only read run
+  side by side, also for Claude.
+- Fixed: a terminal command could return without its last output; the result
+  now waits for it up to five seconds and says when more is coming.
+- Fixed: editing a closed file that is not UTF-8 damaged its other characters.
+  Such an edit is now refused.
+- Fixed: `rename_symbol` could rename another symbol when the given line did
+  not match; it now lists the lines to choose from. `read_file` shows unsaved
+  text, `file_search` says when its list is cut, parallel edits of one file
+  wait for each other, a failed replacement shows the closest place, and Stop
+  also ends a command that moved to a second terminal.
+- Changed: the VSIX leaves out some 90 packages that the SDKs list but never
+  load here: 779 files instead of 3,055.
+
 ## 2.3.14 - 2026-12-27
 
 - Added: **Keep after cleaning** in the context popup and on the Provider

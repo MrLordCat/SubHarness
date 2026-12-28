@@ -1,26 +1,11 @@
 import { randomBytes } from "node:crypto";
 import * as vscode from "vscode";
 
+import { estimateMemoryTokens, memoryEntryTokens } from "../memory/memory-review";
 import { getCurrentWorkspaceScopeId } from "../memory/scope";
 import type { SharedMemoryEntry, SharedMemoryKind, SharedMemoryScope } from "../memory/types";
 import type { SharedMemoryService } from "../memory/shared-memory-service";
 import { followPageAccent, PAGE_SCRIPT, PAGE_STYLE, pageHtmlAttributes, pageIcon } from "./page-style";
-
-/**
- * Estimates the context tokens a memory entry contributes to a request.
- * Matches the extension-wide heuristic of ~4 characters per token.
- */
-export function estimateMemoryTokens(entries: readonly SharedMemoryEntry[]): number {
-	let total = 0;
-	for (const entry of entries) {
-		const expired = entry.expiresAt !== undefined && Date.parse(entry.expiresAt) <= Date.now();
-		if (expired) {
-			continue;
-		}
-		total += Math.ceil((entry.title.length + entry.content.length) / 4);
-	}
-	return total;
-}
 
 function esc(value: unknown): string {
 	return String(value ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
@@ -80,7 +65,7 @@ export function renderMemoryManagerHtml(state: MemoryManagerRenderState): string
 	}
 	for (const entry of state.entries) {
 		const expired = entry.expiresAt !== undefined && Date.parse(entry.expiresAt) <= Date.now();
-		const entryTokens = Math.ceil((entry.title.length + entry.content.length) / 4);
+		const entryTokens = memoryEntryTokens(entry);
 		const otherProject = entry.scope === "workspace"
 			&& Boolean(state.currentWorkspaceScopeId)
 			&& entry.scopeId !== state.currentWorkspaceScopeId;
@@ -280,7 +265,7 @@ export class MemoryManagerPanel {
 				} else if (data.type === "cancel") {
 					this._editingId = undefined;
 				} else if (data.type === "refresh") {
-					// no-op: render below uses the latest entries
+					await this._memory.refresh();
 				} else if (data.type === "openFile") {
 					const document = await vscode.workspace.openTextDocument(vscode.Uri.file(this._memory.filePath));
 					await vscode.window.showTextDocument(document, { preview: false });
@@ -289,10 +274,8 @@ export class MemoryManagerPanel {
 					const id = String(data.id ?? "");
 					const entry = this._memory.get(id);
 					if (entry) {
-						await this._memory.remove(id, {
-							scope: entry.scope,
-							...(entry.scope === "workspace" ? { workspaceId: getCurrentWorkspaceScopeId() } : {}),
-						});
+						// The page lists every project's entries, so any of them can be deleted here.
+						await this._memory.remove(id);
 						if (this._editingId === id) {
 							this._editingId = undefined;
 						}

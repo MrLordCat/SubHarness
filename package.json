@@ -24,7 +24,7 @@
 		"type": "git",
 		"url": "https://github.com/MrLordCat/SubHarness.git"
 	},
-	"version": "2.3.14",
+	"version": "2.4.0",
 	"engines": {
 		"vscode": "^1.131.0",
 		"node": ">=20"
@@ -93,6 +93,11 @@
 					"type": "boolean",
 					"default": true,
 					"description": "After the chat's edit tools change a file, wait briefly for diagnostics and report new errors in the result."
+				},
+				"llamacpp.keepAwake": {
+					"type": "boolean",
+					"default": true,
+					"description": "Keep the computer from going to sleep on its own while an agent works in the chat for longer than 45 seconds. The screen may still turn off; closing the lid or choosing Sleep still works, and on battery Windows may sleep anyway. A small system process (PowerShell, caffeinate or systemd-inhibit) holds the request."
 				},
 				"llamacpp.chat.systemNotifications": {
 					"type": "boolean",
@@ -1036,6 +1041,13 @@
 					"maximum": 32768,
 					"description": "Maximum estimated tokens reserved for automatically injected shared memory."
 				},
+				"llamacpp.memoryReviewTokens": {
+					"type": "number",
+					"default": 30000,
+					"minimum": 0,
+					"maximum": 1000000,
+					"description": "When a project's shared memory grows over this many estimated tokens, the agent is asked once a day to review it after the current request: merge duplicates, correct and delete outdated entries. A backup is made first. 0 turns the reviews off."
+				},
 				"llamacpp.enableFileLogging": {
 					"type": "boolean",
 					"default": true,
@@ -1326,6 +1338,14 @@
 			{
 				"command": "llamacpp.clearMemory",
 				"title": "SubHarness: Clear Shared Memory"
+			},
+			{
+				"command": "llamacpp.reviewMemory",
+				"title": "SubHarness: Review Shared Memory with the Agent"
+			},
+			{
+				"command": "llamacpp.restoreMemory",
+				"title": "SubHarness: Restore Shared Memory"
 			},
 			{
 				"command": "llamacpp.setThinkingMode",

@@ -66,6 +66,51 @@ suite("Chat memory context", () => {
 		assert.strictEqual(await source().context("deploy", known), undefined);
 	});
 
+	test("asks for a review once a day when the memory outgrows its limit, after a backup", async () => {
+		const asked = new Map<string, number>();
+		let limit = 0;
+		const reviewed = createChatMemorySource(memory, {
+			enabled: () => true,
+			workspaceId: () => WORKSPACE,
+			reviewTokens: () => limit,
+			reviewState: { get: project => asked.get(project), set: async (project, at) => { asked.set(project, at); } },
+		});
+		await memory.upsert({ title: "Here", content: "a".repeat(4_000), scope: "workspace", scopeId: WORKSPACE });
+		await memory.upsert({ title: "Elsewhere", content: "b".repeat(4_000), scope: "workspace", scopeId: "file:///workspace-b" });
+
+		assert.strictEqual(await reviewed.review?.(false), undefined, "0 turns the reviews off");
+		limit = 1_500;
+		assert.strictEqual(await reviewed.review?.(false), undefined, "entries of other projects do not count");
+		limit = 900;
+		const review = await reviewed.review?.(false);
+		assert.match(review?.text ?? "", /^<memory_review>\n[^]*Do the user's request first[^]*review: true[^]*<\/memory_review>$/);
+		assert.match(review?.notice ?? "", /~1k tokens/);
+		await memory.clear();
+		assert.strictEqual((await memory.restorable()).length, 2);
+
+		await memory.upsert({ title: "Here", content: "a".repeat(4_000), scope: "workspace", scopeId: WORKSPACE });
+		assert.strictEqual(await reviewed.review?.(false), undefined, "not twice a day");
+		const requested = await reviewed.review?.(true);
+		assert.match(requested?.text ?? "", /The user asks for a review/);
+		assert.strictEqual(requested?.notice, undefined);
+		asked.set(WORKSPACE, Date.now() - 25 * 60 * 60 * 1_000);
+		assert.ok(await reviewed.review?.(false), "the next day it is asked again");
+
+		asked.clear();
+		const together = await Promise.all([reviewed.review?.(false), reviewed.review?.(false)]);
+		assert.strictEqual(together.filter(Boolean).length, 1, "two chats that send together ask once");
+		asked.clear();
+		const backup = memory.backup.bind(memory);
+		memory.backup = async () => { throw new Error("disk full"); };
+		await assert.rejects(async () => reviewed.review?.(false), /disk full/);
+		memory.backup = backup;
+		assert.ok(await reviewed.review?.(false), "a review without its backup was not asked for");
+	});
+
+	test("a review can be asked for before anything was stored", async () => {
+		assert.match((await source().review?.(true))?.text ?? "", /The user asks for a review/);
+	});
+
 	test("a changed entry comes back alone", async () => {
 		await memory.upsert({
 			title: "Source files use CRLF",

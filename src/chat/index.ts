@@ -23,6 +23,7 @@ import { resolveChatContextBudget, resolveCleaningTarget } from "./context-clean
 import { createChatContextSettingsSource } from "./context-settings";
 import { readChatImage } from "./chat-images";
 import { createVscodeFileReferenceOpener, openFileReference } from "./file-opener";
+import { KeepAwake } from "../keep-awake";
 import { createChatMemorySource } from "./memory-context";
 import { chatImageFileName } from "./image-file";
 import { createChatMemoryStore } from "./memory-store";
@@ -154,6 +155,9 @@ async function chatOpenUri(sessionId: string): Promise<string | undefined> {
 }
 
 /** Set once the chat was shown in the secondary side bar, its home since 2.0.5. */
+/** After the activation itself, so that reading a long chat does not hold back the other views. */
+const CHAT_PRELOAD_DELAY_MS = 1_000;
+const MEMORY_REVIEWS_KEY = "llamacpp.memory.reviewsAskedAt";
 export const CHAT_REVEALED_KEY = "llamacpp.chat.secondarySidebarRevealed";
 
 /**
@@ -191,7 +195,17 @@ export function registerChatWindow(context: vscode.ExtensionContext, deps: ChatW
 			&& cfg.get<boolean>("memoryAutoInject", true) !== false;
 	};
 	const memory = deps.memory
-		? createChatMemorySource(deps.memory, { enabled: memoryEnabled, workspaceId: getCurrentWorkspaceScopeId })
+		? createChatMemorySource(deps.memory, {
+			enabled: memoryEnabled,
+			workspaceId: getCurrentWorkspaceScopeId,
+			reviewTokens: () => Number(vscode.workspace.getConfiguration(CONFIG_SECTION).get("memoryReviewTokens", 30_000)) || 0,
+			reviewState: {
+				get: project => context.globalState.get<Record<string, number>>(MEMORY_REVIEWS_KEY, {})[project],
+				set: (project, at) => context.globalState.update(MEMORY_REVIEWS_KEY, {
+					...context.globalState.get<Record<string, number>>(MEMORY_REVIEWS_KEY, {}), [project]: at,
+				}),
+			},
+		})
 		: undefined;
 	const memoryStore = deps.memory
 		? createChatMemoryStore(deps.memory, {
@@ -289,8 +303,15 @@ export function registerChatWindow(context: vscode.ExtensionContext, deps: ChatW
 		remoteEvents.record(event, data);
 		deps.log?.(event, data);
 	};
+	// The extension host of a remote window (WSL, SSH) does not run on the computer that would fall asleep.
+	const keepAwake = new KeepAwake({
+		enabled: () => !vscode.env.remoteName && vscode.workspace.getConfiguration(CONFIG_SECTION).get<boolean>("keepAwake", true) !== false,
+		log,
+	});
+	context.subscriptions.push(keepAwake);
 	const controller = new ChatController({
 		alwaysAllow,
+		onWorking: working => keepAwake.setBusy(working),
 		osNotify: (title, body, sessionId) => {
 			if (!vscode.window.state.focused && vscode.workspace.getConfiguration(CONFIG_SECTION).get<boolean>("chat.systemNotifications", true) !== false) {
 				// Only a Windows toast can carry a click target.
@@ -405,6 +426,14 @@ export function registerChatWindow(context: vscode.ExtensionContext, deps: ChatW
 		await Promise.resolve(vscode.commands.executeCommand("llamacpp.chat.focus")).catch(() => undefined);
 	};
 	void revealChatOnce(context.globalState);
+	// The project's chat and all models are ready before the chat view is opened for the first time.
+	const preload = setTimeout(() => {
+		const started = Date.now();
+		void controller.preload()
+			.then(() => log("chat.preload.done", { durationMs: Date.now() - started }))
+			.catch(error => log("chat.preload.failed", { message: error instanceof Error ? error.message : String(error) }));
+	}, CHAT_PRELOAD_DELAY_MS);
+	context.subscriptions.push({ dispose: () => clearTimeout(preload) });
 	// "⇄" chats that tasks from other projects left before this version, or while the window was closed.
 	const delegatedRetention = setTimeout(() => {
 		void controller.pruneDelegatedChats().catch(error => deps.log?.("chat.delegated.prune_failed", { message: error instanceof Error ? error.message : String(error) }));
@@ -434,6 +463,12 @@ export function registerChatWindow(context: vscode.ExtensionContext, deps: ChatW
 		}),
 		vscode.commands.registerCommand("llamacpp.chat.new", () => controller.newChat()),
 		vscode.commands.registerCommand("llamacpp.chat.history", () => controller.showSessions()),
+		vscode.commands.registerCommand("llamacpp.reviewMemory", async () => {
+			await focusChat();
+			if (!await controller.reviewMemory()) {
+				void vscode.window.showWarningMessage("The agent needs all shared memory tools for a review. Turn them on in the chat's tool picker.");
+			}
+		}),
 		vscode.commands.registerCommand("llamacpp.chat.manageToolApprovals", manageAlwaysAllowed),
 		vscode.commands.registerCommand("llamacpp.chat.openInEditor", () => host.openInEditor()),
 		vscode.commands.registerCommand("llamacpp.chat.addSelection", async () => {

@@ -213,7 +213,8 @@ Providers cut a long tool result in the middle: Claude at 16,000 characters,
 Codex at `llamacpp.codexMaxToolResultChars` (12,000) and HTTP models at
 `llamacpp.maxToolResultChars` (24,000). `subagent` and `wait_subagents` reports
 get up to 60,000. The tools that page their output stay under the model's
-limit instead: `read_file` stops early and ends with the `startLine` to
+limit instead: `read_file` (one file, or up to ten files and ranges in `files`)
+stops early and ends with the `startLine` to
 continue from (a line longer than the page is shown cut), the terminal tools
 return less of the newest output, and `changes_diff` names the files it left
 out.
@@ -225,7 +226,13 @@ the tool takes. Claude's tool check drops such an argument before the tool
 runs, so the bridge restores it for the note.
 
 A turn has no limit on tool rounds: it runs until the model answers without a
-tool call or you press **Stop**. A subagent stops after 1000 tool rounds.
+tool call or you press **Stop**. A subagent stops after 1000 tool rounds. Calls
+of one response that only read run side by side, up to five at a time.
+
+While the chat works for longer than 45 seconds, the extension asks the system
+not to go to sleep (`llamacpp.keepAwake`). The screen may turn off; closing the
+lid, choosing Sleep or a low battery still end the work. A chat that waits for
+your answer does not keep the computer awake.
 
 When an answer used tools, its text after the last tool round has an accent
 line at its left, apart from the commentary between the tool calls. It appears once the answer is complete; an answer
@@ -257,7 +264,9 @@ the message. Later messages carry only what changed since then, so earlier
 requests stay the same and the provider's prompt cache keeps working. The agent
 saves, searches and deletes entries with the `llamacpp_*_memory` tools without
 asking. The settings `llamacpp.memoryEnabled` and `llamacpp.memoryAutoInject`
-turn this off.
+turn this off. When a project's memory outgrows `llamacpp.memoryReviewTokens`,
+the agent is asked to clean it up after your request; see
+[MEMORY.md](MEMORY.md#review).
 
 The book button in the chat header opens the memory panel: the entries of this
 project and the global ones, with search and a scope filter. Click an entry to

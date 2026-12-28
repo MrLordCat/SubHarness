@@ -32,6 +32,8 @@ interface Command {
 	done: Promise<void>;
 	finish: () => void;
 	drain: Promise<void>;
+	drainPending?: boolean;
+	drainTimedOut?: boolean;
 	outputError?: string;
 }
 
@@ -233,7 +235,7 @@ export class CocoTerminalManager implements vscode.Disposable {
 		 * env: extra environment of new terminals (see writeTerminalRipgrepConfig).
 		 */
 		private readonly options: {
-			hungQuietMs?: number; maxPerOwner?: number; now?: () => number; promptQuietMs?: number;
+			hungQuietMs?: number; maxPerOwner?: number; now?: () => number; promptQuietMs?: number; drainTimeoutMs?: number;
 			prepareCommand?: (terminal: vscode.Terminal) => string | undefined;
 			clearInput?: (terminal: vscode.Terminal) => string | undefined;
 			env?: Readonly<Record<string, string>>;
@@ -274,8 +276,17 @@ export class CocoTerminalManager implements vscode.Disposable {
 				if (command?.execution !== event.execution || command.state !== "running") { return; }
 				command.state = "completed";
 				command.exitCode = event.exitCode;
-				// The end event can precede the last output chunk.
-				void this.waitFor(command.drain, 200).then(command.finish);
+				// The end event can precede the last output chunk; bound the wait even if the stream never ends.
+				command.drainPending = true;
+				const timer = setTimeout(() => {
+					command.drainTimedOut = true;
+					command.finish();
+				}, this.options.drainTimeoutMs ?? 5_000);
+				void command.drain.then(() => {
+					clearTimeout(timer);
+					command.drainPending = false;
+					command.finish();
+				});
 			}),
 			host.onDidCloseTerminal(terminal => {
 				const session = this.find(terminal);
@@ -305,17 +316,22 @@ export class CocoTerminalManager implements vscode.Disposable {
 			sessionCwd: this.knownCwd(session),
 		});
 		if (session.closed) { throw new Error("This terminal was closed. Omit terminalId to select another terminal."); }
-		if (session.starting || session.busy || session.command?.state === "running") {
+		if (session.starting || session.busy || session.command?.state === "running"
+			|| (session.command?.drainPending && !session.command.drainTimedOut)) {
 			throw new Error("This terminal is busy. Read its output, or use a new terminal; do not interrupt the user's command.");
 		}
 		if (input.terminalId && input.cwd && !this.matchesCwd(session, input.cwd)) {
-			throw new Error("cwd does not match this terminal's reported directory. Omit cwd to preserve shell state, or omit terminalId to select a terminal in that directory.");
+			const actual = this.knownCwd(session);
+			throw new Error(`cwd does not match this terminal's reported directory (${actual ?? "unknown"}). Omit cwd to preserve shell state, or omit terminalId to select a terminal in that directory.`);
 		}
 		session.starting = true;
 		// Keep selection ordered by last use, including explicitly selected terminals.
 		this.sessions.delete(session.id);
 		this.sessions.set(session.id, session);
-		const cancellation = token.onCancellationRequested(() => this.close(session));
+		let activeSession = session;
+		const cancellation = token.onCancellationRequested(() => {
+			if (!activeSession.busy || activeSession.busy === activeSession.command?.execution) { this.close(activeSession); }
+		});
 		try {
 			const integration = await this.waitForIntegration(session, token);
 			if (token.isCancellationRequested) { throw new vscode.CancellationError(); }
@@ -326,8 +342,10 @@ export class CocoTerminalManager implements vscode.Disposable {
 			if (!input.terminalId && input.cwd && !this.matchesCwd(session, input.cwd)) {
 				const entered = await this.enterDirectory(session, integration, input.cwd, token).catch(() => false);
 				if (!entered) {
+					if (token.isCancellationRequested) { throw new vscode.CancellationError(); }
 					// The shell refused the change; a terminal created there is the honest option.
 					const replacement = this.createForRun(input);
+					activeSession = replacement;
 					this.onLog?.("coco.terminal.run", {
 						command: input.command.slice(0, 160), cwd: input.cwd, owner: input.owner,
 						action: "create", reason: "directory-change-failed",
@@ -348,7 +366,7 @@ export class CocoTerminalManager implements vscode.Disposable {
 			return await this.executeIn(session, input, token, integration);
 		} catch (error) {
 			// If initialization failed, leave no empty terminal behind. Never replay a command.
-			if (!session.command) { this.close(session); }
+			if (!activeSession.command && !activeSession.busy) { this.close(activeSession); }
 			if (token.isCancellationRequested) { throw new vscode.CancellationError(); }
 			throw error;
 		} finally {
@@ -460,6 +478,8 @@ export class CocoTerminalManager implements vscode.Disposable {
 		if (session.command) {
 			if (session.command.state === "running") {
 				waiting = await this.waitForPrompt(session.command, bounded(waitMs, 0, 60_000), token);
+			} else if (session.command.drainPending && waitMs > 0) {
+				await this.waitFor(session.command.drain, bounded(waitMs, 0, 60_000), token);
 			} else {
 				await this.waitFor(session.command.done, 200, token);
 			}
@@ -629,7 +649,7 @@ export class CocoTerminalManager implements vscode.Disposable {
 
 	private isIdle(session: Session): boolean {
 		return !session.closed && !session.terminal.exitStatus && !session.starting && !session.busy
-			&& session.command?.state !== "running";
+			&& session.command?.state !== "running" && !(session.command?.drainPending && !session.command.drainTimedOut);
 	}
 
 	private matchesCwd(session: Session, cwd: string): boolean {
@@ -685,7 +705,10 @@ export class CocoTerminalManager implements vscode.Disposable {
 			state: session.closed ? "closed" : waiting && command?.state === "running" ? "waiting for input" : command?.state ?? "ready",
 			exitCode: command?.exitCode, output: maxChars > 0 ? output.slice(-maxChars) : "",
 			truncated: Boolean(command?.truncated || output.length > maxChars),
-			...(command?.outputError ? { outputError: command.outputError } : {}),
+			...((command?.outputError || command?.drainPending) ? {
+				outputError: [command.outputError, command.drainPending
+					? `Output was still arriving when the wait ended; call read_terminal with terminalId ${session.id} to collect the rest.` : undefined].filter(Boolean).join(" "),
+			} : {}),
 			...(command?.strayInput ? { strayInput: command.strayInput } : {}),
 			...(!session.closed && command?.state === "running" && !command.started && !output
 				&& this.now() - command.startedAt >= NOT_STARTED_MS ? { notStarted: true } : {}),

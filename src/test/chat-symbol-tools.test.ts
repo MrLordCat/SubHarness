@@ -273,7 +273,7 @@ suite("Chat symbol tools", () => {
 			filePath: path.join(root, "alpha.aabsym"),
 			lineContent: "aabsymFoobar",
 		});
-		assert.match(result, /^Definitions \(2\):\nalpha\.aabsym:1:5:/);
+		assert.match(result, /^lineContent did not match a line containing "aabsymFoo" in alpha\.aabsym; using line 1\.\nDefinitions \(2\):\nalpha\.aabsym:1:5:/);
 		assert.match(result, /References \(4\):\nalpha\.aabsym:2:12:/);
 	});
 
@@ -298,6 +298,32 @@ suite("Chat symbol tools", () => {
 			result,
 			'No definitions or references found for "lonelyAabsymSymbol". The language server for this file type may not be running or may not index it.'
 		);
+	});
+
+	test("usage fallback is reported even when there are no language-server results", async () => {
+		const result = await invoke("list_code_usages", {
+			symbol: "lonelyAabsymSymbol", filePath: path.join(root, "gamma.aabsym"), lineContent: "wrong line",
+		});
+		assert.match(result, /^lineContent did not match.*using line 1\.\nNo definitions or references found/);
+	});
+
+	test("rename refuses a mismatched line and lists at most five bounded candidate lines", async () => {
+		const file = path.join(root, "candidates.aabsym");
+		const original = Array.from({ length: 7 }, (_, index) => `  aabsymFoo ${index} ${"x".repeat(300)}`).join("\n");
+		await fsp.writeFile(file, original, "utf8");
+		await assert.rejects(invoke("rename_symbol", {
+			symbol: "aabsymFoo", filePath: file, lineContent: "absent", newName: "changed",
+		}), error => {
+			assert.ok(error instanceof Error);
+			assert.match(error.message, /on a line containing "absent"/);
+			const lines = error.message.split("\n").slice(1);
+			assert.strictEqual(lines.length, 5);
+			assert.match(lines[0], /^1: aabsymFoo 0 /);
+			assert.match(lines[4], /^5: aabsymFoo 4 /);
+			assert.ok(lines.every(line => line.length <= 163));
+			return true;
+		});
+		assert.strictEqual(await fsp.readFile(file, "utf8"), original);
 	});
 
 	test("rename_symbol renames across files and saves them", async () => {

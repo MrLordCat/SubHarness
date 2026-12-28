@@ -1,4 +1,5 @@
 import * as assert from "node:assert";
+import * as fs from "node:fs";
 import * as fsp from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -75,6 +76,73 @@ suite("Chat core tools", () => {
 		await fsp.writeFile(path.join(tmpDir, "ten.txt"), `${lines.join("\n")}\n`, "utf8");
 		const result = await invoke("read_file", { filePath: "ten.txt", startLine: 3, endLine: 5 });
 		assert.strictEqual(result, "File: ten.txt (lines 3-5 of 10)\nline 3\nline 4\nline 5");
+	});
+
+	test("read_file returns unsaved document text with paging and the dirty header", async () => {
+		const file = path.join(tmpDir, "dirty.txt");
+		await fsp.writeFile(file, "disk one\ndisk two\n", "utf8");
+		const document = await vscode.workspace.openTextDocument(vscode.Uri.file(file));
+		const edit = new vscode.WorkspaceEdit();
+		edit.replace(document.uri, new vscode.Range(0, 0, 1, 8), "unsaved one\nunsaved two\nextra");
+		assert.strictEqual(await vscode.workspace.applyEdit(edit), true);
+		assert.strictEqual(document.isDirty, true);
+		assert.strictEqual(await invoke("read_file", { filePath: file, startLine: 2, endLine: 2 }),
+			"File: dirty.txt (lines 2-2 of 3, with unsaved changes)\nunsaved two");
+		assert.strictEqual(await fsp.readFile(file, "utf8"), "disk one\ndisk two\n");
+		await invoke("replace_string_in_file", { filePath: file, oldString: "unsaved two", newString: "saved two" });
+		assert.strictEqual(await fsp.readFile(file, "utf8"), "unsaved one\nsaved two\nextra\n");
+	});
+
+	test("read_file reads multiple ranges and reports errors without losing other parts", async () => {
+		await fsp.writeFile(path.join(tmpDir, "multi.txt"), "one\ntwo\nthree\nfour\n", "utf8");
+		await fsp.writeFile(path.join(tmpDir, "other.txt"), "other\n", "utf8");
+		const result = await invoke("read_file", { files: [
+			{ filePath: "multi.txt", startLine: 1, endLine: 2 },
+			{ filePath: "missing.txt" },
+			{ filePath: "multi.txt", startLine: 2, endLine: 3 },
+			{ filePath: "other.txt" },
+		] });
+		assert.strictEqual(result, "File: multi.txt (lines 1-2 of 4)\none\ntwo\n\nFile: missing.txt: File not found: missing.txt\n\nFile: multi.txt (lines 2-3 of 4)\ntwo\nthree\n\nFile: other.txt (lines 1-1 of 1)\nother");
+		for (const input of [{}, { files: [], filePath: "multi.txt" }, { files: [], startLine: 1 }, { files: [] }, { files: Array(11).fill({ filePath: "multi.txt" }) }]) {
+			await assert.rejects(invoke("read_file", input), /either|1 to 10/);
+		}
+	});
+
+	test("read_file shares its output limit fairly while keeping small parts complete", async () => {
+		const long = Array.from({ length: 200 }, (_, index) => `line ${index + 1} ${"x".repeat(55)}`).join("\n");
+		await fsp.writeFile(path.join(tmpDir, "long-a.txt"), long, "utf8");
+		await fsp.writeFile(path.join(tmpDir, "long-b.txt"), long, "utf8");
+		await fsp.writeFile(path.join(tmpDir, "short.txt"), "short complete", "utf8");
+		const result = (await invokeOutput("read_file", { files: [{ filePath: "long-a.txt" }, { filePath: "short.txt" }, { filePath: "long-b.txt" }] }, 2000)).text;
+		assert.ok(result.length <= 2000, `got ${result.length} characters`);
+		const parts = result.split("\n\n");
+		assert.strictEqual(parts.length, 3);
+		assert.strictEqual(parts[1], "File: short.txt (lines 1-1 of 1)\nshort complete");
+		assert.match(parts[0], /Continue with startLine: \d+/);
+		assert.match(parts[2], /Continue with startLine: \d+/);
+		assert.ok(Math.abs(parts[0].length - parts[2].length) < 150);
+	});
+
+	test("read_file keeps ten long ranges within a small shared limit", async () => {
+		const files = Array.from({ length: 10 }, (_, index) => ({ filePath: `long-${index}.txt` }));
+		for (const file of files) { await fsp.writeFile(path.join(tmpDir, file.filePath), Array(40).fill("a long line of text").join("\n"), "utf8"); }
+		const result = (await invokeOutput("read_file", { files }, 1000)).text;
+		assert.ok(result.length <= 1000, `got ${result.length} characters`);
+		const parts = result.split("\n\n");
+		assert.strictEqual(parts.length, 10);
+		for (let index = 0; index < parts.length; index++) {
+			assert.ok(parts[index].startsWith(`File: long-${index}.txt (lines`));
+			assert.match(parts[index], /Continue with startLine: \d+/);
+		}
+	});
+
+	test("read_file bounds long error paths under a small shared limit", async () => {
+		const files = Array.from({ length: 10 }, (_, index) => ({ filePath: `${"missing".repeat(15)}-${index}.txt` }));
+		const result = (await invokeOutput("read_file", { files }, 1000)).text;
+		assert.ok(result.length <= 1000, `got ${result.length} characters`);
+		const parts = result.split("\n\n");
+		assert.strictEqual(parts.length, 10);
+		assert.ok(parts.every(part => part.startsWith("File: ") && part.includes(": File not")));
 	});
 
 	test("read_file caps a default read at 2000 lines and says so", async () => {
@@ -159,6 +227,23 @@ suite("Chat core tools", () => {
 		assert.strictEqual(result, "Alpha/\nbeta/\na.txt\nz.txt");
 	});
 
+	test("file_search asks for one extra result and reports only a real cutoff", async () => {
+		const matches = Array.from({ length: 201 }, (_, index) => vscode.Uri.file(path.join(tmpDir, `match-${index}.txt`)));
+		const requested: number[] = [];
+		const searchOptions = { roots: { roots: () => [tmpDir] }, diagnostics: false as const, findFiles: async (_query: string | vscode.RelativePattern, limit: number) => {
+			requested.push(limit);
+			return matches.slice(0, limit);
+		} };
+		tools = createCoreTools(searchOptions);
+		const limited = await invoke("file_search", { query: "*.txt", maxResults: 2 });
+		assert.deepStrictEqual(requested, [3]);
+		assert.strictEqual(limited.split("\n").length, 3);
+		assert.match(limited, /more than 2 files match; narrow the pattern or raise maxResults/);
+		assert.doesNotMatch(await invoke("file_search", { query: "*.txt", maxResults: 201 }), /more than/);
+		assert.match(await invoke("file_search", { query: "*.txt" }), /more than 200 files match/);
+		assert.deepStrictEqual(requested, [3, 202, 201]);
+	});
+
 	test("create_file creates parent directories and refuses an existing file", async () => {
 		await fsp.mkdir(path.join(tmpDir, "nested"));
 		await fsp.writeFile(path.join(tmpDir, "nested", "seed.txt"), "x\ny\n", "utf8");
@@ -169,6 +254,26 @@ suite("Chat core tools", () => {
 			invoke("create_file", { filePath: "nested/deep/note.txt", content: "changed" }),
 			/already exists/
 		);
+	});
+
+	test("create_file refuses a file created by another process after the existence check", async () => {
+		const target = path.join(tmpDir, "raced.txt");
+		const writeFile = fs.promises.writeFile;
+		let injected = false;
+		fs.promises.writeFile = async (...args: Parameters<typeof writeFile>): ReturnType<typeof writeFile> => {
+			if (args[0] === target && !injected) {
+				injected = true;
+				await writeFile(target, "external content", "utf8");
+			}
+			return writeFile(...args);
+		};
+		try {
+			await assert.rejects(invoke("create_file", { filePath: target, content: "must not overwrite" }), /already exists/);
+			assert.strictEqual(injected, true);
+			assert.strictEqual(await fsp.readFile(target, "utf8"), "external content");
+		} finally {
+			fs.promises.writeFile = writeFile;
+		}
 	});
 
 	test("create_file uses CRLF when nearby files of the same extension use CRLF", async () => {
@@ -241,6 +346,38 @@ suite("Chat core tools", () => {
 		);
 	});
 
+	test("replacement errors show bounded actual text for whitespace matches", async () => {
+		await fsp.writeFile(path.join(tmpDir, "similar.txt"), "  begin\n\tactual one\n\tbegin  \n  actual two\n begin\nthird\n begin\nfourth\n", "utf8");
+		await assert.rejects(invoke("replace_string_in_file", { filePath: "similar.txt", oldString: "\n\tbegin\nexpected", newString: "x" }), error => {
+			assert.ok(error instanceof Error);
+			assert.match(error.message, /Similar lines: 1, 3, 5/);
+			assert.match(error.message, /1: {3}begin\n2: \tactual one/);
+			assert.match(error.message, /3: \tbegin {2}/);
+			return true;
+		});
+		await fsp.writeFile(path.join(tmpDir, "wide-similar.txt"), ` begin\n${"x".repeat(2000)}\n`, "utf8");
+		await assert.rejects(invoke("replace_string_in_file", { filePath: "wide-similar.txt", oldString: "begin\nexpected", newString: "x" }), error => {
+			assert.ok(error instanceof Error);
+			const excerpt = error.message.split("Actual text:\n")[1];
+			assert.ok(excerpt.length <= 800);
+			return true;
+		});
+	});
+
+	test("closed non-UTF-8 files are refused without changing any bytes", async () => {
+		const cases = [
+			Buffer.from([0x61, 0x62, 0x63, 0x20, 0xe9, 0x0a]),
+			Buffer.from([0xff, 0xfe, 0x61, 0x00, 0x62, 0x00]),
+			Buffer.from([0xfe, 0xff, 0x00, 0x61, 0x00, 0x62]),
+		];
+		for (let index = 0; index < cases.length; index++) {
+			const file = path.join(tmpDir, `encoding-${index}.txt`);
+			await fsp.writeFile(file, cases[index]);
+			await assert.rejects(invoke("replace_string_in_file", { filePath: file, oldString: "a", newString: "b" }), /not UTF-8.*VS Code.*encoding/);
+			assert.deepStrictEqual(await fsp.readFile(file), cases[index]);
+		}
+	});
+
 	test("replace_string_in_file converts bare LF to CRLF in a CRLF file", async () => {
 		await fsp.writeFile(path.join(tmpDir, "crlf.txt"), "alpha\r\nbeta\r\ngamma\r\n", "utf8");
 		await invoke("replace_string_in_file", {
@@ -268,6 +405,58 @@ suite("Chat core tools", () => {
 		assert.strictEqual(result, "Edited open.txt: replaced 1 occurrence (lines 2-2).");
 		assert.strictEqual(document.getText(), "one\nthree\n");
 		assert.strictEqual(await fsp.readFile(file, "utf8"), "one\nthree\n");
+	});
+
+	test("an open UTF-16 document is edited through VS Code", async () => {
+		const file = path.join(tmpDir, "open-utf16.txt");
+		await fsp.writeFile(file, Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from("hello\n", "utf16le")]));
+		const document = await vscode.workspace.openTextDocument(vscode.Uri.file(file));
+		assert.strictEqual(document.getText(), "hello\n");
+		await invoke("replace_string_in_file", { filePath: file, oldString: "hello", newString: "updated" });
+		assert.strictEqual(document.getText(), "updated\n");
+		const saved = await fsp.readFile(file);
+		assert.deepStrictEqual(saved, Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from("updated\n", "utf16le")]));
+	});
+
+	test("concurrent tool instances serialize edits, creates and deletes by file", async () => {
+		const file = path.join(tmpDir, "concurrent.txt");
+		const words = Array.from({ length: 24 }, (_, index) => `word-${String(index).padStart(2, "0")}`);
+		await fsp.writeFile(file, words.join("\n"), "utf8");
+		const other = createCoreTools({ roots: { roots: () => [tmpDir] }, diagnostics: false });
+		const source = new vscode.CancellationTokenSource();
+		tokens.push(source);
+		const secondReplace = other.find(candidate => candidate.name === "replace_string_in_file")!;
+		await Promise.all(words.map((word, index) => index % 2 === 0
+			? invoke("replace_string_in_file", { filePath: file, oldString: word, newString: word.toUpperCase() })
+			: secondReplace.invoke({ filePath: file, oldString: word, newString: word.toUpperCase() }, source.token)));
+		assert.strictEqual(await fsp.readFile(file, "utf8"), words.map(word => word.toUpperCase()).join("\n"));
+		await Promise.all([
+			invoke("multi_replace_string_in_file", { replacements: [
+				{ filePath: file, oldString: "WORD-00", newString: "first" },
+				{ filePath: file, oldString: "first", newString: "done" },
+			] }),
+			invoke("replace_string_in_file", { filePath: file, oldString: "WORD-01", newString: "second" }),
+		]);
+		assert.match(await fsp.readFile(file, "utf8"), /^done\nsecond\n/);
+		const target = path.join(tmpDir, "created.txt");
+		const results = await Promise.allSettled([
+			invoke("create_file", { filePath: target, content: "first" }),
+			invoke("create_file", { filePath: target, content: "second" }),
+		]);
+		assert.strictEqual(results.filter(result => result.status === "fulfilled").length, 1);
+		assert.strictEqual(results.filter(result => result.status === "rejected").length, 1);
+		assert.strictEqual(await fsp.readFile(target, "utf8"), "first");
+		await Promise.all([
+			invoke("delete_file", { filePath: target }),
+			invoke("create_file", { filePath: target, content: "after delete" }),
+		]);
+		assert.strictEqual(await fsp.readFile(target, "utf8"), "after delete");
+		const afterFailure = await Promise.allSettled([
+			invoke("replace_string_in_file", { filePath: target, oldString: "missing", newString: "x" }),
+			invoke("replace_string_in_file", { filePath: target, oldString: "after delete", newString: "queue released" }),
+		]);
+		assert.deepStrictEqual(afterFailure.map(result => result.status), ["rejected", "fulfilled"]);
+		assert.strictEqual(await fsp.readFile(target, "utf8"), "queue released");
 	});
 
 	test("multi_replace_string_in_file applies edits in order across files", async () => {
@@ -448,6 +637,26 @@ suite("Chat core tools", () => {
 		const result = await invoke("grep_search", { query: "a.b(", includePattern: "*.ts" });
 		assert.match(result, /sample\.ts:1: const a = "a\.b\("/);
 		assert.doesNotMatch(result, /sample\.ts:2:/);
+	});
+
+	test("grep_search merges numbered context groups and counts only matches", async function () {
+		if (!findBundledRipgrep()) { this.skip(); return; }
+		await fsp.writeFile(path.join(tmpDir, "context.txt"), "zero\n  hit one\nafter\nhit two\nend\ngap\nmore\nlast hit\ntail\n", "utf8");
+		const result = await invoke("grep_search", { query: "hit", includePattern: "context.txt", contextLines: 1 });
+		assert.strictEqual(result, ["context.txt:1- zero", "context.txt:2: hit one", "context.txt:3- after", "context.txt:4: hit two", "context.txt:5- end", "--", "context.txt:7- more", "context.txt:8: last hit", "context.txt:9- tail"].join("\n"));
+		const limited = await invoke("grep_search", { query: "hit", includePattern: "context.txt", contextLines: 1, maxResults: 1 });
+		assert.match(limited, /context\.txt:1- zero\ncontext\.txt:2: hit one\ncontext\.txt:3- after/);
+		assert.doesNotMatch(limited, /context\.txt:4:/);
+		assert.match(limited, /stopped at 1 matches/);
+		assert.doesNotMatch(await invoke("grep_search", { query: "hit", includePattern: "context.txt" }), /context\.txt:1-/);
+		await assert.rejects(invoke("grep_search", { query: "hit", contextLines: -1 }), /contextLines/);
+	});
+
+	test("grep_search includes context in the workspace scan fallback", async () => {
+		const file = path.join(tmpDir, "scan.txt");
+		await fsp.writeFile(file, "before\nmatch\n  after\n", "utf8");
+		tools = createCoreTools({ roots: { roots: () => [tmpDir] }, diagnostics: false, ripgrepPath: () => "", findFiles: async () => [vscode.Uri.file(file)] });
+		assert.strictEqual(await invoke("grep_search", { query: "match", contextLines: 1 }), "scan.txt:1- before\nscan.txt:2: match\nscan.txt:3-   after");
 	});
 
 	test("grep_search supports regular expressions", async function () {

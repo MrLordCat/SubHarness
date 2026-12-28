@@ -93,6 +93,7 @@ try {
 	// The bundle is rebuilt by vscode:prepublish; the define must have replaced the channel constant.
 	const bundle = readFileSync(path.join(root, "out", "extension.js"), "utf8");
 	if (bundle.includes("SUBHARNESS_DISTRIBUTION")) { throw new Error("out/extension.js still names SUBHARNESS_DISTRIBUTION: the build did not set the channel."); }
+	run(process.execPath, ["scripts/check-package-deps.mjs"]);
 	// A VSIX is a zip whose entry names are stored as plain text.
 	const vsix = readFileSync(out);
 	for (const name of ["sdk-win32-x64", "sdk-linux-x64", "sdk-linux-arm64", "sdk-darwin-x64", "sdk-darwin-arm64"]) {

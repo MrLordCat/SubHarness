@@ -24,6 +24,7 @@ interface LocatedSymbol {
 	uri: vscode.Uri;
 	document: vscode.TextDocument;
 	position: vscode.Position;
+	fallbackNote?: string;
 }
 
 function occurrenceIn(line: string, symbol: string): number {
@@ -92,7 +93,8 @@ async function executeLocationCommand(
 async function locateSymbol(
 	input: unknown,
 	roots: readonly string[],
-	token: vscode.CancellationToken
+	token: vscode.CancellationToken,
+	strictLine = false
 ): Promise<LocatedSymbol> {
 	const record = inputRecord(input);
 	const symbol = stringField(record, "symbol");
@@ -125,11 +127,25 @@ async function locateSymbol(
 			}
 		}
 	}
+	const candidates: Array<{ line: number; character: number; text: string }> = [];
 	for (let line = 0; line < document.lineCount; line++) {
-		const character = occurrenceIn(document.lineAt(line).text, symbol);
+		const text = document.lineAt(line).text;
+		const character = occurrenceIn(text, symbol);
 		if (character !== -1) {
-			return { symbol, uri, document, position: new vscode.Position(line, character) };
+			candidates.push({ line, character, text });
+			if (!strictLine || candidates.length === 5) { break; }
 		}
+	}
+	const first = candidates[0];
+	if (first && lineContent !== undefined && strictLine) {
+		const lines = candidates.map(candidate => `${candidate.line + 1}: ${candidate.text.trim().slice(0, 160)}`).join("\n");
+		throw new Error(`Could not find "${symbol}" in ${shown} on a line containing "${lineContent}". Symbol occurs on these lines:\n${lines}`);
+	}
+	if (first) {
+		return {
+			symbol, uri, document, position: new vscode.Position(first.line, first.character),
+			...(lineContent !== undefined ? { fallbackNote: `lineContent did not match a line containing "${symbol}" in ${shown}; using line ${first.line + 1}.` } : {}),
+		};
 	}
 	const context = lineContent === undefined ? "" : ` on a line containing "${lineContent}"`;
 	throw new Error(`Could not find "${symbol}" in ${shown}${context}.`);
@@ -176,7 +192,7 @@ export function createSymbolTools(options: { roots?: WorkspaceRoots } = {}): Cha
 			];
 			const total = sections.reduce((sum, section) => sum + section.values.length, 0);
 			if (total === 0) {
-				return `No definitions or references found for "${located.symbol}". The language server for this file type may not be running or may not index it.`;
+				return `${located.fallbackNote ? located.fallbackNote + "\n" : ""}No definitions or references found for "${located.symbol}". The language server for this file type may not be running or may not index it.`;
 			}
 			const documents = new Map<string, vscode.TextDocument | undefined>([[located.uri.toString(), located.document]]);
 			const render = async (value: ProviderLocation): Promise<string> => {
@@ -198,7 +214,7 @@ export function createSymbolTools(options: { roots?: WorkspaceRoots } = {}): Cha
 				}
 				return `${prefix}: ${document.lineAt(range.start.line).text.trim()}`;
 			};
-			const output: string[] = [];
+			const output: string[] = located.fallbackNote ? [located.fallbackNote] : [];
 			let rendered = 0;
 			for (const section of sections) {
 				if (section.values.length === 0) {
@@ -286,7 +302,7 @@ export function createSymbolTools(options: { roots?: WorkspaceRoots } = {}): Cha
 				throw new Error(`"newName" must be different from "${symbol}".`);
 			}
 			const currentRoots = roots();
-			const located = await locateSymbol(input, currentRoots, token);
+			const located = await locateSymbol(input, currentRoots, token, true);
 			let edit: vscode.WorkspaceEdit | undefined;
 			try {
 				edit = await vscode.commands.executeCommand<vscode.WorkspaceEdit | undefined>(

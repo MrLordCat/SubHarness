@@ -141,69 +141,71 @@ export function App({ store }: { store: ChatStore }) {
 				/>
 			)}
 			{store.messages.length === 0 && store.run.running && store.run.detail ? <div class="run-status" role="status">{store.run.detail}</div> : null}
-			{store.todoList && store.todoList.length > 0 && (store.run.running || store.todoList.some(todo => todo.status !== "completed")) ? (
-				<TodoPanel todos={store.todoList} running={store.run.running} />
-			) : null}
-			{store.changes.files.length > 0 || store.changes.notice || store.changes.unavailable ? (
-				<ChangesPanel changes={store.changes} running={store.run.running} />
-			) : null}
-			{store.approvals.length > 0 || store.questionRequests.length > 0 ? (
-				<div class="approval-stack">
-					{store.approvals.map(request => (
-						<ApprovalCard key={request.id} request={request} onApprove={onApprove} />
-					))}
-					{store.questionRequests.map(request => (
-						<QuestionCard key={request.id} request={request} onAnswer={onAnswer} />
-					))}
-				</div>
-			) : null}
-			<OpenSubagentsPanel store={store} />
-			<QueuedMessages queued={store.queued} onRemove={onRemoveQueued} />
-			<Composer
-				key={`composer-${store.composerKey}`}
-				initialText={store.draftText}
-				onTextChange={store.setDraftText}
-				run={store.run}
-				models={store.models}
-				tools={store.tools}
-				alwaysAllowed={store.alwaysAllowed}
-				selectedModelId={store.selectedModelId}
-				selectedThinking={store.selectedThinking}
-				cache={cache}
-				quota={store.quota}
-				context={context}
-				contextTitle={contextTitle}
-				contextFraction={contextFraction(store.latestUsage, store.models, store.selectedModelId)}
-				contextSettings={store.contextSettings}
-				attachments={store.pendingAttachments}
-				draft={store.draftRequest}
-				onSend={onSend}
-				onEditLast={onEditLast}
-				onStop={onStop}
-				onSelectModel={onSelectModel}
-				favoriteModels={store.favoriteModels}
-				unavailableFavorites={store.unavailableFavorites}
-				onSetFavoriteModel={store.canStarModels ? onSetFavoriteModel : undefined}
-				onSelectThinking={onSelectThinking}
-				onRefreshQuota={onRefreshQuota}
-				onSetToolsEnabled={remote ? undefined : onSetToolsEnabled}
-				onPickAttachments={onPickAttachments}
-				onAddAttachments={onAddAttachments}
-				commands={slashCommands({
-					remote,
-					running: store.run.running,
-					empty: store.messages.length === 0,
-					continues: store.session?.autoContinue?.enabled === true,
-				})}
-				onCommand={onCommand}
-				onSearchFiles={remote ? undefined : onSearchFiles}
-				fileMatches={store.fileMatches}
-				onPasteFiles={onPasteFiles}
-				signIn={store.signIn}
-				onSignIn={onSignIn}
-				onOpenAttachment={onOpenAttachment}
-				onRemoveAttachment={onRemoveAttachment}
-			/>
+			<div class="chat-dock">
+				{store.todoList && store.todoList.length > 0 && (store.run.running || store.todoList.some(todo => todo.status !== "completed")) ? (
+					<TodoPanel todos={store.todoList} running={store.run.running} />
+				) : null}
+				{store.changes.files.length > 0 || store.changes.notice || store.changes.unavailable ? (
+					<ChangesPanel changes={store.changes} running={store.run.running} />
+				) : null}
+				{store.approvals.length > 0 || store.questionRequests.length > 0 ? (
+					<div class="approval-stack">
+						{store.approvals.map(request => (
+							<ApprovalCard key={request.id} request={request} onApprove={onApprove} />
+						))}
+						{store.questionRequests.map(request => (
+							<QuestionCard key={request.id} request={request} onAnswer={onAnswer} />
+						))}
+					</div>
+				) : null}
+				<OpenSubagentsPanel store={store} />
+				<QueuedMessages queued={store.queued} onRemove={onRemoveQueued} />
+				<Composer
+					key={`composer-${store.composerKey}`}
+					initialText={store.draftText}
+					onTextChange={store.setDraftText}
+					run={store.run}
+					models={store.models}
+					tools={store.tools}
+					alwaysAllowed={store.alwaysAllowed}
+					selectedModelId={store.selectedModelId}
+					selectedThinking={store.selectedThinking}
+					cache={cache}
+					quota={store.quota}
+					context={context}
+					contextTitle={contextTitle}
+					contextFraction={contextFraction(store.latestUsage, store.models, store.selectedModelId)}
+					contextSettings={store.contextSettings}
+					attachments={store.pendingAttachments}
+					draft={store.draftRequest}
+					onSend={onSend}
+					onEditLast={onEditLast}
+					onStop={onStop}
+					onSelectModel={onSelectModel}
+					favoriteModels={store.favoriteModels}
+					unavailableFavorites={store.unavailableFavorites}
+					onSetFavoriteModel={store.canStarModels ? onSetFavoriteModel : undefined}
+					onSelectThinking={onSelectThinking}
+					onRefreshQuota={onRefreshQuota}
+					onSetToolsEnabled={remote ? undefined : onSetToolsEnabled}
+					onPickAttachments={onPickAttachments}
+					onAddAttachments={onAddAttachments}
+					commands={slashCommands({
+						remote,
+						running: store.run.running,
+						empty: store.messages.length === 0,
+						continues: store.session?.autoContinue?.enabled === true,
+					})}
+					onCommand={onCommand}
+					onSearchFiles={remote ? undefined : onSearchFiles}
+					fileMatches={store.fileMatches}
+					onPasteFiles={onPasteFiles}
+					signIn={store.signIn}
+					onSignIn={onSignIn}
+					onOpenAttachment={onOpenAttachment}
+					onRemoveAttachment={onRemoveAttachment}
+				/>
+			</div>
 			<ImageViewer key={`images-${store.session?.id ?? ""}`} />
 		</div>
 	);

@@ -5,6 +5,7 @@ import { HISTORY_RESET_OPTION } from "../providers/provider-switch";
 import { historyResetPending, toLanguageModelMessages } from "./lm-messages";
 import { appendChatText, type ChatMessage, type ChatPart, type ChatPromptCache, type ChatStructuredPart, type ChatTextKind, type ChatToolImage, type ChatUsage, type ChatUsageTotals } from "./shared/protocol";
 import { SUBAGENT_TOOL_NAME } from "./tools/subagent-tool";
+import type { ParallelToolDefinition } from "./tools/types";
 
 export interface AgentTurnSink {
 	text(kind: ChatTextKind, text: string): void;
@@ -393,14 +394,31 @@ export async function runAgentTurn(request: AgentTurnRequest): Promise<{ rounds:
 				void pending.shift()!().finally(() => { active--; pump(); });
 			}
 		};
+		const parallelNames = new Set(request.tools.tools.filter(tool => (tool as ParallelToolDefinition).parallel === true).map(tool => tool.name));
 		try {
-			for (const call of calls) {
+			for (let index = 0; index < calls.length;) {
+				const call = calls[index];
 				if (call.name === SUBAGENT_TOOL_NAME) {
+					index++;
 					subagents.push(new Promise<void>(resolve => {
 						pending.push(async () => { try { await invoke(call); } catch { /* cancellation is checked below */ } finally { resolve(); } });
 					}));
 					pump();
+				} else if (parallelNames.has(call.name)) {
+					const batch: typeof calls = [];
+					while (index < calls.length && parallelNames.has(calls[index].name) && calls[index].name !== SUBAGENT_TOOL_NAME) {
+						batch.push(calls[index++]);
+					}
+					let next = 0;
+					const worker = async (): Promise<void> => {
+						while (next < batch.length && !request.token.isCancellationRequested) {
+							await invoke(batch[next++]);
+						}
+					};
+					await Promise.all(Array.from({ length: Math.min(5, batch.length) }, worker));
+					if (request.token.isCancellationRequested) { throw new vscode.CancellationError(); }
 				} else {
+					index++;
 					await invoke(call);
 				}
 			}

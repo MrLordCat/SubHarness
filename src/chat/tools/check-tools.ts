@@ -3,6 +3,7 @@ import * as path from "node:path";
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import * as vscode from "vscode";
+import { awakeTimeout } from "../../awake-timeout";
 import { commandKind } from "../approvals";
 import { findDangerousCommands, type DangerousCommandRule } from "./danger";
 import { CHAT_TOOL_GROUPS, type ChatTool } from "./types";
@@ -172,7 +173,7 @@ async function runCheck(
 				killTree(child);
 			}
 		};
-		const timer = setTimeout(() => stop("TIMED OUT"), timeoutMs);
+		const timer = awakeTimeout(() => stop("TIMED OUT"), timeoutMs);
 		const subscription = token.onCancellationRequested(() => stop("CANCELLED"));
 		child.stdout?.setEncoding("utf8");
 		child.stderr?.setEncoding("utf8");
@@ -180,7 +181,7 @@ async function runCheck(
 		child.stderr?.on("data", append);
 		child.on("error", (error) => append(error.message));
 		child.on("close", (code) => {
-			clearTimeout(timer);
+			timer.cancel();
 			subscription.dispose();
 			const status = stopped ?? (code === 0 ? "PASSED" : `FAILED (exit ${code ?? "unknown"})`);
 			resolve({ status, output: truncated ? "[Earlier output truncated]\n" + output : output });

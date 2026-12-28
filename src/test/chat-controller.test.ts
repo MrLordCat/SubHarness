@@ -3360,6 +3360,77 @@ suite("chat controller", () => {
 		assert.deepStrictEqual(persisted.filter(message => message.role === "user").map(message => message.hostContext), hostContexts);
 	});
 
+	test("shows the chat with the models of the last start while the providers still answer", async () => {
+		const globalState = new FakeMemento();
+		await globalState.update("llamacpp.chat.modelCache", [{ ...MODELS[0], id: "old::model", name: "Old model" }]);
+		const answer = deferred();
+		const backend = new FakeBackend([progress => progress.report(new vscode.LanguageModelTextPart("done"))]);
+		const provide = backend.provideLanguageModelChatInformation.bind(backend);
+		backend.provideLanguageModelChatInformation = async () => { await answer.promise; return provide(); };
+		const current = createHarness(root, backend, undefined, undefined, { globalState });
+		harness = current;
+
+		current.webview.receive({ type: "ready" });
+		await waitFor(() => current.webview.ofType("init").length === 1, "init before the providers answer");
+		assert.deepStrictEqual(current.webview.ofType("init")[0].models.flatMap(group => group.models.map(model => model.id)), ["old::model"]);
+		// A request waits for the real list: the remembered model may be gone.
+		current.webview.receive({ type: "send", text: "Hello" });
+		await new Promise(resolve => setTimeout(resolve, 50));
+		assert.strictEqual(backend.requests.length, 0);
+		answer.resolve();
+		await waitFor(() => backend.requests.length === 1, "the request");
+		assert.strictEqual(backend.requests[0].modelId, MODELS[0].id);
+		assert.strictEqual(backend.modelInfoRequests, 1, "callers share one read");
+		const models = current.webview.ofType("models").at(-1);
+		assert.ok(models?.models.flatMap(group => group.models.map(model => model.id)).includes(MODELS[0].id));
+	});
+
+	test("preloads the project's open chat and creates none", async () => {
+		const current = createHarness(root, new FakeBackend());
+		harness = current;
+		await current.controller.preload();
+		assert.strictEqual((await current.store.list()).length, 0);
+	});
+
+	test("asks the agent for a memory review with the request, tells the user, and only while its tools are on", async () => {
+		const reply = (progress: vscode.Progress<vscode.LanguageModelResponsePart>): void => progress.report(new vscode.LanguageModelTextPart("done"));
+		const backend = new FakeBackend([reply, reply, reply]);
+		const tools = fakeTools(() => ({ text: "", isError: false })).executor;
+		const names = ["llamacpp_store_memory", "llamacpp_search_memory", "llamacpp_delete_memory"];
+		let offered: vscode.LanguageModelChatTool[] = [];
+		const memory = new FakeMemory();
+		const asked: boolean[] = [];
+		const reviewing = Object.assign(memory, {
+			review: async (requested: boolean) => {
+				asked.push(requested);
+				return { text: `<memory_review>\n${requested}\n</memory_review>`, ...(requested ? {} : { notice: "Memory is large." }) };
+			},
+		});
+		const current = createHarness(root, backend, { get tools() { return offered; }, invoke: tools.invoke.bind(tools) }, undefined, { memory: reviewing });
+		harness = current;
+		const finished = (): number => current.webview.ofType("run").filter(message => !message.run.running).length;
+
+		current.webview.receive({ type: "send", text: "First" });
+		await waitFor(() => finished() === 1, "turn without memory tools");
+		assert.deepStrictEqual(asked, []);
+		assert.strictEqual(await current.controller.reviewMemory(), false);
+
+		offered = names.map(name => ({ name, description: name }));
+		current.webview.receive({ type: "send", text: "Second" });
+		await waitFor(() => finished() === 2, "turn with a review");
+		assert.deepStrictEqual(asked, [false]);
+		assert.strictEqual(messageText(backend.requests[1].messages.at(-1)!), "<memory_review>\nfalse\n</memory_review>\n<userRequest>\nSecond\n</userRequest>");
+		const [session] = await current.store.list();
+		const answer = (await current.store.load(session.id)).at(-1)!;
+		assert.deepStrictEqual(answer.parts.map(part => part.kind === "notice" || part.kind === "text" ? part.text : part.kind), ["Memory is large.", "done"]);
+
+		assert.strictEqual(await current.controller.reviewMemory(), true);
+		await waitFor(() => backend.requests.length === 3, "review chat");
+		assert.deepStrictEqual(asked, [false, true]);
+		assert.match(messageText(backend.requests[2].messages.at(-1)!), /<memory_review>\ntrue\n<\/memory_review>\n<userRequest>\nReview the shared memory/);
+		assert.strictEqual((await current.store.list()).length, 2, "the review runs in a chat of its own");
+	});
+
 	test("injects shared memory between host context and attachments and passes known revisions", async () => {
 		const backend = new FakeBackend([
 			progress => progress.report(new vscode.LanguageModelTextPart("first reply")),

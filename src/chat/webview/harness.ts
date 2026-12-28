@@ -567,6 +567,8 @@ function emitInit(): void {
 		alwaysAllowed,
 		subagents: openSubagents,
 		changes: currentChanges,
+		// ?queued=1 shows messages that wait for the running tool call.
+		queued: harnessParams.get("queued") === "1" ? [{ id: "queued-1", text: "Then update the changelog" }, { id: "queued-2", text: "And check that the health route answers without a key, also when the bucket of the client is empty" }] : [],
 		quota,
 		activity: activity.map(entry => ({ ...entry })),
 		contextSettings,

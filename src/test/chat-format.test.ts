@@ -414,6 +414,8 @@ suite("Chat webview tool call descriptions", () => {
 			{ title: "Read message.tsx", detail: "lines 10–20" },
 		);
 		assert.deepStrictEqual(describeToolCall("read_file", { filePath: "C:\\work\\a\\store.ts" }), { title: "Read store.ts" });
+		assert.deepStrictEqual(describeToolCall("read_file", { files: [{ filePath: "src/a.ts" }, { filePath: "b.ts" }, { filePath: "c.ts" }] }), { title: "Read a.ts and 2 more" });
+		assert.deepStrictEqual(describeToolCall("read_file", { files: [{ filePath: "one.ts" }] }), { title: "Read one.ts" });
 		assert.deepStrictEqual(describeToolCall("view_image", { filePath: "docs/screens/shot.png" }), { title: "Viewed shot.png" });
 		assert.deepStrictEqual(describeToolCall("view_image", {}), { title: "view_image", detail: "{}" });
 	});

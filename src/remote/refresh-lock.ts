@@ -35,6 +35,9 @@ export interface WrittenGeneration {
 const DEFAULT_STALE_MS = 40_000;
 const DEFAULT_WAIT_MS = 45_000;
 const DEFAULT_POLL_MS = 100;
+/** Windows denies access to a lock file for a moment while its last holder removes it. */
+const DENIED_ERRORS = new Set(["EPERM", "EACCES", "EBUSY"]);
+const MAX_DENIED = 10;
 
 interface LockRecord {
 	id: string;
@@ -79,8 +82,14 @@ async function removeIfHeldBy(file: string, id: string | undefined): Promise<voi
 	await fs.unlink(file).catch(() => undefined);
 }
 
-/** Runs `run` while holding `<dir>/<name>.lock`; waits for another window that holds it. */
-export async function withFileLock<T>(options: FileLockOptions, run: () => Promise<T>): Promise<FileLockOutcome<T>> {
+/**
+ * Runs `run` while holding `<dir>/<name>.lock`; waits for another window that holds it. `run` learns whether it is
+ * held, and `stillHeld` tells later whether another window took the lock over as stale.
+ */
+export async function withFileLock<T>(
+	options: FileLockOptions,
+	run: (acquired: boolean, stillHeld: () => Promise<boolean>) => Promise<T>
+): Promise<FileLockOutcome<T>> {
 	const staleMs = options.staleMs ?? DEFAULT_STALE_MS;
 	const waitMs = options.waitMs ?? DEFAULT_WAIT_MS;
 	const pollMs = options.pollMs ?? DEFAULT_POLL_MS;
@@ -89,6 +98,7 @@ export async function withFileLock<T>(options: FileLockOptions, run: () => Promi
 	const id = randomUUID();
 	const started = Date.now();
 	let acquired = false;
+	let denied = 0;
 	try {
 		await fs.mkdir(options.dir, { recursive: true });
 		for (;;) {
@@ -97,7 +107,8 @@ export async function withFileLock<T>(options: FileLockOptions, run: () => Promi
 				acquired = true;
 				break;
 			} catch (error) {
-				if ((error as NodeJS.ErrnoException).code !== "EEXIST") {
+				const code = (error as NodeJS.ErrnoException).code ?? "";
+				if (code !== "EEXIST" && !(DENIED_ERRORS.has(code) && ++denied <= MAX_DENIED)) {
 					break;
 				}
 			}
@@ -118,7 +129,8 @@ export async function withFileLock<T>(options: FileLockOptions, run: () => Promi
 	}
 	const waitedMs = Date.now() - started;
 	try {
-		return { value: await run(), acquired, waitedMs };
+		const stillHeld = async (): Promise<boolean> => acquired && (await readHolder(file))?.record?.id === id;
+		return { value: await run(acquired, stillHeld), acquired, waitedMs };
 	} finally {
 		if (acquired) {
 			await removeIfHeldBy(file, id);

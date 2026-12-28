@@ -277,6 +277,99 @@ suite("chat agent loop", () => {
 		const results = fake.requests[1].messages.flatMap(message => message.content).filter(part => part instanceof vscode.LanguageModelToolResultPart);
 		assert.deepStrictEqual(results.map(part => part.callId), ["a", "b", "c", "d"]);
 	});
+	test("runs marked reads five at a time, respects barriers, and reports ordered results", async () => {
+		const fake = fakeBackend([progress => {
+			for (const id of ["a", "b", "c", "d", "e", "f"]) { progress.report(new vscode.LanguageModelToolCallPart(id, "safe", {})); }
+			progress.report(new vscode.LanguageModelToolCallPart("barrier", "write", {}));
+			progress.report(new vscode.LanguageModelToolCallPart("g", "safe", {}));
+		}, () => undefined]);
+		const started: string[] = [];
+		const release = new Map<string, () => void>();
+		const { sink, parts } = recorder();
+		const turn = runAgentTurn({ backend: fake.provider, model, history: [], conversationId: "reads", turn: 1, sink, token: none,
+			tools: { tools: [{ name: "safe", description: "safe", inputSchema: {}, parallel: true } as vscode.LanguageModelChatTool, { name: "write", description: "write", inputSchema: {} }],
+				invoke: async (_name, _input, _token, id) => {
+					started.push(id!);
+					await new Promise<void>(resolve => release.set(id!, resolve));
+					return { text: id!, isError: false };
+				} } });
+		const tick = () => new Promise(resolve => setTimeout(resolve, 0));
+		await tick();
+		assert.deepStrictEqual(started, ["a", "b", "c", "d", "e"]);
+		release.get("e")!(); await tick();
+		assert.deepStrictEqual(started, ["a", "b", "c", "d", "e", "f"]);
+		for (const id of ["f", "d", "c", "b", "a"]) { release.get(id)!(); }
+		await tick();
+		assert.strictEqual(started.at(-1), "barrier");
+		assert.ok(!started.includes("g"));
+		release.get("barrier")!(); await tick();
+		assert.strictEqual(started.at(-1), "g");
+		release.get("g")!(); await turn;
+		assert.strictEqual(parts.filter(part => part.kind === "toolResult")[0].callId, "e");
+		const results = fake.requests[1].messages.flatMap(message => message.content).filter(part => part instanceof vscode.LanguageModelToolResultPart);
+		assert.deepStrictEqual(results.map(part => part.callId), ["a", "b", "c", "d", "e", "f", "barrier", "g"]);
+	});
+
+	test("cancellation reaches parallel reads without starting queued calls", async () => {
+		const cts = new vscode.CancellationTokenSource();
+		const fake = fakeBackend([progress => {
+			for (const id of ["1", "2", "3", "4", "5", "6"]) { progress.report(new vscode.LanguageModelToolCallPart(id, "safe", {})); }
+		}]);
+		const started: string[] = [], stopped: string[] = [];
+		const turn = runAgentTurn({ backend: fake.provider, model, history: [], conversationId: "cancel-reads", turn: 1, sink: recorder().sink, token: cts.token,
+			tools: { tools: [{ name: "safe", description: "safe", inputSchema: {}, parallel: true } as vscode.LanguageModelChatTool],
+				invoke: async (_name, _input, token, id) => {
+					started.push(id!);
+					await new Promise<void>(resolve => token.onCancellationRequested(() => { stopped.push(id!); resolve(); }));
+					return { text: "stopped", isError: false };
+				} } });
+		await new Promise(resolve => setTimeout(resolve, 0));
+		cts.cancel();
+		await assert.rejects(turn, vscode.CancellationError);
+		assert.deepStrictEqual(started, ["1", "2", "3", "4", "5"]);
+		assert.deepStrictEqual(stopped, started);
+		cts.dispose();
+	});
+
+	test("steering waits for parallel reads and yields before the next model request", async () => {
+		const fake = fakeBackend([progress => {
+			for (const id of ["a", "b"]) { progress.report(new vscode.LanguageModelToolCallPart(id, "safe", {})); }
+		}]);
+		const release: Array<() => void> = [];
+		const turn = runAgentTurn({ backend: fake.provider, model, history: [], conversationId: "steer-reads", turn: 1, sink: recorder().sink, token: none,
+			shouldYield: () => true,
+			tools: { tools: [{ name: "safe", description: "safe", inputSchema: {}, parallel: true } as vscode.LanguageModelChatTool],
+				invoke: async () => { await new Promise<void>(resolve => release.push(resolve)); return { text: "done", isError: false }; } } });
+		await new Promise(resolve => setTimeout(resolve, 0));
+		assert.strictEqual(release.length, 2);
+		release[0](); release[1]();
+		assert.strictEqual((await turn).stopReason, "yielded");
+		assert.strictEqual(fake.requests.length, 1);
+	});
+
+	test("keeps parallel results ordered when a cleaned turn uses the stored message", async () => {
+		const fake = fakeBackend([progress => {
+			progress.report(new vscode.LanguageModelToolCallPart("first", "safe", {}));
+			progress.report(new vscode.LanguageModelToolCallPart("second", "safe", {}));
+		}, () => undefined]);
+		const stored = chatMessage("assistant", []);
+		const gate: Array<() => void> = [];
+		const recorded = recorder();
+		const turn = runAgentTurn({ backend: fake.provider, model, history: [], conversationId: "cleaned-parallel", turn: 1, token: none,
+			sink: { ...recorded.sink, part: part => { stored.parts.push(part); recorded.sink.part(part); } },
+			beforeRound: async () => [{ kind: "notice", level: "info", text: "cleaned" }], message: () => stored,
+			tools: { tools: [{ name: "safe", description: "safe", inputSchema: {}, parallel: true } as vscode.LanguageModelChatTool],
+				invoke: async (_name, _input, _token, id) => {
+					await new Promise<void>(resolve => gate.push(resolve));
+					return { text: id!, isError: false };
+				} } });
+		await new Promise(resolve => setTimeout(resolve, 0));
+		gate[1](); await new Promise(resolve => setTimeout(resolve, 0)); gate[0](); await turn;
+		assert.deepStrictEqual(stored.parts.filter(part => part.kind === "toolResult").map(part => part.callId), ["second", "first"]);
+		const results = fake.requests[1].messages.flatMap(message => message.content).filter(part => part instanceof vscode.LanguageModelToolResultPart);
+		assert.deepStrictEqual(results.map(part => part.callId), ["first", "second"]);
+	});
+
 	test("beforeRound runs after tool results and switches to the stored trimmed message", async () => {
 		const user = chatMessage("user", [{ kind: "text", text: "Inspect" }]);
 		const stored = chatMessage("assistant", [

@@ -1,10 +1,12 @@
-# SubHarness 2.3.14
+# SubHarness 2.4.0
 
-Patch 2.3.14 fixes context cleaning in Claude and Codex chats, lets you choose
-how much of the context a cleaning keeps, and makes the chat's input much
-easier to use on a phone. It includes the unreleased build 2.3.13.
+Stable release 2.4.0 makes the shared memory safe with several VS Code windows
+and better at finding entries, opens the chat at once, saves the agent steps,
+and brings gestures and one joined input sheet to the phone. It contains every
+2.3.x patch.
 
-Earlier notes: [2.3.12](https://github.com/MrLordCat/SubHarness/blob/edbd427/docs/RELEASE_NOTES.md),
+Earlier notes: [2.3.14](https://github.com/MrLordCat/SubHarness/blob/7f7c0a9/docs/RELEASE_NOTES.md),
+[2.3.12](https://github.com/MrLordCat/SubHarness/blob/edbd427/docs/RELEASE_NOTES.md),
 [2.3.7](https://github.com/MrLordCat/SubHarness/blob/e275b8c/docs/RELEASE_NOTES.md),
 [2.3.6](https://github.com/MrLordCat/SubHarness/blob/6121b18/docs/RELEASE_NOTES.md),
 [2.3.5](https://github.com/MrLordCat/SubHarness/blob/e2b5265/docs/RELEASE_NOTES.md),
@@ -27,46 +29,65 @@ Every change is listed in the [changelog](https://github.com/MrLordCat/SubHarnes
 
 ## Upgrade notes
 
+- **Reload every VS Code window after the update.** A window that still runs an
+  older version writes the shared memory the old way and can drop entries that
+  other windows saved.
 - **Windows x64 only.** GitHub releases carry no macOS and Linux packages.
-- 2.0.5 and later offer 2.3.14 at their next update check; Quick Access →
+- 2.0.5 and later offer 2.4.0 at their next update check; Quick Access →
   **Updates** → **Install Update** installs it right away. Versions before
   2.0.5 need one manual install from
   https://github.com/MrLordCat/SubHarness/releases/latest
-  (`llama-vscode-chat-v2.3.14-win32-x64.vsix`), then **Developer: Reload
+  (`llama-vscode-chat-v2.4.0-win32-x64.vsix`), then **Developer: Reload
   Window**.
-- The Remote web client changed. nodividin.ee shows the new phone layout once
-  it serves the 2.3.14 client. Context settings and stars from a phone also
-  need 2.3.14 in the VS Code window.
-- Coming from a version before 2.3.12: check the entries you saved on the
-  Shared Memory page, because every save there replaced the previous one.
+- The Remote web client changed. nodividin.ee shows the new phone layout and
+  gestures once it serves the 2.4.0 client.
+- Two new settings: `llamacpp.keepAwake` (on) and
+  `llamacpp.memoryReviewTokens` (30,000; 0 turns the reviews off).
 
-## Context
+## Shared memory
 
-- Fixed: a cleaning in the middle of an answer did not reach Claude and Codex.
-  The chat showed "Context cleaned 428k → 168k", but the session went on with
-  the full history until Claude compacted it by itself to a few thousand
-  tokens. The cleaned history now starts a new session at once.
-- Claude and Codex keep about 60% of the ceiling after a cleaning instead of
-  at most 175,000 estimated tokens.
-- **Keep after cleaning** in the context popup and on the Provider Context page
-  (`llamacpp.chat.cleaningTarget`, 20 to 80%) changes that share.
-- **Compact now** in the context popup does the same as `/compact`.
-- Fixed: after a window reload the saved session of an added Claude account
-  was never found, so the chat went on with a shortened history.
+- Fixed: with two windows open, each wrote its own old copy and so removed or
+  rolled back what the other one had saved. Changes now apply to the current
+  file under a lock, and the other windows pick them up.
+- Entries have search keywords in English and the user's language, and word
+  endings no longer matter, so a Russian request finds an English entry.
+- A request gets at most four entries about its subject, besides the pinned
+  ones.
+- A backup is made once a day and before clearing or reviewing. **Restore
+  Shared Memory** brings deleted or changed entries back.
+- When a project's memory grows over 30,000 tokens, the agent is asked once a
+  day to merge duplicates and drop what is outdated. **Review Shared Memory
+  with the Agent** does it on request.
+
+## Chat and tools
+
+- The chat opens at once with the models of the last start and is loaded in the
+  background when VS Code starts.
+- The computer does not go to sleep on its own while an agent works. After a
+  sleep the time limits of Claude and `run_checks` go on instead of running
+  out at once.
+- `read_file` takes several files and ranges in one call, `grep_search` can
+  show lines around a match, and calls that only read run side by side.
+- Fixed: a terminal command could return without its last output.
+- Fixed: editing a closed file that is not UTF-8 damaged its other characters;
+  such an edit is now refused.
+- Fixed: `rename_symbol` could rename another symbol when the given line did
+  not match.
+- The package has 779 files instead of 3,055.
 
 ## Phone and browser
 
-- The model, thinking, limits and context popups are sheets as wide as the
-  screen, with larger targets. The limit always shows its number.
-- The context settings can be changed and models starred from there. The
-  settings are the computer's own, so a change applies to every chat on it.
-- On a touch screen Enter starts a new line; the Send button sends.
-- The model list opens without raising the on-screen keyboard.
-- The Tools button, which had no effect there, is gone.
+- Swipe right to go back, swipe down to close a sheet or an image or to hide
+  the keyboard, pull the chat list to refresh it.
+- The todo list, changed files, approvals, open subagents and queued messages
+  are rows of one sheet with the input.
+- Keep, Undo, Allow and Deny are large enough for a finger, and Stop no longer
+  covers the time of a running subagent.
 
-## Chat
+## Already in the 2.3.x patches
 
-- The model picker switches between **Starred** and **All** at the top and
-  shows each model's context window and a bar for each provider's limit.
-- The limits popup lists the chat's own subscription first.
-- A `run_checks` call reads "Ran checks: compile, test".
+- The nodividin provider, a choice of how much context a cleaning keeps, and
+  cleaned history that reaches running Claude and Codex sessions.
+- Commands with `/`, files with `@`, images in answers and the redesigned chat
+  and pages.
+- Context settings, starred models and wide sheets on a phone.

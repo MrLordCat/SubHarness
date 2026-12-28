@@ -1,6 +1,6 @@
 import type * as vscode from "vscode";
 import type { ChatToolGroup, ChatToolImage } from "./shared/protocol";
-import { TOOL_INPUT_NOT_OBJECT, type ChatTool, type ChatToolConfirmation, type ChatToolInvokeContext } from "./tools/types";
+import { PARALLEL_BUILTIN_TOOLS, TOOL_INPUT_NOT_OBJECT, type ChatTool, type ChatToolConfirmation, type ChatToolInvokeContext, type ParallelToolDefinition } from "./tools/types";
 import { describeSchemaFields, ignoredArgumentsNote, splitUnknownArguments, strictToolSchema } from "./tools/unknown-arguments";
 
 export interface ChatToolCallContext extends ChatToolInvokeContext {
@@ -61,7 +61,10 @@ function describeInvokeError(error: unknown, tool: ChatTool): unknown {
 export function createChatToolSource(catalog: ChatToolCatalogLike): ChatToolSource {
 	return {
 		get tools(): readonly vscode.LanguageModelChatTool[] {
-			return catalog.enabledTools().map(tool => ({ name: tool.name, description: tool.description, inputSchema: strictToolSchema(tool.inputSchema) }));
+			return catalog.enabledTools().map((tool): ParallelToolDefinition => ({
+				name: tool.name, description: tool.description, inputSchema: strictToolSchema(tool.inputSchema),
+				...(!tool.needsConfirmation && (tool.parallel === true || PARALLEL_BUILTIN_TOOLS.get(tool.name) === tool.group) ? { parallel: true } : {}),
+			}));
 		},
 		async invoke(name, rawInput, token, context) {
 			const tool = catalog.enabledTools().find(candidate => candidate.name === name);

@@ -1352,7 +1352,10 @@ button.chat-image:focus-visible,
 }
 
 .subagent-model {
-	flex: 0 0 auto;
+	flex: 0 1 auto;
+	min-width: 40px;
+	overflow: hidden;
+	text-overflow: ellipsis;
 	padding: 0 6px;
 	border-radius: 999px;
 	background: var(--vscode-badge-background);
@@ -1362,8 +1365,9 @@ button.chat-image:focus-visible,
 	white-space: nowrap;
 }
 
+/* Gives way first, then the model's name. */
 .subagent-desc {
-	flex: 1 1 auto;
+	flex: 1 1000 auto;
 	min-width: 0;
 	overflow: hidden;
 	white-space: nowrap;
@@ -1601,6 +1605,11 @@ button.chat-image:focus-visible,
 	text-overflow: ellipsis;
 	color: var(--vscode-descriptionForeground);
 	font-size: 11px;
+}
+
+/* The panels above the input and the input; Remote joins them into one sheet on a phone (remote.css). */
+.chat-dock {
+	display: contents;
 }
 
 .composer {
@@ -4102,6 +4111,14 @@ button.chat-image:focus-visible,
 		width: 32px;
 		height: 32px;
 	}
+
+	/* A tap leaves its hover on the control. */
+	.composer .attach-button:hover,
+	.composer .quota-chip:hover,
+	.composer .picker-trigger:not([aria-expanded="true"]):hover,
+	.composer .context-trigger:not([aria-expanded="true"]):hover {
+		background: transparent;
+	}
 }
 
 /* Message list QoL: scroll button, copy, collapse, time */
@@ -4372,7 +4389,7 @@ button.chat-image:focus-visible,
 .chat-message,
 .run-status,
 .approval-stack,
-.chat-root > .composer {
+.chat-dock > .composer {
 	padding-right: var(--aab-gutter);
 	padding-left: var(--aab-gutter);
 }

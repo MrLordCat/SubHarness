@@ -1,6 +1,7 @@
 import * as assert from "node:assert";
 
-import { estimateMemoryTokens, humanScopeLabel, renderMemoryManagerHtml } from "../ui/memory-manager";
+import { estimateMemoryTokens } from "../memory/memory-review";
+import { humanScopeLabel, renderMemoryManagerHtml } from "../ui/memory-manager";
 import type { SharedMemoryEntry } from "../memory/types";
 
 function entry(overrides: Partial<SharedMemoryEntry> = {}): SharedMemoryEntry {

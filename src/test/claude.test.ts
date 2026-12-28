@@ -3,6 +3,9 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import * as vscode from "vscode";
+import { z } from "zod";
+import { createCoreTools } from "../chat/tools/core-tools";
+import { createChatToolSource } from "../chat/tool-executor";
 
 import {
 	CLAUDE_SUBSCRIPTION_MODELS,
@@ -55,6 +58,7 @@ import {
 	validatePersistedClaudeSession,
 	createClaudeNativeContextUsage,
 	createClaudeNativeUsage,
+	createClaudeMcpTool,
 	hasClaudeAccountEvidence,
 	isClaudeVsCodeToolName,
 	mergeClaudeStreamUsage,
@@ -649,6 +653,63 @@ test("advances Claude resume checkpoints only after a logical turn completes", (
 		assert.strictEqual(isClaudeVsCodeToolName("mcp__other__write_file"), false);
 	});
 
+	test("Claude SDK definitions mark safe tools and accept both read_file forms", async () => {
+		const sdk = await import("@anthropic-ai/claude-agent-sdk");
+		const source = createChatToolSource({ enabledTools: () => createCoreTools({ diagnostics: false }), groups: () => [], setEnabled: async () => undefined });
+		const read = source.tools.find(tool => tool.name === "read_file")!;
+		const write = source.tools.find(tool => tool.name === "create_file")!;
+		const handler = async () => ({ content: [] });
+		const marked = createClaudeMcpTool(sdk, read, "read_file", handler);
+		const held = createClaudeMcpTool(sdk, write, "create_file", handler);
+		assert.deepStrictEqual(marked.annotations, { readOnlyHint: true });
+		assert.strictEqual(held.annotations, undefined);
+		const shape = z.object(marked.inputSchema);
+		assert.strictEqual(shape.safeParse({ filePath: "a.ts", startLine: 3 }).success, true);
+		assert.strictEqual(shape.safeParse({ files: [{ filePath: "a.ts", startLine: 2 }, { filePath: "b.ts" }] }).success, true);
+		assert.strictEqual(shape.safeParse({ files: [{ startLine: 2 }] }).success, false);
+	});
+
+	test("concurrent Claude calls keep separate rows, approvals and results", async () => {
+		const session = new ClaudeAgentSession({ model: "test", cwd: ".", executable: "claude", extensionVersion: "test", tools: [], callbacks: { onUsage: () => undefined, onRateLimit: () => undefined } });
+		const internals = session as unknown as {
+			delegateTool(name: string, input: Record<string, unknown>): Promise<{ content: unknown[] }>;
+			logicalTurn: unknown;
+			activeTurn: unknown;
+			ensureStarted(): Promise<void>;
+			attachTurn(): Promise<void>;
+			touchActiveTurn(): void;
+			scheduleToolTurnCompletion(): void;
+		};
+		const reported: vscode.LanguageModelToolCallPart[] = [];
+		const steps = new Map<string, { status: string }>();
+		internals.logicalTurn = { terminal: false, steps };
+		internals.activeTurn = { progress: { report: (part: vscode.LanguageModelToolCallPart) => reported.push(part) } };
+		internals.touchActiveTurn = () => undefined;
+		internals.scheduleToolTurnCompletion = () => undefined;
+		const a = internals.delegateTool("read_file", { filePath: "a" });
+		const b = internals.delegateTool("run_in_terminal", { command: "held" });
+		const [first, second] = reported;
+		assert.notStrictEqual(first.callId, second.callId);
+		assert.deepStrictEqual([first.input, second.input], [{ filePath: "a" }, { command: "held" }]);
+		assert.strictEqual(steps.get(`tool-${first.callId}`)?.status, "running");
+		assert.strictEqual(steps.get(`tool-${second.callId}`)?.status, "running");
+		internals.ensureStarted = async () => undefined;
+		internals.attachTurn = async () => undefined;
+		const source = new vscode.CancellationTokenSource();
+		await session.resumeToolResults([
+			new vscode.LanguageModelToolResultPart(second.callId, [new vscode.LanguageModelTextPart("approval denied")]),
+			new vscode.LanguageModelToolResultPart(first.callId, [new vscode.LanguageModelTextPart("first result")]),
+		], { report: () => undefined }, source.token);
+		assert.deepStrictEqual((await a).content, [{ type: "text", text: "first result" }]);
+		assert.deepStrictEqual((await b).content, [{ type: "text", text: "approval denied" }]);
+		assert.strictEqual(steps.get(`tool-${first.callId}`)?.status, "completed");
+		assert.strictEqual(steps.get(`tool-${second.callId}`)?.status, "completed");
+		assert.strictEqual(session.pendingCallIds.size, 0);
+		internals.logicalTurn = undefined;
+		internals.activeTurn = undefined;
+		session.dispose(); source.dispose();
+	});
+
 	test("keeps the Claude activity watchdog tolerant of slow xhigh turns and long tools", () => {
 	// The observed live failure: an Opus xhigh chain resumed warm, called four
 	// tools (4.2 min of tool execution), and still died with "no activity for
@@ -794,7 +855,7 @@ test("marks the session stream as closed after an interrupt", async () => {
 				onRateLimit: () => undefined,
 			},
 		});
-		const timeout = setTimeout(() => undefined, 10_000);
+		const timeout = { cancel: (): void => undefined };
 		const internals = session as unknown as {
 			logicalTurn: unknown;
 			activeTurn: unknown;
@@ -887,10 +948,10 @@ test("marks the session stream as closed after an interrupt", async () => {
 			steps: new Map(),
 			terminal: false,
 		};
-		const timeouts: NodeJS.Timeout[] = [];
+		const timeouts: Array<{ cancel(): void }> = [];
 		const boundary = (): unknown[] => {
 			const parts: vscode.LanguageModelResponsePart[] = [];
-			const timeout = setTimeout(() => undefined, 10_000);
+			const timeout = { cancel: (): void => undefined };
 			timeouts.push(timeout);
 			internals.activeTurn = {
 				progress: { report: (part: vscode.LanguageModelResponsePart) => parts.push(part) },
@@ -941,7 +1002,7 @@ test("marks the session stream as closed after an interrupt", async () => {
 			assert.deepStrictEqual(boundary(), []);
 		} finally {
 			for (const timeout of timeouts) {
-				clearTimeout(timeout);
+				timeout.cancel();
 			}
 			session.dispose();
 		}

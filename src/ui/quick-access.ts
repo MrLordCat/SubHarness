@@ -1591,6 +1591,18 @@ export class LlamaQuickActionsProvider implements vscode.TreeDataProvider<QuickA
 				icon: new vscode.ThemeIcon("sparkle"),
 				command: command("llamacpp.memoryHealth", "Check Memory Health"),
 			}),
+			new QuickAccessItem("memory.review", "Review with the Agent", {
+				description: "Merge duplicates · drop outdated",
+				tooltip: "Starts a chat that cleans up this project's shared memory. A backup is made first. The agent is asked for the same when the memory outgrows llamacpp.memoryReviewTokens.",
+				icon: new vscode.ThemeIcon("checklist"),
+				command: command("llamacpp.reviewMemory", "Review Shared Memory"),
+			}),
+			new QuickAccessItem("memory.restore", "Restore Entries", {
+				description: "From the backups",
+				tooltip: "Lists entries of the backups that were deleted or changed since.",
+				icon: new vscode.ThemeIcon("history"),
+				command: command("llamacpp.restoreMemory", "Restore Shared Memory"),
+			}),
 		];
 		if ((totalMemoryCount ?? memoryCount) > 0) {
 			memoryChildren.push(
