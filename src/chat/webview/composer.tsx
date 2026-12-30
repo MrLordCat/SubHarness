@@ -475,7 +475,7 @@ export function Composer({
 					{/* Status and buttons wrap together: on a second line the status starts left and the buttons stay right. */}
 					<div class="composer-actions">
 						<div class="composer-status">
-							<QuotaIndicator quota={quota} provider={selectedGroup?.provider} onRefresh={onRefreshQuota} />
+							<QuotaIndicator quota={quota} provider={selectedGroup?.provider} onRefresh={onRefreshQuota} signIn={signIn} onSignIn={onSignIn} />
 							{/* The cache matters only when it misses; otherwise its number is in the context popup. */}
 							{cache?.level === "low" ? (
 								<span class="cache-indicator cache-low" role="img" aria-label={cache.title} title={cache.title}><Icon name="bolt" size={13} /><span class="composer-wide">{cache.text}</span></span>

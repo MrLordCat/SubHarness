@@ -95,6 +95,16 @@ export class RemoteChatClient {
 		});
 	}
 
+	/** Rename a shared chat without opening it; undefined when the window does not answer. */
+	renameChat(chatId: string, title: string, timeoutMs: number): Promise<Extract<ChatChannelEvent, { t: "chat.managed" }> | undefined> {
+		return this.request({ t: "chat.rename", chatId, title }, event => event.t === "chat.managed" && event.action === "rename" && event.chatId === chatId ? event : undefined, timeoutMs);
+	}
+
+	/** Delete a shared chat without opening it; undefined when the window does not answer. */
+	deleteChat(chatId: string, timeoutMs: number): Promise<Extract<ChatChannelEvent, { t: "chat.managed" }> | undefined> {
+		return this.request({ t: "chat.delete", chatId }, event => event.t === "chat.managed" && event.action === "delete" && event.chatId === chatId ? event : undefined, timeoutMs);
+	}
+
 	/** A connection check: the window's pong, or undefined when it does not answer in time (an older window). */
 	ping(timeoutMs: number): Promise<RemotePong | undefined> {
 		return this.request({ t: "ping" }, event => event.t === "pong" ? event : undefined, timeoutMs);

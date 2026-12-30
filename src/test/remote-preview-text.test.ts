@@ -134,4 +134,63 @@ suite("Remote preview text", () => {
 		assert.deepStrictEqual(buildRemotePreview([visible]), { role: "assistant", text: "visible answer" });
 		assert.strictEqual(buildRemotePreview([noText]), undefined);
 	});
+
+	test("uses the assistant text after the last tool call", () => {
+		const answer = message("assistant-1", "assistant", [
+			textPart("I'll start by exploring the repo and then report back."),
+			{ kind: "thinking", text: "hidden thinking" },
+			{ kind: "toolCall", callId: "call-1", name: "read", input: {} },
+			{ kind: "toolResult", callId: "call-1", text: "file contents" },
+			textPart("The result is"),
+			{ kind: "notice", level: "info", text: "hidden notice" },
+			textPart("42."),
+			{ kind: "compaction", summary: "hidden", keepFromMessageId: "x", summarizedMessages: 0, tokensBefore: 0, tokensAfter: 0, method: "none" },
+			{ kind: "toolCall", callId: "call-2", name: "grep", input: {} },
+			{ kind: "toolResult", callId: "call-2", text: "more output" },
+			textPart("Final answer."),
+		]);
+		assert.deepStrictEqual(buildRemotePreview([answer]), { role: "assistant", text: "Final answer." });
+	});
+
+	test("falls back to the block before a trailing tool call with no text after it", () => {
+		const answer = message("assistant-1", "assistant", [
+			textPart("Let me check the files."),
+			{ kind: "toolCall", callId: "call-1", name: "read", input: {} },
+			{ kind: "toolResult", callId: "call-1", text: "boom" },
+		]);
+		assert.deepStrictEqual(buildRemotePreview([answer]), { role: "assistant", text: "Let me check the files." });
+	});
+
+	test("drops tool call guard lines and treats a block of only guard text as empty", () => {
+		const guardAfterTool = message("assistant-1", "assistant", [
+			textPart("I'll check."),
+			{ kind: "toolCall", callId: "call-1", name: "read", input: {} },
+			textPart("\n  [tool call guard] The read call was not run: bad arguments.\n   [tool call guard] Call it again."),
+		]);
+		assert.deepStrictEqual(buildRemotePreview([guardAfterTool]), { role: "assistant", text: "I'll check." });
+
+		const guardOnly = message("assistant-2", "assistant", [
+			textPart("  [tool call guard] The read call was not run: bad arguments."),
+		]);
+		assert.strictEqual(buildRemotePreview([guardOnly]), undefined);
+	});
+
+	test("keeps a real answer around a guard line", () => {
+		const answer = message("assistant-1", "assistant", [
+			textPart("Before the note.\n  [tool call guard] The read call was not run: bad arguments.\nAfter the note."),
+		]);
+		assert.deepStrictEqual(buildRemotePreview([answer]), { role: "assistant", text: "Before the note. After the note." });
+	});
+
+	test("keeps a user message with several text parts as one preview", () => {
+		const user = message("user-1", "user", [textPart("first part"), textPart("second part")]);
+		assert.deepStrictEqual(buildRemotePreview([user]), { role: "user", text: "first part second part" });
+
+		const userWithCall = message("user-2", "user", [
+			textPart("before"),
+			{ kind: "toolCall", callId: "call-1", name: "read", input: {} },
+			textPart("after"),
+		]);
+		assert.deepStrictEqual(buildRemotePreview([userWithCall]), { role: "user", text: "before after" });
+	});
 });

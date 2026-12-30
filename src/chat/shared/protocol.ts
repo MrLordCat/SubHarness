@@ -198,6 +198,10 @@ export interface ChatSignInOffer {
 	provider: string;
 	label: string;
 	detail?: string;
+	/** Its provider group, e.g. "Claude 2", when it belongs in the list of limits. */
+	account?: string;
+	/** It was signed in, but that sign-in ended. */
+	expired?: boolean;
 }
 
 /** What the composer of a chat holds before it is sent; kept per chat across reloads. */
@@ -371,6 +375,8 @@ export interface ChatProviderQuota {
 	plan?: string;
 	windows: ChatQuotaWindow[];
 	balance?: string;
+	/** When the account's sign-in ends and has to be repeated, epoch milliseconds. */
+	signInEndsAt?: number;
 }
 
 export interface ChatModelGroup {

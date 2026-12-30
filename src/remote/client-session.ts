@@ -79,11 +79,14 @@ export function parsePresenceDescriptor(text: string): PresenceDescriptor | unde
 	const chats = (value.chats as unknown[]).filter((chat): chat is RemoteChatSummary => isObject(chat) && isText(chat.id, 64) && isText(chat.title, 500)
 		&& typeof chat.state === "string" && states.has(chat.state) && typeof chat.updatedAt === "number").slice(0, 500).map(chat => {
 		const preview: unknown = chat.preview;
+		const task: unknown = chat.task;
+		const validTask = isObject(task) && typeof task.from === "string" && task.from.length >= 1 && task.from.length <= 200;
 		const validPreview = isObject(preview) && (preview.role === "user" || preview.role === "assistant")
 			&& typeof preview.text === "string" && preview.text.length <= 280 && Array.from(preview.text).length <= 140 && !/[\r\n]/.test(preview.text);
 		return {
 			id: chat.id, title: chat.title, state: chat.state, updatedAt: chat.updatedAt,
 			...(validPreview ? { preview: { role: preview.role as "user" | "assistant", text: preview.text as string } } : {}),
+			...(validTask ? { task: { from: task.from as string } } : {}),
 		};
 	});
 	const taskModels = (value.taskModels as unknown[]).filter((model): model is RemoteTaskModel => isObject(model) && isText(model.id) && isText(model.label)).slice(0, 100);
@@ -204,6 +207,54 @@ export class RemoteAccountView {
 	/** Starts a chat in an online project's window; the view learns the chat id once the window answers. */
 	newChat(ref: string): RemoteChatView {
 		return new RemoteChatView(this, ref, { create: true });
+	}
+
+	/** Renames a shared chat through a short-lived channel. */
+	renameChat(ref: string, chatId: string, title: string): Promise<{ ok: true; title?: string } | { ok: false; reason: string }> {
+		return this.manageChat(ref, chatId, { action: "rename", title });
+	}
+
+	/** Deletes a shared chat through a short-lived channel. */
+	deleteChat(ref: string, chatId: string): Promise<{ ok: true; title?: string } | { ok: false; reason: string }> {
+		return this.manageChat(ref, chatId, { action: "delete" });
+	}
+
+	private async manageChat(ref: string, chatId: string, request: { action: "rename"; title: string } | { action: "delete" }): Promise<{ ok: true; title?: string } | { ok: false; reason: string }> {
+		const noAnswer = { ok: false as const, reason: "The window did not answer. Try again." };
+		let client: RemoteChatClient | undefined;
+		let finished = false;
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		try {
+			const project = this.project(ref);
+			if (!project?.online || !project.endpointId) {
+				return { ok: false, reason: "Its VS Code window is closed. Open the project there first." };
+			}
+			if (!project.compatible || !project.features.includes("chat.manage")) {
+				return { ok: false, reason: "Update SubHarness in that window to 2.4.1 or later." };
+			}
+			const operation = (async () => {
+				const opened = await RemoteChatClient.connect(this.options.endpoint, project.endpointId!);
+				if (finished) {
+					opened.close();
+					return undefined;
+				}
+				client = opened;
+				return request.action === "rename"
+					? opened.renameChat(chatId, request.title, ATTACH_TIMEOUT_MS)
+					: opened.deleteChat(chatId, ATTACH_TIMEOUT_MS);
+			})();
+			const timeout = new Promise<undefined>(resolve => { timer = setTimeout(() => resolve(undefined), ATTACH_TIMEOUT_MS); });
+			const answer = await Promise.race([operation, timeout]);
+			if (!answer) { return noAnswer; }
+			return answer.ok ? { ok: true, ...(answer.title !== undefined ? { title: answer.title } : {}) }
+				: { ok: false, reason: answer.reason || noAnswer.reason };
+		} catch {
+			return noAnswer;
+		} finally {
+			finished = true;
+			if (timer) { clearTimeout(timer); }
+			try { client?.close(); } catch { /* The channel is already gone. */ }
+		}
 	}
 
 	/** Hands a task to an online project's window; the view follows the chat it starts, or closes with its reason. */

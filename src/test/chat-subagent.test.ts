@@ -4,10 +4,10 @@ import type { ChatToolExecutor } from "../chat/agent-loop";
 import type { ChatMemoryContext } from "../chat/memory-context";
 import type { ChatMessage, ChatSubagentRun, ChatSubagentStep } from "../chat/shared/protocol";
 import { staleToolResultText } from "../chat/lm-messages";
-import { cleanSubagentHistory, fitSubagentHistory, runChatSubagent, SUBAGENT_INSTRUCTIONS } from "../chat/subagent-runner";
+import { cleanSubagentHistory, fitSubagentHistory, runChatSubagent, SUBAGENT_INSTRUCTIONS, type SubagentCompaction } from "../chat/subagent-runner";
 import { createChatToolSource } from "../chat/tool-executor";
 import { ChatToolCatalog, type ToolRegistry } from "../chat/tools/catalog";
-import { createCloseSubagentTool, createSubagentTool, parseSubagentInput, SUBAGENT_TOOL_NAME, subagentLimitMessage } from "../chat/tools/subagent-tool";
+import { createCloseSubagentTool, createSubagentTool, parseSubagentInput, promptDescription, SUBAGENT_TOOL_NAME, subagentLimitMessage } from "../chat/tools/subagent-tool";
 import type { ChatTool, SubagentModelOption, SubagentRequest } from "../chat/tools/types";
 import { limitSignalPart } from "../providers/limit-signal";
 
@@ -98,6 +98,7 @@ function subagentRun(backend: FakeBackend, options: {
 	history?: ChatMessage[];
 	memory?: ChatMemoryContext;
 	cleaningBudget?: number;
+	compaction?: SubagentCompaction;
 	model?: vscode.LanguageModelChatInformation;
 	retryDelays?: readonly number[];
 	inbox?: () => string[];
@@ -117,6 +118,7 @@ function subagentRun(backend: FakeBackend, options: {
 		history: options.history,
 		memory: options.memory,
 		cleaningBudget: options.cleaningBudget,
+		compaction: options.compaction,
 		retryDelays: options.retryDelays,
 		inbox: options.inbox,
 		onHistory: options.onHistory,
@@ -214,6 +216,27 @@ suite("chat subagent", () => {
 
 		const fallback = parseSubagentInput({ prompt: "First line\nsecond line", model: "Smart (Claude)" }, MODELS);
 		assert.strictEqual(fallback.description, "First line");
+	});
+
+	test("a derived description takes the first non-empty line and cuts long prompts at a word boundary", () => {
+		assert.strictEqual(promptDescription("\n  \t\n  First   line\twith  spaces\nSecond line"), "First line with spaces");
+		assert.strictEqual(promptDescription("Short line"), "Short line");
+
+		const longWords = promptDescription("word ".repeat(20));
+		assert.strictEqual(longWords, Array(11).fill("word").join(" ") + "…");
+		assert.ok(longWords.length <= 60);
+
+		const hardCut = promptDescription("a " + "x".repeat(100));
+		assert.strictEqual(hardCut, "a " + "x".repeat(57) + "…");
+		assert.strictEqual(hardCut.length, 60);
+
+		const surrogate = promptDescription("a".repeat(58) + "😀" + "b".repeat(10));
+		assert.strictEqual(surrogate, "a".repeat(58) + "…");
+
+		const derived = parseSubagentInput({ prompt: "word ".repeat(20), model: "Smart (Claude)" }, MODELS);
+		assert.strictEqual(derived.description, longWords);
+		const remote = parseSubagentInput({ prompt: "word ".repeat(20), project: "Other" }, MODELS);
+		assert.strictEqual(remote.description, longWords);
 	});
 
 	test("parseSubagentInput accepts a model name without the provider suffix or punctuation", () => {
@@ -566,6 +589,89 @@ suite("chat subagent", () => {
 		}
 		assert.ok(!history.at(-1)?.parts.some(part => part.kind === "compaction"));
 		assert.ok(!finishes[0].steps.some(step => step.kind === "notice" && step.text.startsWith("Context cleaned during the run:")));
+	});
+
+	suite("summary of the earlier work", () => {
+		const WINDOW: vscode.LanguageModelChatInformation = { ...MODEL, maxInputTokens: 40_000, maxOutputTokens: 4_000 };
+		/** About 3,500 estimated tokens each; below the size at which a result goes stale by its length. */
+		const RESULT = "0123456789abcdef".repeat(440);
+		const reads = (count: number, from = 1): Round[] => Array.from({ length: count }, (_, index) =>
+			progress => progress.report(new vscode.LanguageModelToolCallPart(`call-${from + index}`, "read", { path: `f${from + index}.txt` })));
+		const report = (text: string): Round => progress => progress.report(new vscode.LanguageModelTextPart(text));
+		const tools: ChatToolExecutor = { tools: [READ_TOOL], invoke: async () => ({ text: RESULT, isError: false }) };
+		const callsIn = (messages: readonly vscode.LanguageModelChatRequestMessage[]): string[] => messages.flatMap(message => message.content)
+			.filter((part): part is vscode.LanguageModelToolCallPart => part instanceof vscode.LanguageModelToolCallPart).map(part => part.callId);
+		const resultsIn = (messages: readonly vscode.LanguageModelChatRequestMessage[]): string[] => messages.flatMap(message => message.content)
+			.filter((part): part is vscode.LanguageModelToolResultPart => part instanceof vscode.LanguageModelToolResultPart).map(part => part.callId);
+
+		test("a long run summarizes its first rounds and goes on with the newest ones", async () => {
+			const backend = new FakeBackend([...reads(20), report("REPORT")]);
+			const compacted: boolean[] = [];
+			let written = 0;
+			let history: ChatMessage[] = [];
+			let finished: ChatSubagentRun | undefined;
+			const text = await subagentRun(backend, {
+				model: WINDOW, tools,
+				compaction: {
+					summarize: async () => { written++; return { summary: "SUMMARY-OF-THE-START", method: "model", summaryModel: "Fake" }; },
+					onCompacted: (_part, info) => compacted.push(info.duringRun),
+				},
+				onHistory: value => { history = value; },
+				onFinish: run => { finished = run; },
+			});
+			assert.strictEqual(text, "REPORT");
+			assert.strictEqual(written, 1, "one summary, not one per round");
+			assert.deepStrictEqual(compacted, [true]);
+			const resets = backend.requests.map((request, index) => request.options.modelOptions?._aabHistoryReset === true ? index : -1).filter(index => index >= 0);
+			assert.strictEqual(resets.length, 1, "the native session starts again once");
+			const after = backend.requests[resets[0]].messages;
+			assert.ok(after.some(message => messageText(message).includes("SUMMARY-OF-THE-START")));
+			assert.ok(after.some(message => messageText(message).includes("Inspect a.txt")), "the task itself stays");
+			assert.ok(!callsIn(after).includes("call-1") && callsIn(after).includes(`call-${resets[0]}`), "the newest rounds stay verbatim");
+			assert.deepStrictEqual(callsIn(after), resultsIn(after), "every kept call keeps its result");
+			assert.strictEqual(resultsIn(backend.requests.at(-1)!.messages).at(-1), "call-20");
+			assert.strictEqual(history.flatMap(message => message.parts).filter(part => part.kind === "toolResult").length, 20, "the history keeps everything");
+			assert.ok(finished?.steps.some(step => step.kind === "notice" && step.text.startsWith("Earlier work summarized; about")));
+		});
+
+		test("the next task of a full open subagent starts from a summary instead of being turned away", async () => {
+			let history: ChatMessage[] = [];
+			await subagentRun(new FakeBackend([...reads(19), report("first")]), { model: WINDOW, tools, onFinish: () => undefined, onHistory: value => { history = value; } });
+			const next = new FakeBackend([report("second")]);
+			const text = await subagentRun(next, {
+				callId: "call-next", model: WINDOW, tools, history, request: { description: "Next", prompt: "Now fix b.txt", model: MODELS[0] },
+				compaction: { summarize: async () => ({ summary: "SUMMARY-OF-TASK-ONE", method: "model", summaryModel: "Fake" }) },
+				onFinish: () => undefined, onHistory: value => { history = value; },
+			});
+			assert.strictEqual(text, "second");
+			const sent = next.requests[0].messages;
+			assert.ok(sent.some(message => messageText(message).includes("SUMMARY-OF-TASK-ONE")));
+			assert.ok(messageText(sent.at(-1)!).includes("Now fix b.txt"));
+			assert.ok(!callsIn(sent).includes("call-1"));
+			assert.strictEqual(next.requests[0].options.modelOptions?._aabHistoryReset, true);
+		});
+
+		test("a failing summary is not tried again before every round", async () => {
+			const backend = new FakeBackend([...reads(20), report("REPORT")]);
+			let tried = 0;
+			let finished: ChatSubagentRun | undefined;
+			const text = await subagentRun(backend, {
+				model: WINDOW, tools, onFinish: run => { finished = run; },
+				compaction: { summarize: async () => { tried++; throw new Error("no writer"); } },
+			});
+			assert.strictEqual(text, "REPORT");
+			assert.ok(tried >= 1 && tried <= 2, `${tried} attempts`);
+			assert.ok(finished?.steps.some(step => step.kind === "notice" && step.level === "warning" && step.text.includes("no writer")));
+		});
+
+		test("the window is measured in the provider's tokens, not in the higher estimate", () => {
+			const history: ChatMessage[] = [
+				{ id: "t1", role: "user", turn: 1, createdAt: 1, parts: [{ kind: "text", text: "x".repeat(18_000) }] },
+				{ id: "t2", role: "user", turn: 2, createdAt: 1, parts: [{ kind: "text", text: "next" }] },
+			];
+			assert.throws(() => fitSubagentHistory(history, 10_000), /context is nearly full/);
+			assert.strictEqual(fitSubagentHistory(history, 10_000, undefined, 0.5), history);
+		});
 	});
 
 	test("a dropped connection is retried and the failed attempt's partial text is discarded", async () => {

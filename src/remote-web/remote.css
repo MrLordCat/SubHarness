@@ -32,6 +32,30 @@
 	text-overflow: ellipsis;
 }
 
+.remote-header-info {
+	display: flex;
+	flex: 1;
+	flex-direction: column;
+	min-width: 0;
+}
+
+.remote-header-chat-title,
+.remote-header-project {
+	min-width: 0;
+	overflow: hidden;
+	white-space: nowrap;
+	text-overflow: ellipsis;
+}
+
+.remote-header-chat-title {
+	font-weight: 600;
+}
+
+.remote-header-project {
+	color: var(--vscode-descriptionForeground);
+	font-size: 0.8em;
+}
+
 .remote-back {
 	min-width: 36px;
 	min-height: 36px;
@@ -237,6 +261,18 @@
 	list-style: none;
 }
 
+.remote-chat-row {
+	display: flex;
+	align-items: center;
+	border-top: 1px solid var(--vscode-widget-border, transparent);
+}
+
+.remote-chat-row > .remote-chat {
+	flex: 1;
+	min-width: 0;
+	border-top: 0;
+}
+
 .remote-chat {
 	display: grid;
 	grid-template-columns: minmax(0, 1fr) auto;
@@ -271,6 +307,115 @@
 .remote-chat-time {
 	grid-column: 2;
 	grid-row: 1;
+}
+
+.remote-chat-detail {
+	grid-column: 1;
+	grid-row: 2;
+	min-width: 0;
+	overflow: hidden;
+	white-space: nowrap;
+	text-overflow: ellipsis;
+}
+
+.remote-chat-editing {
+	cursor: default;
+}
+
+.remote-rename-input {
+	width: 100%;
+	min-height: 32px;
+	padding: 3px 6px;
+	border: 1px solid var(--vscode-focusBorder, #007fd4);
+	border-radius: 4px;
+	background: var(--vscode-input-background);
+	color: var(--vscode-input-foreground);
+	font: inherit;
+	text-overflow: clip;
+}
+
+.remote-actions-trigger {
+	flex: 0 0 40px;
+	width: 40px;
+	min-height: 40px;
+	padding: 0;
+	border: 0;
+	border-radius: 6px;
+	background: transparent;
+	color: var(--vscode-foreground);
+	font: inherit;
+	font-size: 22px;
+	cursor: pointer;
+}
+
+.remote-actions-trigger:hover:not(:disabled),
+.remote-actions-panel [role="menuitem"]:hover:not(:disabled),
+.remote-tasks-toggle:hover {
+	background: var(--vscode-list-hoverBackground, rgba(128, 128, 128, 0.12));
+}
+
+.remote-actions-trigger:disabled {
+	opacity: 0.5;
+	cursor: default;
+}
+
+.remote-actions-panel {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 6px;
+	padding: 8px 12px;
+	border-top: 1px solid var(--vscode-widget-border, transparent);
+	background: var(--vscode-sideBar-background);
+}
+
+.remote-actions-panel [role="menuitem"] {
+	min-height: 40px;
+	padding: 6px 12px;
+	border: 0;
+	border-radius: 4px;
+	background: transparent;
+	color: var(--vscode-foreground);
+	font: inherit;
+	cursor: pointer;
+}
+
+.remote-delete-panel {
+	flex-direction: column;
+	align-items: flex-start;
+}
+
+.remote-actions-buttons {
+	display: flex;
+	gap: 8px;
+}
+
+.remote-action-error {
+	padding: 8px 12px;
+}
+
+.remote-root .remote-actions-trigger:focus-visible,
+.remote-root .remote-actions-panel button:focus-visible,
+.remote-root .remote-rename-input:focus-visible,
+.remote-root .remote-tasks-toggle:focus-visible {
+	outline: 2px solid var(--vscode-focusBorder, #007fd4);
+	outline-offset: -2px;
+}
+
+.remote-tasks-toggle {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+	width: 100%;
+	min-height: 44px;
+	padding: 8px 12px;
+	border: 0;
+	border-top: 1px solid var(--vscode-widget-border, transparent);
+	background: transparent;
+	color: var(--vscode-descriptionForeground);
+	font: inherit;
+	text-align: left;
+	cursor: pointer;
 }
 
 .remote-root .remote-chat-preview {
@@ -402,6 +547,22 @@
 .remote-chat-host {
 	flex: 1;
 	min-height: 0;
+}
+
+/* The Remote header owns the title; its history popup has no session list here. */
+.remote-root .remote-split-chat .chat-header > .history {
+	display: none;
+}
+
+.remote-root .remote-split-chat .chat-header {
+	min-height: 0;
+	padding: 0 10px;
+	border: 0;
+	box-shadow: inset 0 -1px var(--vscode-widget-border, var(--vscode-input-border, transparent));
+}
+
+.remote-root .remote-split-chat .chat-header > :not(.history) {
+	margin-block: 4px;
 }
 
 /* A file a chat link opened: over the chat, which keeps its state underneath. */
@@ -804,34 +965,29 @@
 		padding: 0;
 	}
 
-	.remote-root .remote-split-chat > .remote-root > .remote-header > .remote-title {
-		align-self: flex-end;
-		padding-bottom: 6px;
-		color: var(--vscode-descriptionForeground);
+	.remote-root .remote-split-chat > .remote-root > .remote-header .remote-header-project {
 		font-size: 11px;
-		font-weight: 400;
 		line-height: 14px;
 	}
 
-	/* The live chat title remains its original interactive control, above the project line. */
+	/* Reserve the measured width for live chat controls in the Remote header. */
+	.remote-root .remote-split-chat > .remote-root > .remote-header .remote-header-info {
+		padding-right: var(--remote-chat-controls-width, 0px);
+	}
+
 	.remote-root .remote-split-chat .remote-chat-host .chat-header {
 		position: absolute;
 		z-index: 3;
-		top: 2px;
+		top: calc(env(safe-area-inset-top) + 28px);
 		right: 8px;
-		left: 52px;
-		height: 30px;
-		min-height: 0;
+		width: max-content;
 		padding: 0;
-		border: 0;
+		box-shadow: none;
+		transform: translateY(-50%);
 	}
 
-	.remote-root .remote-split-chat .history {
-		margin-left: 0;
-	}
-
-	.remote-root .remote-split-chat .history-trigger {
-		padding: 0;
+	.remote-root .remote-split-chat > .remote-root:has(> .remote-header > .remote-actions-trigger) .chat-header {
+		right: 52px;
 	}
 
 	.remote-root .remote-split-chat .chat-root {

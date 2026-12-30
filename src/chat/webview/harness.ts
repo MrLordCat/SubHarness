@@ -14,6 +14,7 @@ import {
 	type ChatProviderQuota,
 	type ChatSessionActivity,
 	type ChatSessionMeta,
+	type ChatSignInOffer,
 	type ChatSubagentRun,
 	type ChatSubagentStep,
 	type ChatThinkingOptions,
@@ -217,6 +218,14 @@ let nextSessionId = 0;
 let selectedModelId = demo?.selectedModelId ?? "gpt-5.5-codex";
 const thinkingByModel: Record<string, string> = demo ? { [demo.selectedModelId]: demo.selectedThinking } : {};
 let quota = demo?.quota ?? createQuota();
+// ?accounts=1: one Claude sign-in ends soon, another ended, and a Codex account was never signed in.
+const signInOffers: ChatSignInOffer[] = harnessParams.get("accounts") === "1" ? [
+	{ provider: "claude", label: "Sign in to Claude 1", account: "Claude 1", expired: true, detail: "The sign-in expired: Anthropic asks for a new one from time to time" },
+	{ provider: "codex:work", label: "Sign in to Codex 2", account: "Codex 2", detail: "ChatGPT subscription" },
+] : [];
+if (signInOffers.length > 0) {
+	quota = quota.map(entry => entry.provider === "Claude" ? { ...entry, signInEndsAt: Date.now() + 3 * 3_600_000 } : entry);
+}
 // ?favorites=id,id stars models in the picker.
 let favoriteModels = demo?.favoriteModels ?? (harnessParams.get("favorites") ?? "").split(",").filter(id => id.length > 0);
 let contextSettings: ChatContextSettings = demo?.contextSettings ?? {
@@ -550,7 +559,18 @@ function emitSessions(): void {
 		}))
 		.filter(session => session.messageCount > 0 || session.id === activeSessionId)
 		.sort((left, right) => right.updatedAt - left.updatedAt);
-	emit({ type: "sessions", sessions, activeId: activeSessionId });
+	emit({ type: "sessions", sessions: [...sessions, ...taskSessions()], activeId: activeSessionId });
+}
+
+/** ?tasks=1: chats another project's agent started here. */
+function taskSessions(): ChatSessionMeta[] {
+	if (harnessParams.get("tasks") !== "1") {
+		return [];
+	}
+	return ["Locate the chat list UI", "Subagent timing statistics", "Read-only investigation of the relay log"].map((title, index) => ({
+		id: `task-${index}`, title: `⇄ ${title}`, createdAt: Date.now() - 7_200_000, updatedAt: Date.now() - (index + 1) * 1_800_000,
+		messageCount: 4, delegatedFrom: { project: index === 1 ? "WorksStuff" : "llama-vscode-chat", machine: "Workstation" },
+	}));
 }
 
 function emitInit(): void {
@@ -573,6 +593,7 @@ function emitInit(): void {
 		activity: activity.map(entry => ({ ...entry })),
 		contextSettings,
 		favoriteModels,
+		signIn: signInOffers,
 	});
 	if (demo?.liveRun) {
 		emit({ type: "subagent", ...demo.liveRun });

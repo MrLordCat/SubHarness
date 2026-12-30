@@ -3,8 +3,11 @@ import { runAgentTurn, type AgentTurnSink, type ChatToolExecutor } from "./agent
 import { appendChatText, type ChatMessage, type ChatPart, type ChatSubagentRun, type ChatSubagentStep } from "./shared/protocol";
 import { subagentThinking } from "./shared/model-groups";
 import { subagentReasoningSetting } from "../subagent-guidance";
-import { estimateChatMessageTokens, estimateTextTokens } from "./compaction";
-import { cleaningPaysOff, CONTEXT_CLEANING_MIN_SAVING_RATIO, estimateRequestTokens, measuredTokenScale, modelCleaningBudget, planContextCleaning, staleOnlyCompaction } from "./context-cleaning";
+import { estimateChatMessageTokens, estimateTextTokens, type ChatSummarizer, type ChatSummaryWriter } from "./compaction";
+import {
+	cleaningPaysOff, CONTEXT_CLEANING_MIN_SAVING_RATIO, CONTEXT_CLEANING_TARGET_RATIO, estimateRequestTokens, measuredTokenScale, modelCleaningBudget,
+	planContextCleaning, providerTokenScale, staleOnlyCompaction, summarizeCleaning,
+} from "./context-cleaning";
 import { shortenToolResults, type ChatCompactionPart } from "./lm-messages";
 import type { ChatMemoryContext } from "./memory-context";
 import type { SubagentRequest } from "./tools/types";
@@ -20,6 +23,11 @@ You are a subagent that another AI agent started for one subtask. That agent see
 export const SUBAGENT_RUN_AGE = 20;
 /** Share of the model's input window a running subagent may fill before it cleans its own answer. */
 export const SUBAGENT_RUN_BUDGET_RATIO = 0.5;
+/**
+ * Share of the model's input window at which a subagent's older work is summarized, because stubs alone no longer hold
+ * it. It stays below the 90% where an HTTP provider starts to compact every request itself.
+ */
+export const SUBAGENT_SUMMARY_RATIO = 0.75;
 const SUBAGENT_TRANSIENT_RETRIES = 3;
 
 const MAX_STEPS = 200;
@@ -30,6 +38,18 @@ const MAX_SUMMARY_CHARS = 160;
 const MAX_INPUT_CHARS = 4_000;
 const MAX_OUTPUT_CHARS = 2_000;
 const UPDATE_INTERVAL_MS = 150;
+
+/** How a subagent's older work is summarized; the chat's own summarizer and writers. */
+export interface SubagentCompaction {
+	summarize: ChatSummarizer;
+	writer?: ChatSummaryWriter | readonly ChatSummaryWriter[];
+	deepSeek?: boolean;
+	/** Share of the summary budget the history keeps; at most CONTEXT_CLEANING_TARGET_RATIO here. */
+	targetRatio?: number;
+	/** The most a new native session of this model replays, in estimate units. */
+	replayTokens?: number;
+	onCompacted?(part: ChatCompactionPart, info: { duringRun: boolean; durationMs: number }): void;
+}
 
 export interface SubagentRunOptions {
 	backend: Pick<vscode.LanguageModelChatProvider, "provideLanguageModelChatResponse">;
@@ -56,6 +76,8 @@ export interface SubagentRunOptions {
 	 * take more cleans them like the chat does; 0 or absent turns that off.
 	 */
 	cleaningBudget?: number;
+	/** Absent: old results still become stubs, but nothing is summarized. */
+	compaction?: SubagentCompaction;
 	/** Test seam: delays before repeated requests; the agent loop's defaults apply when absent. */
 	retryDelays?: readonly number[];
 	/** Drains messages the parent agent sent while this run is going; the subagent reads them after its current step. */
@@ -127,13 +149,17 @@ function historyTokens(history: readonly ChatMessage[], cleaning: ChatCompaction
 	return estimateRequestTokens([...history, marker], 0);
 }
 
-/** Shortens old tool results and rejects a nearly full context; a cleaning part's stubs count as the model gets them. */
-export function fitSubagentHistory(history: ChatMessage[], maxInputTokens: number, cleaning?: ChatCompactionPart): ChatMessage[] {
+/**
+ * Shortens old tool results and rejects a nearly full context; a cleaning part's stubs count as the model gets them.
+ * `scale` turns the chat's estimate into provider tokens, which the window is measured in: the estimate alone is about
+ * twice as high and turned away subagents whose context was not half full.
+ */
+export function fitSubagentHistory(history: ChatMessage[], maxInputTokens: number, cleaning?: ChatCompactionPart, scale = 1): ChatMessage[] {
 	let result = history;
-	let total = historyTokens(result, cleaning);
+	let total = Math.round(historyTokens(result, cleaning) * scale);
 	if (total > maxInputTokens / 2) {
 		result = history.map((message, index) => index < history.length - 3 ? { ...message, parts: shortenToolResults(message.parts) } : message);
-		total = historyTokens(result, cleaning);
+		total = Math.round(historyTokens(result, cleaning) * scale);
 	}
 	if (total > maxInputTokens * 0.8) {
 		throw new Error(`This subagent's context is nearly full (${total} of ${maxInputTokens} tokens). Close it with close_subagent and start a new subagent with a short summary of its work.`);
@@ -266,12 +292,71 @@ export async function runChatSubagent(options: SubagentRunOptions): Promise<Suba
 		},
 	};
 	const system = [options.system, SUBAGENT_INSTRUCTIONS].filter(Boolean).join("\n\n");
+	const fixedTokens = estimateTextTokens(system);
+	const settingBudget = options.cleaningBudget && options.cleaningBudget > 0 ? modelCleaningBudget(options.cleaningBudget, model) : 0;
+	const shareOfWindow = (ratio: number): number => {
+		const share = model.maxInputTokens > 0 ? Math.floor(model.maxInputTokens * ratio) : 0;
+		return settingBudget > 0 && share > 0 ? Math.min(settingBudget, share) : settingBudget > 0 ? settingBudget : share;
+	};
+	const summaryBudget = shareOfWindow(SUBAGENT_SUMMARY_RATIO);
+	let summaryRetryAt: number | undefined;
+	/** Summarizes the older work once the history is over the summary budget; undefined when it fits or it would not pay off. */
+	const summarizeHistory = async (messages: readonly ChatMessage[], during?: { scale?: number }): Promise<ChatCompactionPart | undefined> => {
+		const compaction = options.compaction;
+		if (!compaction || !(summaryBudget > 0)) {
+			return undefined;
+		}
+		const plan = planContextCleaning(messages, {
+			budgetTokens: summaryBudget, fixedTokens,
+			// Kept below the budget of the stubs, so the next round does not start cleaning again.
+			targetRatio: Math.min(compaction.targetRatio ?? CONTEXT_CLEANING_TARGET_RATIO, CONTEXT_CLEANING_TARGET_RATIO),
+			...(compaction.replayTokens !== undefined ? { replayTokens: compaction.replayTokens } : {}),
+			...(during ? { duringTurn: true, runAge: SUBAGENT_RUN_AGE, ...(during.scale !== undefined ? { scale: during.scale } : {}) } : {}),
+		});
+		if (!plan) {
+			return undefined;
+		}
+		const before = Math.round(plan.tokensBefore * plan.scale);
+		if (summaryRetryAt !== undefined && before < summaryRetryAt) {
+			return undefined;
+		}
+		const startedAt = Date.now();
+		try {
+			const part = await summarizeCleaning(messages, plan, {
+				fixedTokens, summarize: compaction.summarize, token,
+				...(compaction.writer ? { writer: compaction.writer } : {}),
+				...(compaction.deepSeek === false ? { deepSeek: false } : {}),
+				...(during ? { runningAnswer: true } : {}),
+				onStart: () => {
+					addStep({ kind: "notice", level: "info", text: "The context is filling up: summarizing the earlier work…" });
+					publish();
+				},
+			});
+			if (part && cleaningPaysOff(part, summaryBudget)) {
+				summaryRetryAt = undefined;
+				addStep({ kind: "notice", level: "info", text: `Earlier work summarized; about ${part.tokensBefore.toLocaleString("en-US")} → ${part.tokensAfter.toLocaleString("en-US")} tokens.` });
+				compaction.onCompacted?.(part, { duringRun: during !== undefined, durationMs: Date.now() - startedAt });
+				return part;
+			}
+		} catch (error) {
+			if (token.isCancellationRequested) {
+				throw error instanceof vscode.CancellationError ? error : new vscode.CancellationError();
+			}
+			addStep({ kind: "notice", level: "warning", text: `The earlier work could not be summarized: ${error instanceof Error ? error.message : String(error)}` });
+		}
+		// Every later round would try the same again; the history first has to grow by the saving a summary needs.
+		summaryRetryAt = before + Math.floor(summaryBudget * CONTEXT_CLEANING_MIN_SAVING_RATIO);
+		return undefined;
+	};
 	try {
 		const withTask = [...(options.history ?? []), task];
-		const cleaning = options.history?.length
-			? cleanSubagentHistory(withTask, options.cleaningBudget ?? 0, model.maxInputTokens, estimateTextTokens(system))
-			: undefined;
-		if (cleaning) {
+		const summarized = options.history?.length ? await summarizeHistory(withTask) : undefined;
+		const cleaning = summarized ?? (options.history?.length
+			? cleanSubagentHistory(withTask, options.cleaningBudget ?? 0, model.maxInputTokens, fixedTokens)
+			: undefined);
+		if (summarized) {
+			answer.parts.push(summarized);
+		} else if (cleaning) {
 			answer.parts.push(cleaning);
 			const cleaned = cleaning.cleaning;
 			const what = [
@@ -280,15 +365,12 @@ export async function runChatSubagent(options: SubagentRunOptions): Promise<Suba
 			].join(", ") || "older memory indexes removed";
 			addStep({ kind: "notice", level: "info", text: `Earlier tasks cleaned: ${what}; about ${cleaning.tokensBefore.toLocaleString("en-US")} → ${cleaning.tokensAfter.toLocaleString("en-US")} tokens.` });
 		}
-		let inputHistory = options.history?.length ? fitSubagentHistory(withTask, model.maxInputTokens, cleaning) : [task];
+		let inputHistory = options.history?.length ? fitSubagentHistory(withTask, model.maxInputTokens, cleaning, providerTokenScale(withTask, fixedTokens)) : [task];
 		history = [...inputHistory, answer];
 		const thinking = subagentThinking(model, subagentReasoningSetting(model.id));
-		const fixedTokens = estimateTextTokens(system);
-		const settingBudget = options.cleaningBudget && options.cleaningBudget > 0 ? modelCleaningBudget(options.cleaningBudget, model) : 0;
-		const modelBudget = model.maxInputTokens > 0 ? Math.floor(model.maxInputTokens * SUBAGENT_RUN_BUDGET_RATIO) : 0;
 		// Half the model's input window stays well under the provider's own force-compaction threshold: once the
 		// provider rewrites the history on every request, the prompt cache breaks and each round pays full prompt tokens.
-		const runBudget = settingBudget > 0 && modelBudget > 0 ? Math.min(settingBudget, modelBudget) : settingBudget > 0 ? settingBudget : modelBudget;
+		const runBudget = shareOfWindow(SUBAGENT_RUN_BUDGET_RATIO);
 		let scale: number | undefined;
 		let stopReason: "done" | "maxRounds" = "done";
 		for (let segment = 0; ; segment++) {
@@ -313,6 +395,13 @@ export async function runChatSubagent(options: SubagentRunOptions): Promise<Suba
 					return sentNow();
 				}
 				const scaledBefore = Math.round(plan.tokensBefore * plan.scale);
+				const summary = scaledBefore > summaryBudget ? await summarizeHistory(runHistory, { ...(scale !== undefined ? { scale } : {}) }) : undefined;
+				if (summary) {
+					cleaningRetryAt = undefined;
+					answer.parts.push(summary);
+					sent = { parts: answer.parts.length, usage: answer.usage };
+					return [summary];
+				}
 				if (cleaningRetryAt !== undefined && scaledBefore < cleaningRetryAt) {
 					return sentNow();
 				}
@@ -352,6 +441,8 @@ export async function runChatSubagent(options: SubagentRunOptions): Promise<Suba
 				maxRounds: SUBAGENT_MAX_ROUNDS,
 				// A running answer that grows past its share of the window is cleaned like the chat's, not left to the provider.
 				beforeRound: cleanDuringRun,
+				// A summary cuts this answer by its id and part index, so later requests render the stored message.
+				message: () => answer,
 				transientRetries: SUBAGENT_TRANSIENT_RETRIES,
 				...(options.retryDelays ? { retryDelays: options.retryDelays } : {}),
 				// The composite then keeps the run off the parent's conversation, journal and native session.

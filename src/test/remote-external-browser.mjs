@@ -1,11 +1,12 @@
 // Optional real-browser smoke test: node src/test/remote-external-browser.mjs
 // Bundles the actual Shell with an in-memory client; it never contacts a relay.
+import { Buffer } from "node:buffer";
 import { spawn, spawnSync } from "node:child_process";
 import console from "node:console";
 import process from "node:process";
 import { clearTimeout, setTimeout } from "node:timers";
 import { URL } from "node:url";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -30,7 +31,9 @@ import "./src/remote-web/remote.css";
 import { render } from "preact";
 import { Shell } from "./src/remote-web/shell";
 import { ExternalListBridge, chatHandle, projectHandle } from "./src/remote-web/external-list";
+import { applyTheme } from "./src/remote-web/theme";
 
+applyTheme("dark");
 const external = !location.search.includes("legacy");
 const bridge = external ? new ExternalListBridge() : undefined;
 const listeners = new Set();
@@ -43,15 +46,18 @@ const commands = [];
 const project = {
   ref: "device/project", deviceId: "device", projectKey: "project", project: "Project",
   machine: "Machine", app: "vscode/2.3.3", protocol: 1, online: true, compatible: true,
-  endpointId: "window", updatedAt: 123, features: [], acceptTasks: "allow", taskModels: [], taskTargets: [],
+  endpointId: "window", updatedAt: 123, features: ["chat.manage"], acceptTasks: "allow", taskModels: [], taskTargets: [],
   chats: [
-    { id: "a", title: "First", state: "running", updatedAt: 12, preview: { role: "user", text: "Hello" } },
+    { id: "a", title: "A long chat title that should fit on one line", state: "running", updatedAt: 12, preview: { role: "user", text: "Hello" } },
     { id: "b", title: "Second", state: "idle", updatedAt: 11 },
+    ...(!external ? [{ id: "task", title: "⇄ Task from elsewhere", state: "idle", updatedAt: 10, task: { from: "Other" } }] : []),
   ],
 };
 const machine = { deviceId: "device", name: "Machine", online: true, projects: [project] };
 let hold = external;
 let failNext = false;
+let failRename = false;
+let deleteCalls = 0;
 let createdCount = 0;
 let directoryRefreshes = 0;
 let accountRefreshes = 0;
@@ -68,7 +74,7 @@ const directory = {
 };
 const emit = () => { for (const listener of listeners) listener(); };
 const init = id => ({
-  type: "init", session: { id, title: id === "a" ? "A long chat title that should fit on one line" : id, createdAt: 1, updatedAt: 1 },
+  type: "init", session: { id, title: id === "a" ? "A long chat title that should fit on one line" : id, createdAt: 1, updatedAt: 1, remote: true },
   messages: [
     { id: "user", role: "user", turn: 1, createdAt: 1, parts: [{ kind: "text", text: "Can you make this chat work better on a phone?" }] },
     { id: "assistant", role: "assistant", turn: 1, createdAt: 2, modelId: "model", usage: { promptTokens: 347000, cachedTokens: 343530 },
@@ -79,7 +85,7 @@ const init = id => ({
   selectedModelId: "model", selectedThinking: "low",
   tools: [{ id: "tools", label: "Tools", tools: Array.from({ length: 77 }, (_, i) => ({ name: "tool" + i, description: "Tool", enabled: i < 44 })) }],
   approvals: [], changes: { files: [{ id: "change", path: "src/phone.css", status: "modified", additions: 12, deletions: 3 }], sinceTurn: [{ turn: 1, files: 1 }] }, quota: [{ provider: "Claude 1", windows: [{ label: "5h", percent: 0 }] }],
-  activity: [], run: { running: false }, favoriteModels: ["model"],
+  activity: [{ id: "other", title: "Other chat", state: "running" }], run: { running: false }, favoriteModels: ["model"],
   contextSettings: { shared: 258400, sharedMin: 131072, sharedMax: 1048576, followCodex: false, switchTokens: 250000, switchMin: 32768, switchMax: 1048576,
     cleaningTarget: 60, cleaningTargetMin: 20, cleaningTargetMax: 80, cleaningBudget: 1048576, compactionModel: "" },
 });
@@ -101,7 +107,25 @@ const account = {
   },
   openChat(ref, id) { return view(ref, id); },
   newChat(ref) { createdCount++; return view(ref, "created"); },
+	async renameChat(ref, id, title) {
+		assert(ref === project.ref && project.chats.some(chat => chat.id === id), "rename target");
+		if (failRename) { failRename = false; return { ok: false, reason: "Rename was rejected by the window." }; }
+		project.chats = project.chats.map(chat => chat.id === id ? { ...chat, title } : chat);
+		publishProject();
+		return { ok: true, title };
+	},
+	async deleteChat(ref, id) {
+		assert(ref === project.ref && project.chats.some(chat => chat.id === id), "delete target");
+		deleteCalls++;
+		project.chats = project.chats.filter(chat => chat.id !== id);
+		publishProject();
+		return { ok: true };
+	},
 };
+function publishProject() {
+	account.machines = [{ ...machine, projects: [project] }];
+	emit();
+}
 const client = {
   connection, directory, account, host: { platform: "web" }, keys: { identity: { kind: "web" } },
   onDidChange(listener) { listeners.add(listener); return () => listeners.delete(listener); },
@@ -130,13 +154,21 @@ async function checkPhoneChatLayout() {
   const header = document.querySelector(".remote-split-chat > .remote-root > .remote-header");
   const back = header.querySelector(".remote-back").getBoundingClientRect();
   const headerBox = header.getBoundingClientRect();
-  const title = document.querySelector(".chat-header .history-trigger").getBoundingClientRect();
-  const contextLine = header.querySelector(".remote-title").getBoundingClientRect();
-  assert(back.width >= 40 && back.height >= 40, "Back target is smaller than 40px");
-  assert(document.activeElement === header.querySelector(".remote-back"), "Back did not receive focus on open");
-  assert(title.left >= back.right && title.top >= headerBox.top && title.bottom <= contextLine.top + 1,
-    "chat title is not above the project line beside Back");
-  assert(contextLine.bottom <= headerBox.bottom, "project line is outside the header");
+	const title = header.querySelector(".remote-header-chat-title").getBoundingClientRect();
+	const contextLine = header.querySelector(".remote-header-project").getBoundingClientRect();
+	const actions = header.querySelector(".remote-actions-trigger").getBoundingClientRect();
+	assert(headerBox.height <= 56, "phone header is taller than 56px");
+	assert(back.width >= 40 && back.height >= 40, "Back target is smaller than 40px");
+	assert(actions.width >= 40 && actions.height >= 40 && visible(".remote-split-chat > .remote-root > .remote-header > .remote-actions-trigger"),
+		"actions are hidden or the target is smaller than 40px");
+	assert(header.querySelector(".remote-actions-trigger").contains(document.elementFromPoint((actions.left + actions.right) / 2, (actions.top + actions.bottom) / 2)),
+		"actions are covered");
+	assert(document.activeElement === header.querySelector(".remote-back"), "Back did not receive focus on open");
+	assert(title.left >= back.right && title.top >= headerBox.top && title.bottom <= contextLine.top + 1,
+		"chat title is not above the project line beside Back");
+	assert(contextLine.bottom <= headerBox.bottom && contextLine.left >= back.right, "project line is outside the header");
+	assert(title.right <= actions.left && contextLine.right <= actions.left, "actions overlap the header text");
+	assert(!visible(".chat-header .history-trigger"), "the unavailable history control is visible");
   const pane = document.querySelector(".remote-split-chat").getBoundingClientRect();
   const composer = document.querySelector(".chat-dock > .composer").getBoundingClientRect();
   const box = document.querySelector(".chat-dock > .composer .composer-box");
@@ -164,7 +196,7 @@ async function checkPhoneChatLayout() {
     assert(rect.left >= 0 && rect.right <= innerWidth, selector + " is outside the viewport");
   }
   for (const [trigger, popup] of [
-    [".history-trigger", ".history-popup"], [".model-picker .picker-trigger", ".model-popup"],
+    [".model-picker .picker-trigger", ".model-popup"],
     [".thinking-picker .picker-trigger", ".thinking-popup"],
     [".quota-chip", ".quota-popup"], [".context-trigger", ".context-popup"],
   ]) {
@@ -176,10 +208,8 @@ async function checkPhoneChatLayout() {
     const hit = document.elementFromPoint((rect.left + rect.right) / 2, (rect.top + rect.bottom) / 2);
     assert(rect.left >= 0 && rect.right <= innerWidth && rect.height > 0 && element.contains(hit),
       popup + " is clipped or covered");
-    if (popup !== ".history-popup") {
-      assert(rect.left === 0 && rect.right === innerWidth, popup + " is not as wide as the screen");
-      assert(!document.activeElement.matches("input, textarea"), popup + " raised the keyboard");
-    }
+    assert(rect.left === 0 && rect.right === innerWidth, popup + " is not as wide as the screen");
+    assert(!document.activeElement.matches("input, textarea"), popup + " raised the keyboard");
     document.querySelector(trigger).click();
     await wait(() => !document.querySelector(popup), popup + " did not close");
   }
@@ -203,13 +233,118 @@ async function checkPhoneChatLayout() {
   assert(commands.at(-1).type === "send" && commands.at(-1).text === "one line", "the Send button did not send");
 }
 
+async function checkEmbeddedHeader() {
+	const remoteHeader = document.querySelector(".remote-split-chat > .remote-root > .remote-header");
+	const embedded = document.querySelector(".chat-header");
+	await wait(() => embedded.querySelector(".chat-remote-chip") && embedded.querySelector(".activity-badge"), "embedded badges");
+	const children = [...embedded.children].filter(element => !element.classList.contains("history"));
+	assert(!visible(".chat-header .history-trigger"), "the unavailable history control is visible");
+	assert(children.some(element => element.getBoundingClientRect().width > 0), "embedded controls fixture is empty");
+	if (innerWidth <= 600) {
+		await wait(() => {
+			const title = remoteHeader.querySelector(".remote-header-chat-title").getBoundingClientRect();
+			const controls = embedded.getBoundingClientRect();
+			return title.right <= controls.left + 1;
+		}, "space for embedded controls");
+		const controls = embedded.getBoundingClientRect();
+		const action = remoteHeader.querySelector(".remote-actions-trigger").getBoundingClientRect();
+		assert(controls.right <= action.left + 1, "embedded controls overlap actions");
+		assert(controls.top >= remoteHeader.getBoundingClientRect().top && controls.bottom <= remoteHeader.getBoundingClientRect().bottom,
+			"embedded controls are outside the phone header");
+		const memory = embedded.querySelector(".memory-trigger").getBoundingClientRect();
+		assert(embedded.contains(document.elementFromPoint((memory.left + memory.right) / 2, (memory.top + memory.bottom) / 2)),
+			"embedded control is covered");
+	} else {
+		assert(embedded.getBoundingClientRect().height > 0 && embedded.getBoundingClientRect().top >= remoteHeader.getBoundingClientRect().bottom - 1,
+			"embedded controls are not in their own wide-screen row");
+	}
+	const displays = children.map(element => element.style.display);
+	children.forEach(element => { element.style.display = "none"; });
+	await wait(() => embedded.getBoundingClientRect().height === 0, "empty embedded header collapsed");
+	children.forEach((element, index) => { element.style.display = displays[index]; });
+	await wait(() => embedded.getBoundingClientRect().height > 0, "embedded controls restored");
+}
+
+async function checkChatActions() {
+	const header = () => document.querySelector(".remote-split-chat > .remote-root > .remote-header");
+	const trigger = () => header().querySelector(".remote-actions-trigger");
+	const menu = async action => {
+		trigger().click();
+		await wait(() => document.querySelector('.remote-split-chat [role="menu"]'), "chat action menu");
+		const button = [...document.querySelectorAll('.remote-split-chat [role="menuitem"]')].find(item => item.textContent === action);
+		assert(button, "missing action " + action);
+		button.click();
+	};
+	const rename = async title => {
+		await menu("Rename");
+		await wait(() => header().querySelector(".remote-rename-input"), "rename input");
+		const input = header().querySelector(".remote-rename-input");
+		input.value = title;
+		input.dispatchEvent(new Event("input", { bubbles: true }));
+		input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+	};
+	const title = "Renamed <b>as text</b>";
+	await rename(title);
+	await wait(() => header().querySelector(".remote-header-chat-title")?.textContent === title, "renamed header");
+	assert(!header().querySelector(".remote-header-chat-title b"), "title was interpreted as HTML");
+	if (external) {
+		await wait(() => bridge.getSnapshot().machines[0].projects[0].chats.some(chat => chat.title === title), "renamed external snapshot");
+	} else {
+		await wait(() => [...document.querySelectorAll(".remote-split-list .remote-chat-title")].some(item => item.textContent === title), "renamed list row");
+	}
+	failRename = true;
+	await rename("Rejected title");
+	await wait(() => document.querySelector('.remote-split-chat [role="alert"]')?.textContent.includes("Rename was rejected by the window."), "rename failure reason");
+	assert(header().querySelector(".remote-header-chat-title").textContent === title, "failed rename changed the title");
+	project.features = [];
+	publishProject();
+	await wait(() => !trigger(), "actions hidden without feature");
+	if (innerWidth <= 600) {
+		await wait(() => header().querySelector(".remote-header-chat-title").getBoundingClientRect().right <=
+			document.querySelector(".chat-header").getBoundingClientRect().left + 1, "space for controls without actions");
+	}
+	if (!external) { assert(!document.querySelector(".remote-split-list .remote-actions-trigger"), "list actions visible without feature"); }
+	project.features = ["chat.manage"];
+	publishProject();
+	await wait(() => trigger(), "actions restored");
+	await menu("Delete");
+	await wait(() => document.querySelector(".remote-delete-panel"), "delete confirmation");
+	assert(deleteCalls === 0 && project.chats.some(chat => chat.id === "a"), "delete ran before confirmation");
+	document.querySelector(".remote-delete-panel .remote-button-secondary").click();
+	await wait(() => !document.querySelector(".remote-delete-panel"), "delete canceled");
+	assert(deleteCalls === 0 && project.chats.some(chat => chat.id === "a"), "cancel deleted the chat");
+	const deletedChat = project.chats.find(chat => chat.id === "a");
+	await menu("Delete");
+	await wait(() => document.querySelector(".remote-delete-panel"), "delete confirmation reopened");
+	document.querySelector(".remote-delete-panel .remote-button:not(.remote-button-secondary)").click();
+	await wait(() => deleteCalls === 1 && !document.querySelector(".remote-split-chat .remote-header"), "delete closed the chat");
+	assert(!project.chats.some(chat => chat.id === "a"), "deleted chat remains in the project");
+	project.chats = [deletedChat, ...project.chats];
+	publishProject();
+}
+
 async function run() {
   if (!external) {
     await wait(() => visible(".remote-split-list .remote-chat"), "standalone list");
     assert(visible(".remote-split-list .remote-search"), "standalone search missing");
     assert(visible(".remote-toolbar"), "standalone toolbar missing");
-    document.querySelector(".remote-split-list .remote-chat").click();
-    await wait(() => visible(".remote-split-chat > .remote-root > .remote-header > .remote-back"), "standalone open");
+		const taskToggle = document.querySelector(".remote-tasks-toggle");
+		assert(taskToggle?.textContent.includes("Tasks from other projects") && taskToggle.getAttribute("aria-expanded") === "false", "task group not folded");
+		const taskGroup = document.getElementById(taskToggle.getAttribute("aria-controls"));
+		assert(taskGroup.getAttribute("aria-hidden") === "true" && taskGroup.inert && taskGroup.getBoundingClientRect().height === 0, "folded task is visible");
+		taskToggle.click();
+		await wait(() => taskToggle.getAttribute("aria-expanded") === "true", "task group opened");
+		assert(taskGroup.querySelector(".remote-chat-title").textContent === "Task from elsewhere", "task title still has its prefix");
+		await wait(() => taskGroup.getBoundingClientRect().height > 0, "task is shown");
+		taskToggle.click();
+		await wait(() => taskToggle.getAttribute("aria-expanded") === "false", "task group closed");
+		document.querySelector(".remote-split-list .remote-chat").click();
+		await wait(() => visible(".remote-split-chat > .remote-root > .remote-header > .remote-back"), "standalone open");
+		await checkEmbeddedHeader();
+		await checkChatActions();
+		await wait(() => visible(".remote-split-list .remote-chat"), "standalone list after delete");
+		document.querySelector(".remote-split-list .remote-chat").click();
+		await wait(() => visible(".remote-split-chat > .remote-root > .remote-header > .remote-back"), "standalone reopened");
     document.querySelector(".remote-split-chat > .remote-root > .remote-header > .remote-back").click();
     await wait(() => visible(".remote-split-list .remote-chat"), "standalone Back");
     document.querySelector(".remote-project-head .remote-button-small").click();
@@ -227,6 +362,10 @@ async function run() {
   await wait(() => screen() === "chat" && document.querySelector(".composer textarea"), "chat");
   await new Promise(resolve => setTimeout(resolve, 30));
   await checkPhoneChatLayout();
+  await checkEmbeddedHeader();
+  await checkChatActions();
+  assert(bridge.openChat(a), "reopen after delete fixture");
+  await wait(() => screen() === "chat" && document.querySelector(".msg-assistant"), "chat restored after delete fixture");
   const field = document.querySelector(".composer textarea");
   field.value = "unsent draft";
   field.dispatchEvent(new Event("input", { bubbles: true }));
@@ -527,7 +666,43 @@ async function runTouch() {
     : "touch: short pull, refresh, reconnect, native scroll, code scroll, sheet, keyboard, image, files, back";
 }
 
-(location.search.includes("touch") ? runTouch() : run()).then(result => { document.body.dataset.testResult = "pass"; document.getElementById("result").textContent = result; },
+async function runShots() {
+	await wait(() => typeof window.captureShot === "function", "CDP screenshot bridge");
+	const shot = async name => {
+		await new Promise(resolve => setTimeout(resolve, 300));
+		await new Promise((resolve, reject) => {
+			window.shotFinished = error => error ? reject(new Error(error)) : resolve();
+			window.captureShot(name);
+		});
+	};
+	if (!external) {
+		await wait(() => visible(".remote-tasks-toggle"), "screenshot task list");
+		await shot("400-tasks-folded");
+		document.querySelector(".remote-tasks-toggle").click();
+		await wait(() => document.querySelector('.remote-tasks-toggle[aria-expanded="true"]'), "screenshot expanded tasks");
+		await shot("400-tasks-open");
+		return "task screenshots";
+	}
+	await wait(() => bridge.getSnapshot().catalogStatus === "loading", "screenshot catalog");
+	release();
+	await wait(() => bridge.getSnapshot().catalogStatus === "ready", "screenshot catalog ready");
+	assert(bridge.openChat(chatHandle(project.ref, "a")), "screenshot open chat");
+	await wait(() => document.querySelector(".msg-assistant") && visible(".remote-actions-trigger"), "screenshot chat");
+	if (innerWidth > 600) {
+		await shot("1400-chat");
+		return "wide chat screenshot";
+	}
+	await shot("400-chat");
+	document.querySelector(".remote-split-chat .remote-actions-trigger").click();
+	await wait(() => document.querySelector('.remote-split-chat [role="menu"]'), "screenshot menu");
+	await shot("400-menu");
+	[...document.querySelectorAll('.remote-split-chat [role="menuitem"]')].find(item => item.textContent === "Delete").click();
+	await wait(() => document.querySelector(".remote-delete-panel"), "screenshot delete confirmation");
+	await shot("400-delete");
+	return "phone chat screenshots";
+}
+
+(location.search.includes("shots") ? runShots() : location.search.includes("touch") ? runTouch() : run()).then(result => { document.body.dataset.testResult = "pass"; document.getElementById("result").textContent = result; },
   error => { document.body.dataset.testResult = "fail"; document.getElementById("result").textContent = error.stack || String(error); });
 `;
 
@@ -584,7 +759,7 @@ const browser = [
 	"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
 ].find(candidate => candidate && existsSync(candidate));
 if (!browser) { throw new Error("Edge or Chrome is required for this optional smoke test."); }
-async function runTouchBrowser(browserPath, profile, url, name) {
+async function runTouchBrowser(browserPath, profile, url, name, width = 400, shotsDir) {
 	const child = spawn(browserPath, ["--headless", "--disable-gpu", "--no-sandbox", "--disable-extensions",
 		"--user-data-dir=" + profile, "--remote-debugging-port=0", "about:blank"], { windowsHide: true });
 	child.stdout.resume();
@@ -617,6 +792,17 @@ async function runTouchBrowser(browserPath, profile, url, name) {
 				pending.delete(message.id);
 				if (message.error) { request?.reject(new Error(message.error.message)); }
 				else { request?.resolve(message.result); }
+			} else if (message.method === "Runtime.bindingCalled" && message.params.name === "captureShot") {
+				void (async () => {
+					let error = null;
+					try {
+						const name = message.params.payload;
+						if (!shotsDir || !/^[a-z0-9-]+$/.test(name)) { throw new Error("Invalid screenshot name"); }
+						const capture = await call("Page.captureScreenshot", { format: "png", captureBeyondViewport: false });
+						writeFileSync(path.join(shotsDir, name + ".png"), Buffer.from(capture.data, "base64"));
+					} catch (failure) { error = String(failure); }
+					await call("Runtime.evaluate", { expression: "window.shotFinished(" + JSON.stringify(error) + ")" });
+				})();
 			} else if (message.method === "Runtime.bindingCalled" && message.params.name === "dispatchTouch") {
 				void (async () => {
 					let error = null;
@@ -649,9 +835,10 @@ async function runTouchBrowser(browserPath, profile, url, name) {
 		});
 		await call("Runtime.enable");
 		await call("Runtime.addBinding", { name: "dispatchTouch" });
+		if (shotsDir) { await call("Runtime.addBinding", { name: "captureShot" }); }
 		await call("Page.enable");
-		await call("Emulation.setDeviceMetricsOverride", { width: 400, height: 900, deviceScaleFactor: 1, mobile: true });
-		await call("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
+		await call("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: width <= 600 });
+		await call("Emulation.setTouchEmulationEnabled", { enabled: width <= 600, maxTouchPoints: 5 });
 		if (name.includes("reduced motion")) {
 			await call("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "reduce" }] });
 		}
@@ -664,7 +851,7 @@ async function runTouchBrowser(browserPath, profile, url, name) {
 			});
 			const value = result.result?.value && JSON.parse(result.result.value);
 			if (value?.status === "fail") { throw new Error("Touch " + name + " failed: " + value.result); }
-			if (value?.status === "pass") { console.log("Browser 400 " + name + ": " + value.result); return; }
+			if (value?.status === "pass") { console.log("Browser " + width + " " + name + ": " + value.result); return; }
 		}
 		throw new Error("Touch " + name + " timed out");
 	} finally {
@@ -733,6 +920,16 @@ try {
 	if (!process.argv.includes("--touch-only")) {
 		await runTouchBrowser(browser, path.join(dir, "touch-legacy"), "http://127.0.0.1:" + port + "/?legacy&touch", "standalone touch");
 		await runTouchBrowser(browser, path.join(dir, "touch-reduced"), "http://127.0.0.1:" + port + "/?touch", "reduced motion touch");
+	}
+	const shotsArg = process.argv.find(arg => arg.startsWith("--shots="));
+	if (shotsArg) {
+		const folder = shotsArg.slice("--shots=".length);
+		if (!folder) { throw new Error("--shots requires a folder"); }
+		const shotsDir = path.resolve(folder);
+		mkdirSync(shotsDir, { recursive: true });
+		await runTouchBrowser(browser, path.join(dir, "shots-phone"), "http://127.0.0.1:" + port + "/?shots", "phone screenshots", 400, shotsDir);
+		await runTouchBrowser(browser, path.join(dir, "shots-list"), "http://127.0.0.1:" + port + "/?legacy&shots", "list screenshots", 400, shotsDir);
+		await runTouchBrowser(browser, path.join(dir, "shots-wide"), "http://127.0.0.1:" + port + "/?shots", "wide screenshot", 1400, shotsDir);
 	}
 } finally {
 	if (server) { await new Promise(resolve => server.close(resolve)); }

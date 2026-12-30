@@ -108,6 +108,10 @@ const CODEX_TURN_RECONCILE_POLL_MS = 2_000;
 // High-effort Codex models can legitimately spend well over a minute between
 // streamed items after a tool result. Keep polling, but retain a finite guard.
 const CODEX_TURN_RECONCILE_MAX_IDLE_MS = 3 * 60_000;
+// The app-server sends the parallel calls of one model step one by one, some milliseconds apart
+// (measured on two machines: 95% within 16 and 56 ms after the first). Closing the batch on the first
+// call ran it alone while the others waited for its result.
+const CODEX_TOOL_BATCH_QUIET_MS = 60;
 
 export class CodexStaleTurnError extends Error {
 	constructor(message: string) {
@@ -170,7 +174,7 @@ export class CodexTurnBridge implements vscode.Disposable {
 	private readonly pendingTools = new PendingToolRegistry<PendingToolResponse>();
 	private readonly reportedToolCallIds = new Set<string>();
 	private pendingToolTimer: NodeJS.Timeout | undefined;
-	private delegationScheduled = false;
+	private delegationTimer: NodeJS.Timeout | undefined;
 	private progress: vscode.Progress<vscode.LanguageModelResponsePart> | undefined;
 	private cancellation: vscode.Disposable | undefined;
 	private readonly notificationDisposable: vscode.Disposable;
@@ -482,6 +486,7 @@ export class CodexTurnBridge implements vscode.Disposable {
 		this.detach();
 		this.notificationDisposable.dispose();
 		this.stopDisposable.dispose();
+		this.clearDelegationTimer();
 		if (this.pendingToolTimer) {
 			clearTimeout(this.pendingToolTimer);
 			this.pendingToolTimer = undefined;
@@ -523,18 +528,24 @@ export class CodexTurnBridge implements vscode.Disposable {
 		}
 	}
 
+	/** Ends this segment once no further call arrived for a moment, so parallel calls run together. */
 	private scheduleDelegationBoundary(): void {
-		if (this.delegationScheduled) {
+		this.clearDelegationTimer();
+		const first = this.reportedCalls[0];
+		if (!first) {
 			return;
 		}
-		this.delegationScheduled = true;
-		setImmediate(() => {
-			this.delegationScheduled = false;
-			const first = this.reportedCalls[0];
-			if (first) {
-				this.resolveBoundary({ kind: "delegated", call: first });
-			}
-		});
+		this.delegationTimer = setTimeout(() => {
+			this.delegationTimer = undefined;
+			this.resolveBoundary({ kind: "delegated", call: first });
+		}, CODEX_TOOL_BATCH_QUIET_MS);
+	}
+
+	private clearDelegationTimer(): void {
+		if (this.delegationTimer) {
+			clearTimeout(this.delegationTimer);
+			this.delegationTimer = undefined;
+		}
 	}
 
 	private createUnavailableToolResponse(
@@ -732,6 +743,7 @@ export class CodexTurnBridge implements vscode.Disposable {
 		}
 		this.boundaryPending = false;
 		this.reconciliationActive = false;
+		this.clearDelegationTimer();
 		if (this.reconcileTimer) {
 			clearTimeout(this.reconcileTimer);
 			this.reconcileTimer = undefined;
@@ -752,6 +764,7 @@ export class CodexTurnBridge implements vscode.Disposable {
 		});
 		this.boundaryPending = false;
 		this.reconciliationActive = false;
+		this.clearDelegationTimer();
 		if (this.reconcileTimer) {
 			clearTimeout(this.reconcileTimer);
 			this.reconcileTimer = undefined;

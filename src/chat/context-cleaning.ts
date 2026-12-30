@@ -1,5 +1,8 @@
 import * as vscode from "vscode";
-import { CHAT_COMPACTION_SUMMARY_RESERVE_TOKENS, estimateChatMessageTokens, estimateTextTokens } from "./compaction";
+import {
+	CHAT_COMPACTION_SUMMARY_RESERVE_TOKENS, compactChatHistory, estimateChatMessageTokens, estimateTextTokens, planChatCompaction,
+	type ChatCompactionLimits, type CompactChatOptions,
+} from "./compaction";
 import { activeCompaction, compactionSummaryText, compactionWindow, hasCompactionSummary, hasMemoryIndex, shortenToolArguments, stubStaleToolArguments, stubStaleToolResults, withoutMemoryIndex, type ChatCompactionPart } from "./lm-messages";
 import type { ChatMessage, ChatPart } from "./shared/protocol";
 import { ASK_QUESTIONS_TOOL_NAME, TODO_TOOL_NAME } from "./tools/interaction-tools";
@@ -495,6 +498,60 @@ export function resolveChatContextBudget(config: Pick<vscode.WorkspaceConfigurat
 		return DEFAULT_CHAT_CONTEXT_BUDGET;
 	}
 	return value <= 0 ? 0 : Math.floor(Math.min(CONTEXT_CLEANING_MAX_BUDGET, Math.max(CONTEXT_CLEANING_MIN_BUDGET, value)));
+}
+
+export interface SummaryCleaningOptions extends Pick<CompactChatOptions, "summarize" | "writer" | "deepSeek" | "transcriptPath" | "token"> {
+	fixedTokens: number;
+	/** The newest message is a running answer: the summary may also cover its earlier tool rounds. */
+	runningAnswer?: boolean;
+	/** Called once a summary is really going to be written. */
+	onStart?(): void;
+}
+
+/**
+ * The summary step of a cleaning, for the chat and its subagents: when the stubs alone do not reach the target, the
+ * older turns are summarized. Undefined when the stubs are enough or nothing can be summarized. Sizes are in provider
+ * tokens.
+ */
+export async function summarizeCleaning(history: readonly ChatMessage[], plan: ContextCleaningPlan, options: SummaryCleaningOptions): Promise<ChatCompactionPart | undefined> {
+	if (plan.tokensAfterStubs <= plan.targetTokens) {
+		return undefined;
+	}
+	const limits: ChatCompactionLimits = {
+		triggerTokens: plan.targetTokens, targetTokens: plan.targetTokens, fixedTokens: options.fixedTokens,
+		...(options.runningAnswer ? { trimLatest: true } : {}),
+	};
+	const summaryPlan = planChatCompaction(plan.stubbed, limits);
+	if (!summaryPlan) {
+		return undefined;
+	}
+	options.onStart?.();
+	const summary = await compactChatHistory(plan.stubbed, {
+		limits, plan: summaryPlan, summarize: options.summarize, token: options.token,
+		...(options.writer ? { writer: options.writer } : {}),
+		...(options.deepSeek === false ? { deepSeek: false } : {}),
+		...(options.transcriptPath ? { transcriptPath: options.transcriptPath } : {}),
+		staleResults: plan.staleResults,
+		staleArguments: plan.staleArguments,
+	});
+	if (!summary) {
+		return undefined;
+	}
+	const before = activeCompaction(history)?.part.summarizedMessages ?? 0;
+	const fresh = new Set(plan.freshResults);
+	const freshArguments = new Set(plan.freshArguments);
+	const shortened = (summary.staleArguments ?? []).filter(callId => freshArguments.has(callId)).length;
+	return {
+		...summary,
+		tokensBefore: Math.round(plan.tokensBefore * plan.scale),
+		tokensAfter: Math.round(summary.tokensAfter * plan.scale),
+		// Results of the summarized messages reach the model as the summary, not as stubs.
+		cleaning: {
+			staleResults: (summary.staleResults ?? []).filter(callId => fresh.has(callId)).length,
+			...(shortened > 0 ? { staleArguments: shortened } : {}),
+			summary: true, summarizedMessages: Math.max(0, summary.summarizedMessages - before), budgetTokens: plan.budgetTokens,
+		},
+	};
 }
 
 /**

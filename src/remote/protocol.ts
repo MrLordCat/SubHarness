@@ -151,6 +151,8 @@ export interface RemoteChatSummary {
 	updatedAt: number;
 	/** Last finished message, plain text, at most 140 characters. */
 	preview?: { role: "user" | "assistant"; text: string };
+	/** The project whose agent started this task chat. */
+	task?: { from: string };
 }
 
 export interface RemoteTaskModel {
@@ -186,7 +188,7 @@ export type RemoteTaskTarget = "new" | "chat";
  * What a window can do beyond protocol 1, so a peer knows before it asks: a request an older window does not know
  * goes unanswered until the asker gives up, and a viewer command it does not allow is refused without a word.
  */
-export type RemoteFeature = "ping" | "diagnostics" | "task.files" | "task.chat" | "chats.list" | "file.read" | "viewer.files" | "chat.preview" | "chat.images" | "chat.compact";
+export type RemoteFeature = "ping" | "diagnostics" | "task.files" | "task.chat" | "chats.list" | "file.read" | "viewer.files" | "chat.preview" | "chat.images" | "chat.compact" | "chat.manage";
 
 /** The release that brought each feature, for windows that do not list theirs (before 2.2.6). */
 const FEATURE_SINCE: ReadonlyArray<readonly [RemoteFeature, number]> = [
@@ -195,6 +197,7 @@ const FEATURE_SINCE: ReadonlyArray<readonly [RemoteFeature, number]> = [
 	["chat.preview", 20204],
 	["chat.images", 20310],
 	["chat.compact", 20311],
+	["chat.manage", 20401],
 ];
 
 /** Every feature this build has; a window publishes them in its presence. */

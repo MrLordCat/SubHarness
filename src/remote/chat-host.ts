@@ -219,6 +219,22 @@ export class ChatChannelHost {
 				viewer.outbox.send(opened ? { t: "subscribed", chatId: request.chatId } : { t: "refused", request: "subscribe", reason: "This chat is not shared, or it was deleted." });
 				return;
 			}
+			case "chat.rename": {
+				const answer = await viewer.connection.renameChat(request.chatId, request.title).catch(() => ({ reason: "The chat could not be renamed in that window." }));
+				viewer.outbox.flush();
+				viewer.outbox.send("title" in answer
+					? { t: "chat.managed", action: "rename", chatId: request.chatId, ok: true, title: answer.title }
+					: { t: "chat.managed", action: "rename", chatId: request.chatId, ok: false, reason: answer.reason });
+				return;
+			}
+			case "chat.delete": {
+				const answer = await viewer.connection.deleteChat(request.chatId).catch(() => ({ reason: "The chat could not be deleted in that window." }));
+				viewer.outbox.flush();
+				viewer.outbox.send("deleted" in answer
+					? { t: "chat.managed", action: "delete", chatId: request.chatId, ok: true }
+					: { t: "chat.managed", action: "delete", chatId: request.chatId, ok: false, reason: answer.reason });
+				return;
+			}
 			case "unsubscribe":
 				await viewer.connection.unsubscribe();
 				return;

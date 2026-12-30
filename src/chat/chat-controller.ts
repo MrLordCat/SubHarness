@@ -9,7 +9,7 @@ import { RemotePreviewCache } from "./remote-preview-cache";
 import { buildRemotePreview } from "./remote-preview-text";
 import type { ChatWebviewBridge } from "./chat-view";
 import { accountlessModelId, compactChatHistory, COMPACTION_MODEL_CHAT, estimateTextTokens, pickLocalSummaryModel, planChatCompaction, previousModelId, withSummaryTimeout, type ChatCompactionLimits, type ChatSummarizer, type ChatSummaryWriter } from "./compaction";
-import { cleaningPaysOff, cleaningReplayTokens, CONTEXT_CLEANING_MAX_BUDGET, CONTEXT_CLEANING_MIN_SAVING_RATIO, CONTEXT_CLEANING_REPLAY_RATIO, estimateRequestTokens, measuredTokenScale, modelCleaningBudget, planContextCleaning, providerTokenScale, reportedTokenScale, staleOnlyCompaction, type ChatCleaningEvent } from "./context-cleaning";
+import { cleaningPaysOff, cleaningReplayTokens, CONTEXT_CLEANING_MAX_BUDGET, CONTEXT_CLEANING_MIN_SAVING_RATIO, CONTEXT_CLEANING_REPLAY_RATIO, estimateRequestTokens, measuredTokenScale, modelCleaningBudget, planContextCleaning, providerTokenScale, reportedTokenScale, staleOnlyCompaction, summarizeCleaning, type ChatCleaningEvent } from "./context-cleaning";
 import { chatRequestBreakdown, type ChatRequestBreakdownEvent } from "./request-breakdown";
 import { activeCompaction, systemMessage, type ChatCompactionPart } from "./lm-messages";
 import { MEMORY_INDEX_ID, type ChatMemoryContext, type ChatMemoryReview, type ChatMemorySource } from "./memory-context";
@@ -17,7 +17,7 @@ import { MEMORY_TOOL_NAMES } from "../memory/tools";
 import type { ChatMemoryStore } from "./memory-store";
 import { CHAT_MAX_REQUESTS, DEFAULT_CHAT_TITLE, titleFromParts, type ChatSessionStore, type StoredSubagent } from "./session-store";
 import { chatExportFileName, renderChatMarkdown } from "./chat-export";
-import { runChatSubagent } from "./subagent-runner";
+import { runChatSubagent, type SubagentCompaction } from "./subagent-runner";
 import { SubagentFiles } from "./subagent-files";
 import { ASK_QUESTIONS_TOOL_NAME, TODO_TOOL_NAME } from "./tools/interaction-tools";
 import { CLOSE_SUBAGENT_TOOL_NAME, REMOTE_SUBAGENT_PREFIX, SUBAGENT_TOOL_NAME, subagentLimitMessage, WAIT_SUBAGENTS_TOOL_NAME } from "./tools/subagent-tool";
@@ -923,6 +923,9 @@ export interface RemoteChatConnection extends vscode.Disposable {
 	unsubscribe(): Promise<void>;
 	/** Starts a chat marked Remote and opens it; undefined when the window has no chat to offer. */
 	newChat(): Promise<string | undefined>;
+	/** Manage only shared chats, without opening them. */
+	renameChat(chatId: string, title: string): Promise<{ title: string } | { reason: string }>;
+	deleteChat(chatId: string): Promise<{ deleted: true } | { reason: string }>;
 	/**
 	 * Starts a command on the open chat without waiting for it to finish; false when its shape is wrong or remote
 	 * viewers may not send it.
@@ -1198,6 +1201,9 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 		const client: RemoteClient = { viewer };
 		let disposed = false;
 		this._remoteClients.add(client);
+		const remoteOff = (): boolean => disposed || this._disposed || !this._remoteEnabled();
+		const off = { reason: "Remote access is off in this window." };
+		const notShared = { reason: "This chat is not shared, or it was deleted." };
 		const open = (sessionId: string | undefined): Promise<boolean> => this._switchSession(async () => {
 			if (disposed || this._disposed) {
 				return false;
@@ -1240,6 +1246,27 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 				this._remoteChatsChanged.fire();
 				return shared && await open(shared.id) ? shared.id : undefined;
 			},
+			renameChat: (chatId, title) => this._switchSession(async () => {
+				if (remoteOff()) { return off; }
+				const meta = await this._deps.store.get(chatId).catch(() => undefined);
+				if (remoteOff()) { return off; }
+				if (meta?.remote !== true) { return notShared; }
+				await this._renameSession(chatId, title);
+				const renamed = await this._deps.store.get(chatId).catch(() => undefined);
+				if (remoteOff()) { return off; }
+				if (renamed?.remote !== true) { return notShared; }
+				this._log("remote.chat.renamed", {});
+				return { title: renamed.title };
+			}),
+			deleteChat: chatId => this._switchSession(async () => {
+				if (remoteOff()) { return off; }
+				const meta = await this._deps.store.get(chatId).catch(() => undefined);
+				if (remoteOff()) { return off; }
+				if (meta?.remote !== true) { return notShared; }
+				await this._deleteSession(chatId, false);
+				this._log("remote.chat.deleted", {});
+				return { deleted: true as const };
+			}),
 			startDelegated: async task => {
 				if (disposed || this._disposed || !this._remoteEnabled()) {
 					return undefined;
@@ -1322,7 +1349,12 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 				return buildRemotePreview(loaded.messages, loaded.interruptedMessageId);
 			});
 			const runtime = this._runtimes.get(meta.id);
-			return { id: meta.id, title: runtime?.meta.title ?? meta.title, state: chatState(runtime), updatedAt: Math.max(runtime?.meta.updatedAt ?? 0, meta.updatedAt), ...(preview ? { preview } : {}) };
+			const title = runtime?.meta.title ?? meta.title;
+			return {
+				id: meta.id, title: meta.delegatedFrom && !title.startsWith("⇄ ") ? `⇄ ${title}` : title,
+				state: chatState(runtime), updatedAt: Math.max(runtime?.meta.updatedAt ?? 0, meta.updatedAt),
+				...(preview ? { preview } : {}), ...(meta.delegatedFrom ? { task: { from: meta.delegatedFrom.project.slice(0, 200) } } : {}),
+			};
 		}));
 	}
 
@@ -2920,6 +2952,23 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 	 * Runs a subagent task. A one-off subagent ends with its report; one started with keepOpen, or continued with
 	 * subagentId, keeps its conversation and terminals until close_subagent or the panel closes it.
 	 */
+	/** A subagent's history is summarized by the same writers and for the same replay limits as this chat's. */
+	private _subagentCompaction(model: vscode.LanguageModelChatInformation, compaction: NonNullable<ChatControllerDeps["compaction"]>): SubagentCompaction {
+		const replayTokens = cleaningReplayTokens(model.id, compaction.limits().triggerTokens);
+		const targetRatio = compaction.cleaningTarget?.();
+		return {
+			summarize: compaction.summarize,
+			...this._summaryWriters(model),
+			...(targetRatio !== undefined ? { targetRatio } : {}),
+			...(replayTokens !== undefined ? { replayTokens } : {}),
+			onCompacted: (part, info) => this._log("chat.subagent.compacted", {
+				model: model.id, duringRun: info.duringRun, durationMs: info.durationMs, tokensBefore: part.tokensBefore, tokensAfter: part.tokensAfter,
+				summarizedMessages: part.summarizedMessages, trimmedRounds: part.trimmedTurn?.rounds ?? 0, method: part.method,
+				...(part.fallbackReason ? { fallbackReason: part.fallbackReason } : {}),
+			}),
+		};
+	}
+
 	/** Characters of one tool result the model's provider forwards uncut, so tools that page fit it. */
 	private _resultChars(modelId: string): number | undefined {
 		try {
@@ -2997,6 +3046,7 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 				...(memory ? { memory } : {}),
 				...(entry ? { history: entry.history, invocationId: `chat-subagent-${runtime.meta.id}-${entry.id}` } : {}),
 				cleaningBudget: this._deps.compaction?.cleaningBudget?.() ?? 0,
+				...(this._deps.compaction ? { compaction: this._subagentCompaction(model, this._deps.compaction) } : {}),
 				onHistory: value => {
 					history = value;
 				},
@@ -3678,46 +3728,26 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 			return [];
 		}
 		let part: ChatCompactionPart | undefined;
-		if (plan.tokensAfterStubs > plan.targetTokens) {
-			const limits: ChatCompactionLimits = { triggerTokens: plan.targetTokens, targetTokens: plan.targetTokens, fixedTokens, ...(during ? { trimLatest: true } : {}) };
-			const summaryPlan = planChatCompaction(plan.stubbed, limits);
-			if (summaryPlan) {
-				this._emit(running.runtime, { type: "run", run: { running: true, detail: CLEANING_DETAIL } });
-				try {
-					const summary = await compactChatHistory(plan.stubbed, {
-						limits, summarize: compaction.summarize, token, plan: summaryPlan,
-						...this._summaryWriters(model),
-						transcriptPath: this._deps.store.logPath(running.sessionId),
-						staleResults: plan.staleResults,
-						staleArguments: plan.staleArguments,
-					});
-					if (summary) {
-						const before = activeCompaction(history)?.part.summarizedMessages ?? 0;
-						const fresh = new Set(plan.freshResults);
-						const freshArguments = new Set(plan.freshArguments);
-						const shortened = (summary.staleArguments ?? []).filter(callId => freshArguments.has(callId)).length;
-						part = {
-							...summary,
-							tokensBefore: scaled(plan.tokensBefore),
-							tokensAfter: scaled(summary.tokensAfter),
-							// Results of the summarized messages reach the model as the summary, not as stubs.
-							cleaning: {
-								staleResults: (summary.staleResults ?? []).filter(callId => fresh.has(callId)).length,
-								...(shortened > 0 ? { staleArguments: shortened } : {}),
-								summary: true, summarizedMessages: Math.max(0, summary.summarizedMessages - before), budgetTokens: budget,
-							},
-						};
-					}
-				} catch (error) {
-					if (token.isCancellationRequested) {
-						throw error instanceof vscode.CancellationError ? error : new vscode.CancellationError();
-					}
-					this._log("chat.cleaning.summary_failed", { message: errorMessage(error) });
-				} finally {
-					if (!token.isCancellationRequested) {
-						this._emit(running.runtime, { type: "run", run: { running: true } });
-					}
-				}
+		let summarizing = false;
+		try {
+			part = await summarizeCleaning(history, plan, {
+				fixedTokens, summarize: compaction.summarize, token,
+				...this._summaryWriters(model),
+				transcriptPath: this._deps.store.logPath(running.sessionId),
+				...(during ? { runningAnswer: true } : {}),
+				onStart: () => {
+					summarizing = true;
+					this._emit(running.runtime, { type: "run", run: { running: true, detail: CLEANING_DETAIL } });
+				},
+			});
+		} catch (error) {
+			if (token.isCancellationRequested) {
+				throw error instanceof vscode.CancellationError ? error : new vscode.CancellationError();
+			}
+			this._log("chat.cleaning.summary_failed", { message: errorMessage(error) });
+		} finally {
+			if (summarizing && !token.isCancellationRequested) {
+				this._emit(running.runtime, { type: "run", run: { running: true } });
 			}
 		}
 		part ??= plan.newStale > 0 || plan.newStaleMemoryIndex > 0 || plan.freshArguments.length > 0 ? staleOnlyCompaction(history, plan) : undefined;

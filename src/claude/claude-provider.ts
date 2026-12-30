@@ -52,7 +52,7 @@ import {
 } from "./model-catalog";
 import { estimateClaudeTokens } from "./message-adapter";
 import { resolveClaudeKeepAliveSettings } from "./keepalive-settings";
-import { describeClaudeAuth, readClaudeAuthStatus, signInWithClaudeCli, signOutClaudeCli } from "./auth";
+import { describeClaudeAuth, isClaudeSignInFailure, readClaudeAuthStatus, signInWithClaudeCli, signOutClaudeCli, type ClaudeAuthStatus } from "./auth";
 import { CLAUDE_RUNTIME_MISSING_MESSAGE } from "./runtime-installer";
 
 const DEFAULT_CLAUDE_CONTEXT_LENGTH = 258_400;
@@ -742,11 +742,16 @@ export interface ClaudeProviderDependencies {
 	/** Reads the account's login evidence; tests replace the files on disk with this. */
 	loginEvidence?: () => ClaudeLoginEvidence;
 	loginRecheckDelayMs?: number;
+	/** Replaces `claude auth status`. */
+	readAuthStatus?: () => Promise<ClaudeAuthStatus | undefined>;
 }
 
 /** A lost login is read this many more times, this far apart, before the account counts as signed out. */
 const LOGIN_RECHECKS = 3;
 const LOGIN_RECHECK_DELAY_MS = 200;
+/** How long an answer of `claude auth status` holds; an ended login is asked about sooner, to notice a new sign-in. */
+const AUTH_CHECK_TTL_MS = 5 * 60_000;
+const AUTH_CHECK_EXPIRED_TTL_MS = 30_000;
 
 export class ClaudeChatModelProvider implements vscode.LanguageModelChatProvider, vscode.Disposable {
 	private readonly modelChanges = new vscode.EventEmitter<void>();
@@ -772,6 +777,11 @@ export class ClaudeChatModelProvider implements vscode.LanguageModelChatProvider
 	/** This window saw the account's login on disk since the last sign-out. */
 	private loginSeen = false;
 	private loginCheck: Promise<boolean> | undefined;
+	/** The login is still on disk, but the CLI says it ended and cannot be renewed. */
+	private loginExpired = false;
+	private loginEndsAt: number | undefined;
+	private authCheckedAt = 0;
+	private authCheck: Promise<void> | undefined;
 	private requestCount = 0;
 	private warmReuseCount = 0;
 	private sessionInputTokens = 0;
@@ -837,12 +847,25 @@ export class ClaudeChatModelProvider implements vscode.LanguageModelChatProvider
 		return this.statusKnown && this.status === "signedOut" && this.isEnabled();
 	}
 
+	/** Signed in before, but that login reached its time limit. */
+	get signInExpired(): boolean {
+		return this.needsSignIn && this.loginExpired;
+	}
+
+	/** When the current login ends and a new sign-in is needed, epoch ms, if the runtime reports it. */
+	get signInEndsAt(): number | undefined {
+		return this.status === "connected" ? this.loginEndsAt : undefined;
+	}
+
 	get statusSummary(): string {
 		if (this.status === "disabled") {
 			return "Off";
 		}
 		if (this.status === "signedOut") {
-			return this.resolveExecutable() ? "Not signed in" : "Runtime not installed";
+			if (!this.resolveExecutable()) {
+				return "Runtime not installed";
+			}
+			return this.loginExpired ? "Sign-in expired" : "Not signed in";
 		}
 		if (this.status === "unavailable") {
 			return "Claude unavailable";
@@ -874,7 +897,8 @@ export class ClaudeChatModelProvider implements vscode.LanguageModelChatProvider
 
 	/** The Claude login's email for Quick Access; shown on this computer only and never logged. */
 	get accountEmail(): string | undefined {
-		if (this.status === "signedOut" || this.status === "disabled") {
+		// An expired login keeps its email: it says which account to sign in to again.
+		if ((this.status === "signedOut" && !this.loginExpired) || this.status === "disabled") {
 			return undefined;
 		}
 		const now = Date.now();
@@ -1189,6 +1213,7 @@ export class ClaudeChatModelProvider implements vscode.LanguageModelChatProvider
 			throw new Error(CLAUDE_RUNTIME_MISSING_MESSAGE);
 		}
 		const status = await signInWithClaudeCli(executable, undefined, this.authEnv(), `${this.label} sign-in`);
+		this.authCheckedAt = 0;
 		if (!status?.loggedIn) {
 			await this.refreshStatus();
 			vscode.window.showWarningMessage(`${this.label} sign-in did not finish. Sign in again from the chat or Quick Access.`);
@@ -1213,6 +1238,9 @@ export class ClaudeChatModelProvider implements vscode.LanguageModelChatProvider
 	/** Signs Claude Code out on this computer, then drops the sessions of that account. */
 	async signOut(): Promise<void> {
 		this.loginSeen = false;
+		this.loginExpired = false;
+		this.loginEndsAt = undefined;
+		this.authCheckedAt = 0;
 		const executable = this.resolveExecutable();
 		if (executable) {
 			await signOutClaudeCli(executable, undefined, this.authEnv());
@@ -1278,7 +1306,8 @@ export class ClaudeChatModelProvider implements vscode.LanguageModelChatProvider
 			return this.usageRefresh;
 		}
 		const executable = this.resolveExecutable();
-		if (!this.isEnabled() || !executable) {
+		// A probe on an ended login only costs a process and an error.
+		if (!this.isEnabled() || !executable || this.loginExpired) {
 			return;
 		}
 		const config = vscode.workspace.getConfiguration("llamacpp");
@@ -1559,7 +1588,7 @@ export class ClaudeChatModelProvider implements vscode.LanguageModelChatProvider
 				this.logSink?.logError("claude.chat.failed", error);
 				const limit = this.detectLimit(error, modelId);
 				if (!limit) {
-					throw error;
+					throw await this.signInExpiredError(error) ?? error;
 				}
 				this.limitGate.note("claude", limit);
 				this.recordRateLimit({
@@ -2034,6 +2063,12 @@ export class ClaudeChatModelProvider implements vscode.LanguageModelChatProvider
 					reportLimitNotice(progress, "claude", limit, undefined, this.label);
 					return;
 				}
+				// Before any resume fallback: the session is fine, only its login ended.
+				const signInExpired = await this.signInExpiredError(error);
+				if (signInExpired) {
+					this.removeSession(session.key);
+					throw signInExpired;
+				}
 				if (session.restoredFromDisk && session.client.canRetryLastTurn) {
 					if (rolledOver) {
 						this.logSink?.log("claude.chat.rollover_failed", {
@@ -2256,11 +2291,82 @@ export class ClaudeChatModelProvider implements vscode.LanguageModelChatProvider
 	}
 
 	/**
-	 * Whether the account is signed in. The Claude CLI rewrites its credential and state files while
-	 * it runs, so after a seen login one negative read is checked again before the account and its
-	 * models disappear from the picker; concurrent callers share that check.
+	 * Whether the account is signed in. The login files stay on disk after the login itself ended,
+	 * so files alone are not enough: the CLI says whether the login still works.
 	 */
-	private confirmLogin(): Promise<boolean> {
+	private async confirmLogin(): Promise<boolean> {
+		if (!(await this.confirmLoginFiles())) {
+			this.loginExpired = false;
+			this.loginEndsAt = undefined;
+			this.authCheckedAt = 0;
+			return false;
+		}
+		return this.confirmLoginActive();
+	}
+
+	private async confirmLoginActive(): Promise<boolean> {
+		const now = Date.now();
+		const endedSinceCheck = this.loginEndsAt !== undefined && now >= this.loginEndsAt && this.authCheckedAt < this.loginEndsAt;
+		if (endedSinceCheck || now - this.authCheckedAt >= (this.loginExpired ? AUTH_CHECK_EXPIRED_TTL_MS : AUTH_CHECK_TTL_MS)) {
+			this.authCheck ??= this.checkAuthStatus().finally(() => {
+				this.authCheck = undefined;
+			});
+			await this.authCheck;
+		}
+		return !this.loginExpired;
+	}
+
+	private async checkAuthStatus(): Promise<void> {
+		const executable = this.resolveExecutable();
+		if (!executable) {
+			return;
+		}
+		const read = async (): Promise<ClaudeAuthStatus | undefined> => {
+			try {
+				return await (this.dependencies.readAuthStatus?.() ?? readClaudeAuthStatus(executable, undefined, this.authEnv()));
+			} catch {
+				return undefined;
+			}
+		};
+		let status = await read();
+		if (status?.loggedIn === false && !this.loginExpired) {
+			// The CLI renews a login by rewriting its files; one "no" can be that moment.
+			await new Promise(resolve => setTimeout(resolve, this.dependencies.loginRecheckDelayMs ?? LOGIN_RECHECK_DELAY_MS));
+			status = await read();
+		}
+		this.authCheckedAt = Date.now();
+		if (!status) {
+			// An old runtime or a timeout says nothing about the login: keep the last answer.
+			return;
+		}
+		this.loginEndsAt = status.loggedIn ? status.loginExpiresAt : undefined;
+		const expired = !status.loggedIn;
+		if (expired !== this.loginExpired) {
+			this.loginExpired = expired;
+			this.logSink?.log(expired ? "claude.login.expired" : "claude.login.renewed", { account: this.account.id || "default" });
+			this.modelChanges.fire();
+		}
+	}
+
+	/** A clear error for a turn that failed because the login ended; undefined for every other failure. */
+	private async signInExpiredError(error: unknown): Promise<Error | undefined> {
+		if (!isClaudeSignInFailure(error)) {
+			return undefined;
+		}
+		this.authCheckedAt = 0;
+		if (await this.confirmLoginActive()) {
+			return undefined;
+		}
+		this.toStatus("signedOut");
+		return new Error(`The ${this.label} sign-in expired. Open the model picker, choose "Sign in to ${this.label}", then send the message again.`, { cause: error });
+	}
+
+	/**
+	 * The Claude CLI rewrites its credential and state files while it runs, so after a seen login one
+	 * negative read is checked again before the account and its models disappear from the picker;
+	 * concurrent callers share that check.
+	 */
+	private confirmLoginFiles(): Promise<boolean> {
 		const first = this.readLogin();
 		if (first.signedIn) {
 			this.loginSeen = true;

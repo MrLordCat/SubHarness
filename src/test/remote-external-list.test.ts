@@ -18,14 +18,15 @@ function project(ref: string, extra: Partial<RemoteProject> = {}): RemoteProject
 function sample(): RemoteMachine[] {
 	return [{
 		deviceId: "device", name: "Box", online: true, projects: [
-			project("a/b", { project: "Live", about: "private-about", chats: [
+			project("a/b", { project: "Live", about: "private-about", features: ["chat.manage"], chats: [
 				{ id: "c", title: "Older", state: "running", updatedAt: 1 },
-				{ id: "new", title: "Newer", state: "approval", updatedAt: 3, preview: { role: "user", text: "Preview" } },
+				{ id: "new", title: "⇄ Newer", state: "approval", updatedAt: 3, preview: { role: "user", text: "Preview" }, task: { from: "Other project" } },
 			] }),
-			project("a", { project: "Offline", online: false, chats: [
+			project("a", { project: "Offline", online: false, features: ["chat.manage"], chats: [
 				{ id: "b/c", title: "Archived", state: "question", updatedAt: 2 },
 			] }),
-			project("incompatible", { compatible: false, chats: [{ id: "blocked", title: "", state: "idle", updatedAt: 0 }] }),
+			project("incompatible", { compatible: false, features: ["chat.manage"], chats: [{ id: "blocked", title: "", state: "idle", updatedAt: 0 }] }),
+			project("old", { project: "Old" }),
 		],
 	}];
 }
@@ -45,7 +46,12 @@ suite("Remote external list bridge", () => {
 		assert.strictEqual(result.machines.length, 1, "a mixed live/offline machine is not duplicated");
 		const projects = result.machines[0].projects;
 		const live = projects.find(item => item.name === "Live")!;
-		assert.deepStrictEqual(live.chats.map(chat => chat.title), ["Newer", "Older"]);
+		assert.deepStrictEqual(live.chats.map(chat => chat.title), ["⇄ Newer", "Older"]);
+		assert.strictEqual(live.canManageChats, true);
+		assert.deepStrictEqual(live.chats[0].task, { from: "Other project" });
+		assert.strictEqual(projects.find(item => item.name === "Offline")?.canManageChats, false);
+		assert.strictEqual(projects.find(item => item.name === "incompatible")?.canManageChats, false);
+		assert.strictEqual(projects.find(item => item.name === "Old")?.canManageChats, false);
 		assert.deepStrictEqual(live.chats[0].preview, { role: "user", text: "Preview" });
 		assert.strictEqual(live.chats[0].state, "approval");
 		assert.strictEqual(live.chats[0].updatedAt, 3);
@@ -64,7 +70,11 @@ suite("Remote external list bridge", () => {
 		const machines = sample();
 		assert.deepStrictEqual(findChat(machines, chatHandle("a", "b/c")), { ref: "a", chatId: "b/c", title: "Archived" });
 		assert.strictEqual(findChat(machines, chatHandle("incompatible", "blocked")), undefined);
+		assert.deepStrictEqual(findChat(machines, chatHandle("incompatible", "blocked"), true), { ref: "incompatible", chatId: "blocked", title: "" }, "management reports the version error for a known online project");
 		assert.strictEqual(findChat(machines, "made-up"), undefined);
+		assert.strictEqual(findChat(machines, "made-up", true), undefined);
+		assert.strictEqual(findChat(machines, chatHandle("a", "b/c"), true), undefined, "management requires an online project");
+		assert.deepStrictEqual(findChat(machines, chatHandle("a/b", "c"), true), { ref: "a/b", chatId: "c", title: "Older" });
 		assert.deepStrictEqual(findNewChatProject(machines, projectHandle("a/b")), { ref: "a/b", create: true, title: "New chat" });
 		assert.strictEqual(findNewChatProject(machines, projectHandle("a")), undefined);
 		assert.strictEqual(findNewChatProject(machines, projectHandle("incompatible")), undefined);
@@ -105,6 +115,8 @@ suite("Remote external list bridge", () => {
 		assert.deepStrictEqual(seen, ["starting"]);
 		assert.strictEqual(bridge.openChat("x"), false);
 		assert.strictEqual(await bridge.refresh(), false);
+		assert.deepStrictEqual(await bridge.renameChat("x", "Title"), { ok: false, reason: "The chat list is not ready." });
+		assert.deepStrictEqual(await bridge.deleteChat("x"), { ok: false, reason: "The chat list is not ready." });
 		bridge.update(snapshot());
 		assert.deepStrictEqual(seen, ["starting", "empty"]);
 		assert.strictEqual(bridge.getSnapshot().machines.length, 1);
@@ -122,16 +134,20 @@ suite("Remote external list bridge", () => {
 		bridge.setActions({
 			openChat: id => { calls.push(id); return true; },
 			createChat: id => { calls.push(id); return true; },
+			renameChat: async (id, title) => { calls.push(`${id}:${title}`); return { ok: true }; },
+			deleteChat: async id => { calls.push(id); return { ok: false, reason: "This chat is not in the list any more." }; },
 			closeChat: () => { calls.push("close"); return true; },
 			refresh: async () => { calls.push("refresh"); return true; },
 			linkDevice: () => { calls.push("link"); return true; },
 		});
 		assert.ok(bridge.openChat("chat"));
 		assert.ok(bridge.createChat("project"));
+		assert.deepStrictEqual(await bridge.renameChat("chat", "Name"), { ok: true });
+		assert.deepStrictEqual(await bridge.deleteChat("missing"), { ok: false, reason: "This chat is not in the list any more." });
 		assert.ok(bridge.closeChat());
 		assert.ok(await bridge.refresh());
 		assert.ok(bridge.linkDevice());
-		assert.deepStrictEqual(calls, ["chat", "project", "close", "refresh", "link"]);
+		assert.deepStrictEqual(calls, ["chat", "project", "chat:Name", "missing", "close", "refresh", "link"]);
 		bridge.setActions(undefined);
 		assert.strictEqual(bridge.closeChat(), false);
 	});

@@ -1,5 +1,40 @@
 # Changelog
 
+## 2.4.1 - 2026-12-30
+
+- Fixed: a Claude account whose sign-in had reached its time limit still
+  counted as signed in, because its files stay on disk: its models failed and
+  its limits silently disappeared. The extension now asks `claude auth status`,
+  moves subagents to another account and offers a new sign-in.
+- Added: the limits popup lists accounts without a working sign-in with a
+  **Sign in** button, and says when a Claude sign-in ends within a day.
+- Fixed: parallel tool calls of Codex, in the chat and in subagents, arrived a
+  few milliseconds apart and were split: the first ran alone while the others
+  waited for its result. They run together now.
+- Added: subagents summarize their earlier work, as the chat does, when they
+  fill 75% of the model's context, between tasks and during a long run. Until
+  now only old tool results were replaced with stubs.
+- Fixed: an open subagent was turned away with “context is nearly full” when
+  its context was not half full: an estimate about twice as high as the real
+  token count was compared with the model's window.
+- Fixed: a task in another project's chat was reported as finished, with an
+  empty report, as soon as the user there wrote in that chat, although the work
+  went on. The report now comes when the task is really done, and a message that
+  goes out before a waiting task is no longer taken for the task.
+- Fixed: starring a model in the picker scrolled the list back to the selected
+  model, and starring the very first one switched the view.
+- Added: rename and delete shared chats from Remote, in the open chat and in
+  the chat list. The page asks before it deletes; the window of the project has
+  to be open and on 2.4.1.
+- Changed: chats that other projects' agents started (⇄) are folded into one
+  row, **Tasks from other projects**, at the end of the chat list, in VS Code
+  and in Remote. The row opens by itself when such a chat waits for you.
+- Fixed: the last message shown in the Remote chat list was the beginning of a
+  long answer; it is now the text after the last tool call, without service
+  notes. Long task titles are cut at a word and end with “…”.
+- Added: a site that embeds Remote with its own chat list gets `renameChat`,
+  `deleteChat`, `canManageChats` and the project a task chat came from.
+
 ## 2.4.0 - 2026-12-28
 
 - Fixed: shared memory lost entries when two VS Code windows were open. Each

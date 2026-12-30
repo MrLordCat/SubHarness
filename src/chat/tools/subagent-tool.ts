@@ -53,6 +53,29 @@ function stringField(input: Record<string, unknown>, key: string): string {
 	return typeof value === "string" ? value.trim() : "";
 }
 
+const DESCRIPTION_MAX_LENGTH = 60;
+// Cutting at a space this early would leave a fragment of one word or less, so the cut is hard there.
+const DESCRIPTION_MIN_SPACE = 30;
+
+/** The first non-empty prompt line with collapsed whitespace, cut at a word boundary to fit a title. */
+export function promptDescription(prompt: string): string {
+	const line = prompt.split(/\r\n|\n|\r/).find(value => value.trim().length > 0) ?? "";
+	const text = line.replace(/\s+/gu, " ").trim();
+	if (text.length <= DESCRIPTION_MAX_LENGTH) {
+		return text;
+	}
+	// The ellipsis takes one character; never cut a surrogate pair in half.
+	let end = DESCRIPTION_MAX_LENGTH - 1;
+	const lastCode = text.charCodeAt(end - 1);
+	if (lastCode >= 0xd800 && lastCode <= 0xdbff) {
+		end -= 1;
+	}
+	const prefix = text.slice(0, end);
+	const space = prefix.lastIndexOf(" ");
+	const cut = space >= DESCRIPTION_MIN_SPACE ? space : end;
+	return `${prefix.slice(0, cut).trimEnd()}…`;
+}
+
 /** "DeepSeek Flash", "deepseek-flash" and "deepseek-flash (DeepSeek)" all become "deepseekflash". */
 function modelKey(value: string): string {
 	return (value.split("::").at(-1) ?? value).toLowerCase().replace(/\([^)]*\)/g, "").replace(/[^a-z0-9]/g, "");
@@ -95,7 +118,7 @@ export function parseSubagentInput(input: unknown, models: readonly SubagentMode
 		}
 		// The model belongs to the other window; that side checks it.
 		return {
-			description: stringField(record, "description") || prompt.split("\n")[0].slice(0, 60), prompt, project, remoteModel: stringField(record, "model"),
+			description: stringField(record, "description") || promptDescription(prompt), prompt, project, remoteModel: stringField(record, "model"),
 			...(chat ? { chat } : {}),
 			...(record.keepOpen === true ? { keepOpen: true } : {}), ...(record.background === true ? { background: true } : {}),
 			...(files.length > 0 ? { files: (files as string[]).map(file => file.trim()) } : {}),
@@ -115,7 +138,7 @@ export function parseSubagentInput(input: unknown, models: readonly SubagentMode
 		}
 		throw new Error(`Unknown subagent model ${JSON.stringify(wanted)}. Use one of: ${quotedLabels(models)}.`);
 	}
-	return { description: stringField(record, "description") || prompt.split("\n")[0].slice(0, 60), prompt, model, ...(record.keepOpen === true ? { keepOpen: true } : {}), ...(record.background === true ? { background: true } : {}) };
+	return { description: stringField(record, "description") || promptDescription(prompt), prompt, model, ...(record.keepOpen === true ? { keepOpen: true } : {}), ...(record.background === true ? { background: true } : {}) };
 }
 
 /** Creates the tool that closes an open subagent. */

@@ -95,6 +95,10 @@ const UPDATE_INTERVAL_MS = 250;
 /** The accept timeout the receiving window uses is 10 min; this one is a little longer. */
 const DEFAULT_ACCEPT_TIMEOUT_MS = 12 * 60_000;
 const DEFAULT_OFFLINE_GRACE_MS = 5 * 60_000;
+/** A turn cut short for a queued message is followed by the next one at once; without one for this long the task is over. */
+const RESUME_GRACE_MS = 30_000;
+/** How a chat hands itself the reports of its background subagents: a queued message the user did not write. */
+const BACKGROUND_REPORTS_PREFIX = "Background subagent reports:";
 /** How often the follow loop rechecks the view, the clock and the token. */
 const TICK_MS = 50;
 
@@ -146,6 +150,21 @@ interface FollowState {
 	 * follow-up's chat reports its previous turn as idle before the new task even arrives.
 	 */
 	requiredUsers?: number;
+	/**
+	 * The task's own message, once it is in the chat: the task runs from there. What the user writes in that chat
+	 * later does not move the start of the task's answer.
+	 */
+	taskMessageId?: string;
+	/** The task's message was taken out of the chat (edited or retried there): the next one stands in for it. */
+	taskRewritten?: boolean;
+	/** The messages of the first init: the same task may have been sent to this chat before. */
+	earlier?: ReadonlySet<string>;
+	/** Texts waiting in the chat's queue. */
+	queued: readonly string[];
+	/** When the task's turn gave way to a queued message; cleared once the next turn runs. */
+	yieldedAt?: number;
+	/** The user wrote in the chat while the task ran there. */
+	interrupted?: boolean;
 }
 
 interface FollowContext {
@@ -623,7 +642,7 @@ export class RemoteTaskRunner implements RemoteSubagentRunner, vscode.Disposable
 			messages: [], turnUser: -1, assistantSeen: false, runningSeen: false, finished: false,
 			// A new task's chat holds the task from its start, whichever init this side sees first.
 			...(context.followUp || context.existing ? {} : { requiredUsers: 1 }),
-			approvals: new Map(), questions: new Map(),
+			approvals: new Map(), questions: new Map(), queued: [],
 			...(context.followUp && view.chatId ? { chatId: view.chatId } : {}),
 		};
 		let finished = false;
@@ -672,6 +691,10 @@ export class RemoteTaskRunner implements RemoteSubagentRunner, vscode.Disposable
 				if (token.isCancellationRequested) {
 					await this.stop(view, state, context);
 					throw new vscode.CancellationError();
+				}
+				if (state.yieldedAt !== undefined && view.state === "online" && this.now() - state.yieldedAt > RESUME_GRACE_MS) {
+					// The queued message was taken back or could not be sent: nothing goes on there.
+					state.finished = true;
 				}
 				if (state.finished || state.asked) {
 					break;
@@ -766,10 +789,14 @@ export class RemoteTaskRunner implements RemoteSubagentRunner, vscode.Disposable
 				state.changes = message.changes;
 				state.approvals = new Map(message.approvals.map(request => [request.id, request.title]));
 				state.questions = new Map((message.questions ?? []).map(request => [request.id, request]));
-				state.turnUser = lastUserIndex(state.messages);
+				state.queued = (message.queued ?? []).map(item => item.text);
+				state.earlier ??= new Set(state.messages.map(item => item.id));
+				state.taskMessageId ??= taskMessageIn(state, context);
+				state.turnUser = taskIndex(state);
 				state.assistantSeen = hasAssistantAfter(state.messages, state.turnUser);
 				if (message.run.running) {
 					state.runningSeen = true;
+					state.yieldedAt = undefined;
 				}
 				state.chatId ??= message.session.id;
 				if ((context.collect || context.answer) && !message.run.running && state.turnUser >= 0 && state.assistantSeen) {
@@ -779,6 +806,10 @@ export class RemoteTaskRunner implements RemoteSubagentRunner, vscode.Disposable
 				break;
 			}
 			case "messageAdded": {
+				if (state.finished) {
+					// The chat's next turn, which is not this task's.
+					break;
+				}
 				const added = copyMessage(message.message);
 				const index = state.messages.findIndex(item => item.id === added.id);
 				if (index >= 0) {
@@ -787,12 +818,18 @@ export class RemoteTaskRunner implements RemoteSubagentRunner, vscode.Disposable
 					state.messages.push(added);
 				}
 				const at = index >= 0 ? index : state.messages.length - 1;
-				if (added.role === "user") {
+				if (added.role === "user" && state.taskMessageId !== undefined) {
+					// The task goes on after what the user added there, or after its background subagents' reports.
+					if (added.id !== state.taskMessageId && !messageText(added).startsWith(BACKGROUND_REPORTS_PREFIX)) {
+						state.interrupted = true;
+					}
+				} else if (added.role === "user") {
 					// A new task in the chat: its turn starts after this message.
 					state.turnUser = at;
 					state.assistantSeen = false;
 					state.runningSeen = false;
-					if (context.existing && state.baseline === undefined && userCount(state.messages) >= (state.requiredUsers ?? 1)) {
+					state.taskMessageId = taskMessageIn(state, context);
+					if (context.existing && state.baseline === undefined && state.taskMessageId !== undefined) {
 						// What the chat had changed before; the report names only what this turn adds.
 						state.baseline = changeSignatures(state.changes);
 					}
@@ -827,7 +864,11 @@ export class RemoteTaskRunner implements RemoteSubagentRunner, vscode.Disposable
 				const index = state.messages.findIndex(item => item.id === message.messageId);
 				if (index >= 0) {
 					state.messages.splice(index);
-					state.turnUser = lastUserIndex(state.messages);
+					if (state.taskMessageId !== undefined && !state.messages.some(item => item.id === state.taskMessageId)) {
+						state.taskMessageId = undefined;
+						state.taskRewritten = true;
+					}
+					state.turnUser = taskIndex(state);
 					state.assistantSeen = hasAssistantAfter(state.messages, state.turnUser);
 				}
 				break;
@@ -835,11 +876,22 @@ export class RemoteTaskRunner implements RemoteSubagentRunner, vscode.Disposable
 			case "run": {
 				if (message.run.running) {
 					state.runningSeen = true;
-				} else if (state.turnUser >= 0 && (state.runningSeen || state.assistantSeen) && userCount(state.messages) >= (state.requiredUsers ?? 1)) {
-					state.finished = true;
+					state.yieldedAt = undefined;
+				} else if (state.turnUser >= 0 && (state.runningSeen || state.assistantSeen) && state.taskMessageId !== undefined) {
+					if (goesOn(state)) {
+						state.yieldedAt = this.now();
+						state.runningSeen = false;
+						state.assistantSeen = false;
+						this.log("remote.tasks.yielded", {});
+					} else {
+						state.finished = true;
+					}
 				}
 				break;
 			}
+			case "queued":
+				state.queued = message.queued.map(item => item.text);
+				break;
 			case "changes":
 				state.changes = message.changes;
 				break;
@@ -906,7 +958,7 @@ export class RemoteTaskRunner implements RemoteSubagentRunner, vscode.Disposable
 		if (view.state !== "online") {
 			return;
 		}
-		const waiting = context.existing !== undefined && context.taskId !== undefined && userCount(state.messages) < (state.requiredUsers ?? 1);
+		const waiting = context.existing !== undefined && context.taskId !== undefined && state.taskMessageId === undefined;
 		await view.command(waiting ? { type: "removeQueued", id: context.taskId! } : { type: "stop" }).catch(() => undefined);
 	}
 
@@ -919,7 +971,7 @@ export class RemoteTaskRunner implements RemoteSubagentRunner, vscode.Disposable
 		if (state.offlineNotice) {
 			steps.push({ kind: "notice", level: "warning", text: state.offlineNotice });
 		}
-		if (!final && context.existing && state.onlineAt !== undefined && state.requiredUsers !== undefined && userCount(state.messages) < state.requiredUsers) {
+		if (!final && context.existing && state.onlineAt !== undefined && state.requiredUsers !== undefined && state.taskMessageId === undefined) {
 			steps.push({ kind: "notice", level: "info", text: `Queued in chat "${cut(context.existing.title, MAX_WAITING_TITLE_CHARS)}" of project "${context.project.project}"; it starts when that chat's current turn ends.` });
 		}
 		if (state.asked) {
@@ -930,22 +982,11 @@ export class RemoteTaskRunner implements RemoteSubagentRunner, vscode.Disposable
 		return steps.slice(-MAX_STEPS);
 	}
 
-	/** The turn's text after its last tool call, then changed files and where the chat lives. */
+	/** The text after the last tool call of each answer to the task, then changed files and where the chat lives. */
 	private report(state: FollowState, context: FollowContext, openId: string | undefined, received: readonly string[] = []): string {
-		const parts = state.messages.slice(state.turnUser + 1)
-			.filter(message => message.role === "assistant")
-			.flatMap(message => message.parts);
-		let lastTool = -1;
-		for (let index = 0; index < parts.length; index++) {
-			if (parts[index].kind === "toolCall") {
-				lastTool = index;
-			}
-		}
-		const text = parts.slice(lastTool + 1)
-			.filter((part): part is Extract<ChatPart, { kind: "text" }> => part.kind === "text")
-			.map(part => part.text)
-			.join("")
-			.trim();
+		const answers = state.messages.slice(state.turnUser + 1).filter(message => message.role === "assistant");
+		const parts = answers.flatMap(message => message.parts);
+		const text = answers.map(message => closingText(message.parts)).filter(Boolean).join("\n\n");
 		const baseline = state.baseline;
 		const signatures = changeSignatures(state.changes);
 		const files = (state.changes?.files ?? []).filter(file => !baseline || baseline.get(file.id) !== signatures.get(file.id)).map(file => file.path);
@@ -954,6 +995,7 @@ export class RemoteTaskRunner implements RemoteSubagentRunner, vscode.Disposable
 			text || fallbackReport(parts),
 			...(files.length > 0 ? [`Changed files: ${files.join(", ")}`] : []),
 			...(received.length > 0 ? [`Files sent back, saved here: ${received.join(", ")}`] : []),
+			...(state.interrupted ? ["[The user wrote in that chat while the task ran, so its last answer may be about their message too.]"] : []),
 			`[Ran in project "${context.project.project}" on ${context.project.machine} as chat "${title}"; the chat stays there.]`,
 		];
 		if (openId) {
@@ -1134,7 +1176,51 @@ function changeSignatures(changes: ChatChangeSet | undefined): Map<string, strin
 
 /** The message is in this task's turn: after the task's user message, once that has arrived. */
 function inTaskTurn(state: FollowState, messageId: string): boolean {
-	return userCount(state.messages) >= (state.requiredUsers ?? 1) && state.messages.findIndex(message => message.id === messageId) > state.turnUser;
+	return state.taskMessageId !== undefined && state.messages.findIndex(message => message.id === messageId) > state.turnUser;
+}
+
+function messageText(message: ChatMessage): string {
+	return message.parts.flatMap(part => part.kind === "text" ? [part.text] : []).join("");
+}
+
+/**
+ * The id of the task's own message, once the chat holds it. In the user's own chat another message can go first while
+ * the task waits, so there the message has to carry the task's prompt or id.
+ */
+function taskMessageIn(state: FollowState, context: FollowContext): string | undefined {
+	if (context.existing && !context.collect && !context.answer && !state.taskRewritten) {
+		const prompt = context.prompt.trim();
+		return state.messages.findLast(message => {
+			const text = message.role === "user" ? messageText(message) : "";
+			return (context.taskId !== undefined && text.includes(context.taskId))
+				|| (prompt !== "" && !state.earlier?.has(message.id) && text.includes(prompt));
+		})?.id;
+	}
+	return userCount(state.messages) >= (state.requiredUsers ?? 1) ? state.messages[lastUserIndex(state.messages)]?.id : undefined;
+}
+
+/** Where the task's turn starts: its own message, or the newest user message until that one is in the chat. */
+function taskIndex(state: FollowState): number {
+	const own = state.taskMessageId === undefined ? -1 : state.messages.findIndex(message => message.id === state.taskMessageId);
+	return own >= 0 ? own : lastUserIndex(state.messages);
+}
+
+/** The text after an answer's last tool call; empty for a turn cut short after a tool round. */
+function closingText(parts: readonly ChatPart[]): string {
+	const lastTool = parts.findLastIndex(part => part.kind === "toolCall");
+	return parts.slice(lastTool + 1).flatMap(part => part.kind === "text" ? [part.text] : []).join("").trim();
+}
+
+/**
+ * The turn that just ended is not the end of the task: it gave way to a queued message after a tool round, or its
+ * background subagents' reports are queued. A turn that ended with its report is done, whatever the user sent next.
+ */
+function goesOn(state: FollowState): boolean {
+	if (state.queued.length === 0) {
+		return false;
+	}
+	const answer = state.messages.findLast((message, index) => index > state.turnUser && message.role === "assistant");
+	return state.queued.some(text => text.startsWith(BACKGROUND_REPORTS_PREFIX)) || !answer || closingText(answer.parts) === "";
 }
 
 function seconds(ms: number): string {

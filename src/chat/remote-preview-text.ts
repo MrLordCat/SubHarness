@@ -1,5 +1,5 @@
 import { INTERRUPTED_NOTICE } from "./retry-digest";
-import type { ChatMessage } from "./shared/protocol";
+import type { ChatMessage, ChatPart } from "./shared/protocol";
 
 const MAX_PREVIEW_CHARACTERS = 140;
 const INLINE_CODE_DELIMITER = String.fromCharCode(96);
@@ -300,6 +300,35 @@ function stripInlineMarkdown(text: string): string {
 	return result.replace(markers, (match, index: string) => codeSpans[Number(index)] ?? match);
 }
 
+const TOOL_CALL_GUARD_LINE = /^[ \t]*\[tool call guard\]/;
+
+/** The bridge notes a call guard for the model, not for people; previews drop those lines before cleaning. */
+function withoutToolCallGuardLines(text: string): string {
+	return text.split(/\r\n|\n|\r/).filter(line => !TOOL_CALL_GUARD_LINE.test(line)).join("\n");
+}
+
+function cleanPreviewText(text: string): string {
+	return stripInlineMarkdown(stripBlockMarkup(stripCodeBlocks(text)))
+		.replace(/\s+/gu, " ")
+		.trim();
+}
+
+/** An assistant answer ends with the text after its last tool call; earlier blocks are narration around the calls. */
+function assistantTextBlocks(parts: readonly ChatPart[]): string[] {
+	const blocks: string[] = [];
+	let texts: string[] = [];
+	for (const part of parts) {
+		if (part.kind === "toolCall") {
+			blocks.push(texts.join("\n"));
+			texts = [];
+		} else if (part.kind === "text") {
+			texts.push(part.text);
+		}
+	}
+	blocks.push(texts.join("\n"));
+	return blocks;
+}
+
 /** Builds a one-line preview from the newest completed message that is safe to show remotely. */
 export function buildRemotePreview(
 	messages: readonly ChatMessage[],
@@ -323,13 +352,17 @@ export function buildRemotePreview(
 		return undefined;
 	}
 
-	const source = selected.parts
-		.filter(part => part.kind === "text")
-		.map(part => part.text)
-		.join("\n");
-	const cleaned = stripInlineMarkdown(stripBlockMarkup(stripCodeBlocks(source)))
-		.replace(/\s+/gu, " ")
-		.trim();
+	const blocks = selected.role === "assistant"
+		? assistantTextBlocks(selected.parts).map(withoutToolCallGuardLines)
+		: [selected.parts.filter(part => part.kind === "text").map(part => part.text).join("\n")];
+	let cleaned = "";
+	// The newest block is the answer; earlier ones are narration around tool calls, used when it has no text.
+	for (let index = blocks.length - 1; index >= 0; index--) {
+		cleaned = cleanPreviewText(blocks[index] ?? "");
+		if (cleaned) {
+			break;
+		}
+	}
 	if (!cleaned) {
 		return undefined;
 	}

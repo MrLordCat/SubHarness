@@ -1180,6 +1180,37 @@ suite("Codex subscription provider", () => {
 		stops.dispose();
 	});
 
+	test("batches parallel calls that the app-server sends a few milliseconds apart", async () => {
+		const notifications = new vscode.EventEmitter<CodexServerNotification>();
+		const stops = new vscode.EventEmitter<Error>();
+		const fakeClient = {
+			onNotification: notifications.event,
+			onDidStop: stops.event,
+			request: async (method: string) => method === "turn/start"
+				? { turn: { id: "turn-spread", status: "inProgress" } }
+				: {},
+		} as unknown as CodexAppServerClient;
+		const bridge = new CodexTurnBridge(fakeClient, "thread-spread");
+		const parts: vscode.LanguageModelResponsePart[] = [];
+		const tokenSource = new vscode.CancellationTokenSource();
+		const boundary = bridge.start(
+			{ threadId: "thread-spread", input: [] },
+			{ report: part => parts.push(part) },
+			tokenSource.token
+		);
+		for (const callId of ["call-a", "call-b", "call-c"]) {
+			void bridge.delegate({ callId, tool: "read_file", input: { path: callId } });
+			await new Promise<void>(resolve => setTimeout(resolve, 5));
+		}
+		assert.strictEqual((await boundary).kind, "delegated");
+		assert.deepStrictEqual(bridge.reportedCalls.map(call => call.callId), ["call-a", "call-b", "call-c"], "no call waits for the first one's result");
+		assert.strictEqual(parts.filter(part => part instanceof vscode.LanguageModelToolCallPart).length, 3);
+		bridge.dispose();
+		tokenSource.dispose();
+		notifications.dispose();
+		stops.dispose();
+	});
+
 	test("the interrupted turn's late turn/completed does not end the next turn on the thread", async () => {
 		const notifications = new vscode.EventEmitter<CodexServerNotification>();
 		const stops = new vscode.EventEmitter<Error>();

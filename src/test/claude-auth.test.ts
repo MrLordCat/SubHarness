@@ -1,5 +1,5 @@
 import * as assert from "node:assert";
-import { describeClaudeAuth, parseClaudeAuthStatus, readClaudeAuthStatus, signOutClaudeCli, type ClaudeAuthCommandResult, type ClaudeAuthRunner } from "../claude/auth";
+import { describeClaudeAuth, isClaudeSignInFailure, parseClaudeAuthStatus, readClaudeAuthStatus, signOutClaudeCli, type ClaudeAuthCommandResult, type ClaudeAuthRunner } from "../claude/auth";
 
 interface FakeRunner {
 	run: ClaudeAuthRunner;
@@ -39,6 +39,19 @@ suite("Claude auth", () => {
 	test("trims fields and drops blank ones", () => {
 		const output = JSON.stringify({ loggedIn: true, authMethod: " claude.ai ", subscriptionType: "  ", apiProvider: 7 });
 		assert.deepStrictEqual(parseClaudeAuthStatus(output), { loggedIn: true, authMethod: "claude.ai" });
+	});
+
+	test("reads when the login ends and skips a date it cannot parse", () => {
+		assert.deepStrictEqual(parseClaudeAuthStatus("{\"loggedIn\":true,\"loginExpiresAt\":\"2026-12-30T13:42:51.037Z\"}"), { loggedIn: true, loginExpiresAt: Date.UTC(2026, 11, 30, 13, 42, 51, 37) });
+		assert.deepStrictEqual(parseClaudeAuthStatus("{\"loggedIn\":false,\"loginExpiresAt\":null}"), { loggedIn: false });
+		assert.deepStrictEqual(parseClaudeAuthStatus("{\"loggedIn\":true,\"loginExpiresAt\":\"soon\"}"), { loggedIn: true });
+	});
+
+	test("tells a sign-in failure from other errors", () => {
+		assert.ok(isClaudeSignInFailure(new Error("Claude API error: Failed to authenticate: this login reached its time limit and cannot be renewed. Run `claude auth login` to sign in again")));
+		assert.ok(isClaudeSignInFailure("Claude API error: authentication_failed"));
+		assert.ok(!isClaudeSignInFailure(new Error("Claude API error: rate_limit")));
+		assert.ok(!isClaudeSignInFailure(undefined));
 	});
 
 	test("rejects output without a status object", () => {

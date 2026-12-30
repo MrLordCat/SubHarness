@@ -67,11 +67,15 @@ export function ModelPicker({ models, selectedModelId, quota, onRefreshQuota, on
 	const [query, setQuery] = useState("");
 	const [highlight, setHighlight] = useState(0);
 	const [showAll, setShowAll] = useState(false);
+	const [scrollRequest, setScrollRequest] = useState(0);
 	const wrapperRef = useRef<HTMLDivElement>(null);
 	const triggerRef = useRef<HTMLButtonElement>(null);
 	const searchRef = useRef<HTMLInputElement>(null);
 	const popupRef = useRef<HTMLDivElement>(null);
+	/** The model the highlight follows when a new model or favorites list changes the rows under it. */
+	const highlightIdRef = useRef<string | undefined>(undefined);
 	const close = useCallback(() => setOpen(false), []);
+	const requestScroll = useCallback(() => setScrollRequest(value => value + 1), []);
 	const closeAndFocus = useCallback(() => {
 		setOpen(false);
 		triggerRef.current?.focus();
@@ -114,20 +118,39 @@ export function ModelPicker({ models, selectedModelId, quota, onRefreshQuota, on
 		}
 	}, [open]);
 
+	// Scroll on explicit navigation only: a new models or favorites list must not pull the open list back.
 	useEffect(() => {
-		if (open && active) {
-			document.getElementById(optionId(highlight))?.scrollIntoView({ block: "nearest" });
+		if (!open || scrollRequest === 0) {
+			return;
 		}
-	}, [open, active, highlight]);
+		document.getElementById(optionId(highlight))?.scrollIntoView({ block: "nearest" });
+	}, [scrollRequest]);
+
+	// A new list replaces every model object; keep the highlight on the same model, clamping it if that model is gone.
+	useEffect(() => {
+		if (!open) {
+			return;
+		}
+		const wantedId = highlightIdRef.current;
+		const found = wantedId === undefined ? -1 : flat.findIndex(model => model.id === wantedId);
+		const next = found >= 0 ? found : Math.min(highlight, Math.max(flat.length - 1, 0));
+		highlightIdRef.current = flat[next]?.id;
+		if (next !== highlight) {
+			setHighlight(next);
+		}
+	}, [flat]);
 
 	const openPopup = () => {
 		const entries = visibleGroups(models, "", favoritesOnly).flatMap(group => group.models.map(entry => entry.model));
 		const selectedIndex = entries.findIndex(model => model.id === selectedModelId);
+		const index = selectedIndex >= 0 ? selectedIndex : 0;
+		highlightIdRef.current = entries[index]?.id;
 		setQuery("");
 		setShowAll(false);
-		setHighlight(selectedIndex >= 0 ? selectedIndex : 0);
+		setHighlight(index);
 		setPlacement(popupPlacement(triggerRef.current));
 		setOpen(true);
+		requestScroll();
 		onRefreshQuota?.();
 	};
 
@@ -141,9 +164,26 @@ export function ModelPicker({ models, selectedModelId, quota, onRefreshQuota, on
 	const switchView = (next: boolean) => {
 		const entries = visibleGroups(models, "", next ? undefined : favoritesOnly).flatMap(group => group.models.map(entry => entry.model));
 		const selectedIndex = entries.findIndex(model => model.id === selectedModelId);
+		const index = selectedIndex >= 0 ? selectedIndex : 0;
+		highlightIdRef.current = entries[index]?.id;
 		setShowAll(next);
-		setHighlight(selectedIndex >= 0 ? selectedIndex : 0);
+		setHighlight(index);
+		requestScroll();
 		focusKeys();
+	};
+
+	/**
+	 * Stars or unstars a model. Starring the first one makes the favorites view appear, so the list stays on All
+	 * instead of suddenly shrinking while it is open.
+	 */
+	const toggleFavorite = (modelId: string, favorite: boolean) => {
+		if (!onSetFavorite) {
+			return;
+		}
+		if (favorite && !favoritesOnly) {
+			setShowAll(true);
+		}
+		onSetFavorite(modelId, favorite);
 	};
 
 	const choose = (modelId: string) => {
@@ -153,13 +193,29 @@ export function ModelPicker({ models, selectedModelId, quota, onRefreshQuota, on
 	};
 
 	const moveHighlight = (delta: number) => {
-		setHighlight(current => {
-			if (flat.length === 0) {
-				return 0;
-			}
-			const base = Math.min(Math.max(current, 0), flat.length - 1);
-			return (base + delta + flat.length) % flat.length;
-		});
+		if (flat.length === 0) {
+			highlightIdRef.current = undefined;
+			setHighlight(0);
+			return;
+		}
+		const base = Math.min(Math.max(highlight, 0), flat.length - 1);
+		const next = (base + delta + flat.length) % flat.length;
+		highlightIdRef.current = flat[next]?.id;
+		setHighlight(next);
+		requestScroll();
+	};
+
+	/** Filters by a new search text; keeps the same model highlighted when it still matches. */
+	const updateQuery = (value: string) => {
+		const entries = visibleGroups(models, value, !showAll && !value ? favoritesOnly : undefined)
+			.flatMap(group => group.models.map(entry => entry.model));
+		const wantedId = highlightIdRef.current;
+		const found = wantedId === undefined ? -1 : entries.findIndex(model => model.id === wantedId);
+		const next = found >= 0 ? found : Math.min(highlight, Math.max(entries.length - 1, 0));
+		highlightIdRef.current = entries[next]?.id;
+		setQuery(value);
+		setHighlight(next);
+		requestScroll();
 	};
 
 	const onSearchKeyDown = (event: KeyboardEvent) => {
@@ -167,7 +223,7 @@ export function ModelPicker({ models, selectedModelId, quota, onRefreshQuota, on
 			const entry = flat[highlight];
 			if (entry && onSetFavorite) {
 				event.preventDefault();
-				onSetFavorite(entry.id, !favoriteSet.has(entry.id));
+				toggleFavorite(entry.id, !favoriteSet.has(entry.id));
 			}
 			return;
 		}
@@ -254,7 +310,7 @@ export function ModelPicker({ models, selectedModelId, quota, onRefreshQuota, on
 						aria-autocomplete="list"
 						aria-activedescendant={active ? optionId(highlight) : undefined}
 						value={query}
-						onInput={event => setQuery(event.currentTarget.value)}
+						onInput={event => updateQuery(event.currentTarget.value)}
 						onKeyDown={onSearchKeyDown}
 					/>
 					{favoritesOnly && !query ? (
@@ -322,7 +378,7 @@ export function ModelPicker({ models, selectedModelId, quota, onRefreshQuota, on
 												<FavoriteStar
 													name={entry.model.name}
 													favorite={favoriteSet.has(entry.model.id)}
-													onToggle={favorite => onSetFavorite(entry.model.id, favorite)}
+													onToggle={favorite => toggleFavorite(entry.model.id, favorite)}
 												/>
 											) : null}
 											<span class="picker-option-check" aria-hidden="true">{entry.model.id === selectedModelId ? <Icon name="check" /> : null}</span>
@@ -349,7 +405,7 @@ export function ModelPicker({ models, selectedModelId, quota, onRefreshQuota, on
 									>
 										<span class="picker-option-name">{entry.name}</span>
 										{entry.provider ? <span class="picker-option-provider">{entry.provider}</span> : null}
-										<FavoriteStar name={entry.name} favorite={true} onToggle={favorite => onSetFavorite(entry.id, favorite)} />
+										<FavoriteStar name={entry.name} favorite={true} onToggle={favorite => toggleFavorite(entry.id, favorite)} />
 										<span class="picker-option-check" aria-hidden="true"></span>
 									</div>
 								))}

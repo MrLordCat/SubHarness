@@ -1,4 +1,5 @@
 /** Pure display grouping for the Remote client's machine and project list; no DOM, so the tests load it in Node. */
+import { TASK_TITLE_PREFIX } from "../chat/webview/history-groups";
 import type { RemoteMachine, RemoteProject } from "./client-session";
 import type { RemoteChatSummary } from "./protocol";
 
@@ -7,6 +8,31 @@ export interface RemoteListGroups {
 	offline: RemoteMachine[];
 	offlineProjectCount: number;
 	offlineLastSeen?: number;
+}
+
+export interface RemoteTaskGroups {
+	chats: RemoteChatSummary[];
+	tasks: RemoteChatSummary[];
+	status?: "approval" | "question" | "running";
+}
+
+/** Separate task chats without changing either group's order. */
+export function splitRemoteTasks(chats: readonly RemoteChatSummary[]): RemoteTaskGroups {
+	const normal: RemoteChatSummary[] = [];
+	const tasks: RemoteChatSummary[] = [];
+	let status: RemoteTaskGroups["status"];
+	for (const chat of chats) {
+		if (!chat.task && !chat.title.startsWith(TASK_TITLE_PREFIX)) {
+			normal.push(chat);
+			continue;
+		}
+		tasks.push(chat);
+		if (chat.state === "approval" || (chat.state === "question" && status !== "approval")
+			|| (chat.state === "running" && status === undefined)) {
+			status = chat.state;
+		}
+	}
+	return { chats: normal, tasks, ...(status ? { status } : {}) };
 }
 
 // Code-point comparisons make ties independent of the current browser locale and input order.

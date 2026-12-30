@@ -92,7 +92,9 @@ windows come first, their projects by name, each with its newest chats on top;
 a project keeps its place when one of its chats answers. Closed windows
 fold into an **Offline** section that shows when they were last seen; it
 opens by itself while no window is online. A closed project lists its three
-newest chats, and **Show all** the rest.
+newest chats, and **Show all** the rest. Task chats are folded under **Tasks
+from other projects** at the end of each project. Use **⋯** beside a chat in
+the list or in its header to rename or delete it.
 
 While the VS Code window is open, a shared chat is live on the phone:
 
@@ -125,6 +127,8 @@ While the VS Code window is open, a shared chat is live on the phone:
 - approve or deny a command, and answer the agent's questions. An approval
   from the phone counts once: **Always allow** is granted only in VS Code;
 - Keep or Undo changed files, rename the chat, close open subagents;
+- rename or delete a shared chat from the list while its window is open; this
+  needs SubHarness 2.4.1 or later in that window;
 - start a new chat in a project whose window is open (**New chat**).
 
 On a touch screen Enter starts a new line and the Send button sends; with a
@@ -297,6 +301,8 @@ Remote Viewers, Reconnect Remote.
 - Approving a command from the phone runs it on the computer. Only devices you
   linked can do it, each approval counts once, and **Disconnect All Remote
   Viewers**, removing a device or turning Remote off stop it at once.
+- A linked device can rename or delete only chats shared with Remote. Before
+  deletion the page asks for confirmation; VS Code shows no second dialog.
 
 ## Embedding with a host-owned chat list
 
@@ -338,6 +344,15 @@ api?.createChat(project.id);     // only online, compatible projects
 api?.closeChat();
 await api?.refresh();           // reload the catalog
 api?.linkDevice();              // opens the client's comparison/linking screen
+
+if (project.canManageChats && api && typeof api.renameChat === "function") {
+  const result = await api.renameChat(chat.id, newTitle);
+  if (!result.ok) showError(result.reason);
+}
+if (project.canManageChats && api && typeof api.deleteChat === "function" && confirm("Delete this chat?")) {
+  const result = await api.deleteChat(chat.id);
+  if (!result.ok) showError(result.reason);
+}
 ```
 
 `onReady` runs synchronously before asynchronous startup. `subscribe` calls
@@ -353,7 +368,11 @@ Each snapshot has `version: 1`, `connection`, `screen`, `catalogStatus`,
 contain all shared chats, including empty projects and offline copies. Names,
 online and compatibility flags, project last-seen time, chat title, activity
 (`idle`, `running`, `approval`, `question`), update time and optional
-last-message preview are included. Times are Unix epoch milliseconds. A mixed
+last-message preview are included. `canManageChats` is true for online,
+compatible projects whose windows support chat management. A chat may have
+`task: { from }` naming the project that sent it. Its title still begins with
+`⇄ ` for older clients; a host grouping tasks can strip that prefix from the
+displayed title. Times are Unix epoch milliseconds. A mixed
 machine occurs once with its online and offline projects. The selection has
 `projectId`, an optional `chatId`, and `creating` while a new chat has no ID.
 It survives reconnect and is updated when the chat's own Back or Close button
@@ -376,7 +395,13 @@ The frame must remain visible for all screens except `empty`: it owns
 connection recovery, errors and linking, including code comparison. Do not
 cover or recreate it during those transitions.
 
-Actions return `false` when unavailable or given an unknown/incompatible ID;
+The host confirms deletion itself before calling `deleteChat`. `renameChat`
+and `deleteChat` return a promise with `ok` and an optional `reason`; they use
+chat IDs from the snapshot. Check `typeof api.renameChat === "function"` and
+`typeof api.deleteChat === "function"` for older clients, and use
+`canManageChats` to decide whether to offer them.
+
+The other actions return `false` when unavailable or given an unknown/incompatible ID;
 `refresh()` resolves to `true` only after a successful reload. A `true`
 from another action means it was accepted, not that the remote window has
 finished opening or creating a chat. Observe subsequent snapshots and the

@@ -50,6 +50,21 @@ class FakeConnection implements RemoteChatConnection {
 		return await this.subscribe("created") ? "created" : undefined;
 	}
 
+	async renameChat(chatId: string, title: string): Promise<{ title: string } | { reason: string }> {
+		return this.controller.shared.has(chatId) ? { title: title.trim() } : { reason: "This chat is not shared, or it was deleted." };
+	}
+
+	async deleteChat(chatId: string): Promise<{ deleted: true } | { reason: string }> {
+		if (!this.controller.shared.delete(chatId)) { return { reason: "This chat is not shared, or it was deleted." }; }
+		for (const connection of this.controller.connections) {
+			if (connection.sessionId === chatId) {
+				connection.sessionId = undefined;
+				connection.viewer.closed?.(chatId, "deleted");
+			}
+		}
+		return { deleted: true };
+	}
+
 	async handle(message: unknown): Promise<boolean> {
 		this.handled.push(message);
 		return (message as { type?: unknown }).type === "send";
@@ -177,6 +192,53 @@ suite("Remote chat channel", () => {
 		assert.strictEqual(await client.newChat(), "created");
 		client.close();
 		await until(() => chatHost.count === 0 && controller.connections[0].disposed, "viewer gone");
+	});
+
+	test("both device kinds manage shared chats without subscribing and preserve close order", async () => {
+		const { window, phone, windowEndpoint } = await pair();
+		const controller = new FakeController();
+		host(window, controller);
+		const client = await RemoteChatClient.connect(phone.endpoint, windowEndpoint);
+		const events = record(client);
+		assert.deepStrictEqual(await client.renameChat("chat-1", " New name ", 5_000), { t: "chat.managed", action: "rename", chatId: "chat-1", ok: true, title: "New name" });
+		assert.strictEqual(client.chatId, undefined);
+		assert.deepStrictEqual(await client.deleteChat("missing", 5_000), { t: "chat.managed", action: "delete", chatId: "missing", ok: false, reason: "This chat is not shared, or it was deleted." });
+		assert.ok(await client.subscribe("chat-1"));
+		controller.connections[0].viewer.post({ type: "textDelta", messageId: "m", kind: "text", text: "pending" });
+		assert.deepStrictEqual(await client.deleteChat("chat-1", 5_000), { t: "chat.managed", action: "delete", chatId: "chat-1", ok: true });
+		const pending = events.findIndex(event => event.t === "host" && event.message.type === "textDelta");
+		const closed = events.findIndex(event => event.t === "closed");
+		const managed = events.findIndex(event => event.t === "chat.managed" && event.action === "delete" && event.ok);
+		assert.ok(pending >= 0 && pending < closed && closed < managed);
+		client.close();
+
+		const other = await side("vscode");
+		await window.directory.endorse(other.keys.identity);
+		await until(() => other.directory.current?.selfState === "trusted", "other window trusted");
+		await other.directory.endorse(window.keys.identity);
+		await until(() => window.directory.trusts(other.keys.identity) && other.directory.trusts(window.keys.identity), "other mutual trust");
+		controller.shared.add("chat-2");
+		const peer = await RemoteChatClient.connect(other.endpoint, windowEndpoint);
+		assert.strictEqual((await peer.renameChat("chat-2", "Task", 5_000))?.ok, true);
+		assert.strictEqual((await peer.deleteChat("chat-2", 5_000))?.ok, true);
+		peer.close();
+	});
+
+	test("management answers match both the action and chat ID, and a silent window times out", async () => {
+		const { window, phone, windowEndpoint } = await pair();
+		const subscription = window.endpoint.onChannel(channel => {
+			channel.onMessage(value => {
+				if ((value as { t?: string }).t !== "chat.rename") { return; }
+				void channel.send({ t: "chat.managed", action: "delete", chatId: "chat-1", ok: true });
+				void channel.send({ t: "chat.managed", action: "rename", chatId: "other", ok: true, title: "Wrong" });
+				void channel.send({ t: "chat.managed", action: "rename", chatId: "chat-1", ok: true, title: "Right" });
+			});
+		});
+		cleanups.push(() => subscription.dispose());
+		const client = await RemoteChatClient.connect(phone.endpoint, windowEndpoint);
+		assert.deepStrictEqual(await client.renameChat("chat-1", "Right", 1_000), { t: "chat.managed", action: "rename", chatId: "chat-1", ok: true, title: "Right" });
+		assert.strictEqual(await client.deleteChat("chat-1", 50), undefined);
+		client.close();
 	});
 
 	test("a task starts once even when sent again, and a decline carries its reason", async () => {

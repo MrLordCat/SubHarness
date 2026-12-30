@@ -13,6 +13,9 @@ export type ChatChannelRequest =
 	| { t: "unsubscribe" }
 	/** Starts a chat marked Remote in the window's project and subscribes to it. */
 	| { t: "newChat" }
+	/** Manage a shared chat without subscribing (since 2.4.1). */
+	| { t: "chat.rename"; chatId: string; title: string }
+	| { t: "chat.delete"; chatId: string }
 	/** A command for the subscribed chat: a WebviewMessage from the remote allowlist. */
 	| { t: "command"; message: unknown }
 	/**
@@ -89,6 +92,7 @@ export type ChatChannelEvent =
 	| { t: "host"; message: HostMessage }
 	/** The subscribed chat was deleted or is no longer shared. */
 	| { t: "closed"; chatId: string; reason: "deleted" | "unshared" }
+	| { t: "chat.managed"; action: "rename" | "delete"; chatId: string; ok: boolean; title?: string; reason?: string }
 	/** The task runs in this chat; the sender is subscribed to it already. */
 	| { t: "task.accepted"; taskId: string; chatId: string }
 	| { t: "task.declined"; taskId: string; reason: string; code?: RemoteTaskDeclineCode }
@@ -158,6 +162,11 @@ export function parseChatChannelRequest(value: unknown): ChatChannelRequest | un
 		case "subscribe": return typeof value.chatId === "string" && CHAT_ID.test(value.chatId) ? { t: "subscribe", chatId: value.chatId } : undefined;
 		case "unsubscribe": return { t: "unsubscribe" };
 		case "newChat": return { t: "newChat" };
+		case "chat.rename":
+			return typeof value.chatId === "string" && CHAT_ID.test(value.chatId) && typeof value.title === "string" && value.title.length <= 200
+				? { t: "chat.rename", chatId: value.chatId, title: value.title } : undefined;
+		case "chat.delete":
+			return typeof value.chatId === "string" && CHAT_ID.test(value.chatId) ? { t: "chat.delete", chatId: value.chatId } : undefined;
 		case "command": return isObject(value.message) ? { t: "command", message: value.message } : undefined;
 		case "task.start": {
 			const task = parseTaskRequest(value.task);
@@ -296,6 +305,17 @@ export function parseChatChannelEvent(value: unknown): ChatChannelEvent | undefi
 		case "refused": return typeof value.request === "string" && typeof value.reason === "string" ? value as ChatChannelEvent : undefined;
 		case "host": return isObject(value.message) && typeof value.message.type === "string" ? value as ChatChannelEvent : undefined;
 		case "closed": return typeof value.chatId === "string" && (value.reason === "deleted" || value.reason === "unshared") ? value as ChatChannelEvent : undefined;
+		case "chat.managed": {
+			if ((value.action !== "rename" && value.action !== "delete") || typeof value.chatId !== "string" || !CHAT_ID.test(value.chatId)
+				|| typeof value.ok !== "boolean" || (value.title !== undefined && (typeof value.title !== "string" || value.title.length > 200))
+				|| (value.reason !== undefined && (typeof value.reason !== "string" || value.reason.length > REMOTE_FILE_LIMITS.reasonChars))) {
+				return undefined;
+			}
+			return {
+				t: "chat.managed", action: value.action, chatId: value.chatId, ok: value.ok,
+				...(typeof value.title === "string" ? { title: value.title } : {}), ...(typeof value.reason === "string" ? { reason: value.reason } : {}),
+			};
+		}
 		case "task.accepted": return typeof value.taskId === "string" && typeof value.chatId === "string" ? value as ChatChannelEvent : undefined;
 		case "task.declined":
 			return typeof value.taskId === "string" && typeof value.reason === "string"

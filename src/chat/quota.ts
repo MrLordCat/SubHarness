@@ -14,13 +14,13 @@ function quotaWindow(label: string, window: SubscriptionWindowObservation | unde
 }
 
 /** Codex and Claude report the same 5-hour and weekly windows. */
-export function subscriptionQuota(provider: string, observation: SubscriptionObservation | undefined): ChatProviderQuota | undefined {
+export function subscriptionQuota(provider: string, observation: SubscriptionObservation | undefined, signInEndsAt?: number): ChatProviderQuota | undefined {
 	const windows = [quotaWindow("5h", observation?.fiveHour), quotaWindow("Week", observation?.weekly)]
 		.filter((window): window is ChatQuotaWindow => window !== undefined);
 	if (windows.length === 0) {
 		return undefined;
 	}
-	return { provider, windows, ...(observation?.plan ? { plan: observation.plan } : {}) };
+	return { provider, windows, ...(observation?.plan ? { plan: observation.plan } : {}), ...(signInEndsAt !== undefined ? { signInEndsAt } : {}) };
 }
 
 export function balanceQuota(provider: string, balance: string | undefined): ChatProviderQuota | undefined {

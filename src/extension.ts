@@ -792,12 +792,20 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 		quota: {
 			snapshot: () => [
 				...codexAccounts.map(account => subscriptionQuota(codexProviderLabel(account), codexProviders.get(account.id)!.subscriptionWindows)),
-				...claudeAccounts.map(account => subscriptionQuota(claudeProviderLabel(account), claudeProviders.get(account.id)!.subscriptionWindows)),
+				...claudeAccounts.map(account => {
+					const provider = claudeProviders.get(account.id)!;
+					// The last numbers of an ended sign-in are not limits the chat could use; its offer is listed instead.
+					return provider.needsSignIn ? undefined : subscriptionQuota(claudeProviderLabel(account), provider.subscriptionWindows, provider.signInEndsAt);
+				}),
 				balanceQuota("DeepSeek", llamaProvider.deepSeekBalanceSummary),
 				...apiProviderService.subscriptionQuotas(),
 			].filter(quota => quota !== undefined),
 			refresh: async () => {
-				await Promise.allSettled([...codexAccounts.map(account => codexProviders.get(account.id)!.refreshStatus()), ...claudeAccounts.map(account => claudeProviders.get(account.id)!.refreshSubscriptionUsage(true)), llamaProvider.refreshDeepSeekBalance(true), apiProviderService.refreshSubscriptionQuotas()]);
+				await Promise.allSettled([...codexAccounts.map(account => codexProviders.get(account.id)!.refreshStatus()), ...claudeAccounts.map(async account => {
+					const provider = claudeProviders.get(account.id)!;
+					await provider.refreshStatus();
+					await provider.refreshSubscriptionUsage(true);
+				}), llamaProvider.refreshDeepSeekBalance(true), apiProviderService.refreshSubscriptionQuotas()]);
 			},
 			onDidChange: quotaChanges.event,
 		},
@@ -805,11 +813,11 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 			offers: () => [
 				...codexAccounts.flatMap(account => {
 					const provider = codexProviders.get(account.id)!;
-					return provider.needsSignIn ? [{ provider: codexAccountStatusKey(account.id), label: `Sign in to ${codexProviderLabel(account)}`, detail: provider.cliAvailable ? "ChatGPT subscription" : "ChatGPT subscription; downloads the Codex CLI first" }] : [];
+					return provider.needsSignIn ? [{ provider: codexAccountStatusKey(account.id), label: `Sign in to ${codexProviderLabel(account)}`, account: codexProviderLabel(account), detail: provider.cliAvailable ? "ChatGPT subscription" : "ChatGPT subscription; downloads the Codex CLI first" }] : [];
 				}),
 				...(claudeAccounts.flatMap(account => {
 					const provider = claudeProviders.get(account.id)!;
-					return provider.needsSignIn ? [{ provider: claudeAccountStatusKey(account.id), label: `Sign in to ${claudeProviderLabel(account)}`, detail: "Claude subscription, through the bundled Claude Code" }] : [];
+					return provider.needsSignIn ? [{ provider: claudeAccountStatusKey(account.id), label: `Sign in to ${claudeProviderLabel(account)}`, account: claudeProviderLabel(account), ...(provider.signInExpired ? { expired: true } : {}), detail: provider.signInExpired ? "The sign-in expired: Anthropic asks for a new one from time to time" : "Claude subscription, through the bundled Claude Code" }] : [];
 				})),
 				...nodividinService.offers(),
 			],

@@ -3,6 +3,7 @@ import type { RemoteChatConnection, RemoteChatViewer } from "../chat/chat-contro
 import type { HostMessage } from "../chat/shared/protocol";
 import { ChannelEndpoint } from "../remote/channel";
 import { ChatChannelHost } from "../remote/chat-host";
+import { RemoteChatClient } from "../remote/chat-client";
 import { parsePresenceDescriptor, RemoteAccountView, type RemoteChatView, type RemoteChatViewState } from "../remote/client-session";
 import { RemoteConnection } from "../remote/connection";
 import { createDeviceKeys, type DeviceKeys } from "../remote/crypto";
@@ -28,12 +29,15 @@ class FakeChats {
 	readonly shared: RemoteChatSummary[] = [{ id: CHAT, title: "Fix the build", state: "idle", updatedAt: 1 }];
 	readonly handled: unknown[] = [];
 	version = "v1";
+	opened = 0;
+	closed = 0;
 
 	init(chatId: string): HostMessage {
 		return { type: "init", session: { id: chatId }, version: this.version } as unknown as HostMessage;
 	}
 
 	connectRemote(viewer: RemoteChatViewer): RemoteChatConnection {
+		this.opened++;
 		const connection: RemoteChatConnection & { sessionId?: string } = {
 			sessionId: undefined,
 			subscribe: async chatId => {
@@ -50,11 +54,23 @@ class FakeChats {
 				this.shared.push({ id, title: "New chat", state: "idle", updatedAt: 2 });
 				return await connection.subscribe(id) ? id : undefined;
 			},
+			renameChat: async (chatId, title) => {
+				const chat = this.shared.find(item => item.id === chatId);
+				if (!chat) { return { reason: "This chat is not shared, or it was deleted." }; }
+				chat.title = title.trim();
+				return { title: chat.title };
+			},
+			deleteChat: async chatId => {
+				const index = this.shared.findIndex(item => item.id === chatId);
+				if (index < 0) { return { reason: "This chat is not shared, or it was deleted." }; }
+				this.shared.splice(index, 1);
+				return { deleted: true };
+			},
 			handle: async message => {
 				this.handled.push(message);
 				return true;
 			},
-			dispose: () => undefined,
+			dispose: () => { this.closed++; },
 		};
 		return connection;
 	}
@@ -159,8 +175,10 @@ suite("Remote client session", () => {
 		assert.deepStrictEqual(remoteFeatures("vscode/2.2.1"), []);
 		assert.deepStrictEqual(remoteFeatures("vscode/2.2.2"), ["ping", "diagnostics", "task.files"]);
 		assert.ok(remoteFeatures("vscode/2.2.3").includes("file.read") && !remoteFeatures("vscode/2.2.3").includes("chat.preview"));
-		assert.deepStrictEqual(remoteFeatures("vscode/2.3.9"), REMOTE_FEATURES.filter(feature => feature !== "chat.images" && feature !== "chat.compact"));
-		assert.deepStrictEqual(remoteFeatures("vscode/2.3.11"), [...REMOTE_FEATURES]);
+		assert.deepStrictEqual(remoteFeatures("vscode/2.3.9"), REMOTE_FEATURES.filter(feature => feature !== "chat.images" && feature !== "chat.compact" && feature !== "chat.manage"));
+		assert.deepStrictEqual(remoteFeatures("vscode/2.3.11"), REMOTE_FEATURES.filter(feature => feature !== "chat.manage"));
+		assert.ok(!remoteFeatures("vscode/2.4.0").includes("chat.manage"));
+		assert.ok(remoteFeatures("vscode/2.4.1").includes("chat.manage"));
 		assert.deepStrictEqual(remoteFeatures("vscode/test"), [...REMOTE_FEATURES], "a development build has everything");
 		assert.deepStrictEqual(remoteFeatures("vscode/9.9.9", ["file.read", "something.new"]), ["file.read"], "a listed set wins; unknown features are ignored");
 		const base = { projectKey: "p", project: "Project", machine: "m", app: "vscode/2.2.6", protocol: 1, acceptTasks: "allow", taskModels: [], chats: [] };
@@ -181,6 +199,12 @@ suite("Remote client session", () => {
 		assert.strictEqual(parsePresenceDescriptor(JSON.stringify({ ...base, about: " Agent bridge " }))?.about, "Agent bridge");
 		assert.strictEqual(parsePresenceDescriptor(JSON.stringify({ ...base, about: "x".repeat(301) }))?.about, undefined, "too long is dropped");
 		const chat = { id: "a", title: "ok", state: "idle", updatedAt: 1 };
+		for (const task of [null, {}, { from: "" }, { from: 7 }, { from: "x".repeat(201) }]) {
+			assert.deepStrictEqual(parsePresenceDescriptor(JSON.stringify({ ...base, chats: [{ ...chat, task }] }))?.chats, [chat]);
+		}
+		for (const from of ["Project", "x".repeat(200)]) {
+			assert.deepStrictEqual(parsePresenceDescriptor(JSON.stringify({ ...base, chats: [{ ...chat, task: { from, extra: "ignored" } }] }))?.chats[0].task, { from });
+		}
 		for (const preview of [{ role: "system", text: "bad" }, { role: "user", text: "x".repeat(141) }, { role: "assistant", text: "two\nlines" }, null]) {
 			const checked = parsePresenceDescriptor(JSON.stringify({ ...base, chats: [{ ...chat, preview }] }));
 			assert.deepStrictEqual(checked?.chats, [chat], "a bad optional preview does not hide the chat");
@@ -221,6 +245,77 @@ suite("Remote client session", () => {
 		watch(created);
 		await until(() => created.state === "online", "new chat");
 		assert.strictEqual(created.chatId, "22222222-2222-4222-8222-222222222222");
+	});
+
+	test("management checks availability and compatibility, then closes each short-lived channel", async () => {
+		const { window, phone } = await pair();
+		const chats = new FakeChats();
+		serve(window, chats);
+		const view = account(phone);
+		await until(() => view.machines[0]?.projects[0]?.online === true, "online project");
+		const project = view.machines[0].projects[0];
+		const override = (extra: Partial<typeof project>): RemoteAccountView => Object.create(view, { project: { value: () => ({ ...project, ...extra }) } });
+		const offline = { ok: false, reason: "Its VS Code window is closed. Open the project there first." };
+		const update = { ok: false, reason: "Update SubHarness in that window to 2.4.1 or later." };
+		assert.deepStrictEqual(await view.deleteChat("unknown", CHAT), offline);
+		assert.deepStrictEqual(await override({ online: false }).renameChat(project.ref, CHAT, "No"), offline);
+		assert.deepStrictEqual(await override({ features: [] }).renameChat(project.ref, CHAT, "No"), update);
+		assert.deepStrictEqual(await override({ compatible: false }).deleteChat(project.ref, CHAT), update);
+		assert.strictEqual(chats.opened, 0);
+		assert.deepStrictEqual(await view.renameChat(project.ref, CHAT, " New "), { ok: true, title: "New" });
+		assert.deepStrictEqual(await view.deleteChat(project.ref, "missing"), { ok: false, reason: "This chat is not shared, or it was deleted." });
+		assert.deepStrictEqual(await view.deleteChat(project.ref, CHAT), { ok: true });
+		await until(() => chats.closed === chats.opened, "management channels closed");
+		assert.strictEqual(chats.opened, 3);
+	});
+
+	test("management reports no answer and connection errors without leaking a client", async () => {
+		const { window, phone } = await pair();
+		serve(window, new FakeChats());
+		const view = account(phone);
+		await until(() => view.machines[0]?.projects[0]?.online === true, "online project");
+		const ref = view.machines[0].projects[0].ref;
+		const original = RemoteChatClient.connect;
+		let closed = 0;
+		let timeout = 0;
+		try {
+			RemoteChatClient.connect = async () => ({
+				renameChat: async (_id: string, _title: string, ms: number) => { timeout = ms; return undefined; },
+				close: () => { closed++; },
+			} as unknown as RemoteChatClient);
+			const noAnswer = { ok: false, reason: "The window did not answer. Try again." };
+			assert.deepStrictEqual(await view.renameChat(ref, CHAT, "Name"), noAnswer);
+			assert.strictEqual(timeout, 20_000);
+			assert.strictEqual(closed, 1);
+			RemoteChatClient.connect = async () => { throw new Error("connection failed"); };
+			assert.deepStrictEqual(await view.deleteChat(ref, CHAT), noAnswer);
+		} finally {
+			RemoteChatClient.connect = original;
+		}
+	});
+
+	test("the management deadline includes connecting, and a late connection is closed", async () => {
+		const { window, phone } = await pair();
+		serve(window, new FakeChats());
+		const view = account(phone);
+		await until(() => view.machines[0]?.projects[0]?.online === true, "online project");
+		const ref = view.machines[0].projects[0].ref;
+		const originalConnect = RemoteChatClient.connect;
+		const originalTimer = globalThis.setTimeout;
+		let finishConnect: (client: RemoteChatClient) => void = () => undefined;
+		let closed = 0;
+		try {
+			RemoteChatClient.connect = () => new Promise(resolve => { finishConnect = resolve; });
+			globalThis.setTimeout = ((callback: (...args: unknown[]) => void, ms?: number, ...args: unknown[]) =>
+				originalTimer(callback, ms === 20_000 ? 10 : ms, ...args)) as typeof setTimeout;
+			assert.deepStrictEqual(await view.deleteChat(ref, CHAT), { ok: false, reason: "The window did not answer. Try again." });
+			finishConnect({ close: () => { closed++; } } as unknown as RemoteChatClient);
+			await Promise.resolve();
+			assert.strictEqual(closed, 1);
+		} finally {
+			RemoteChatClient.connect = originalConnect;
+			globalThis.setTimeout = originalTimer;
+		}
 	});
 
 	test("a closed window leaves its snapshot read-only, and the chat goes live again when the window returns", async () => {

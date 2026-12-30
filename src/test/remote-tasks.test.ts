@@ -80,6 +80,8 @@ class FakeController {
 	/** The chat's change set before a task's turn, and after it. */
 	initChanges?: ChatChangeSet;
 	turnChanges?: ChatChangeSet;
+	/** What the user there writes during the next turn: it cuts the turn after its tool round, or comes as the turn ends. */
+	userWrites?: { text: string; reply: string; when: "toolRound" | "end" | "beforeTask" };
 	/** The question the running turn waits on, with the turn's messages so far. */
 	pending?: { request: ChatQuestionRequest; live: ChatMessage[]; resolve(answers: ChatQuestionAnswer[] | undefined): void };
 
@@ -123,6 +125,9 @@ class FakeConnection implements RemoteChatConnection {
 		return undefined;
 	}
 
+	async renameChat(): Promise<{ reason: string }> { return { reason: "Not supported." }; }
+	async deleteChat(): Promise<{ reason: string }> { return { reason: "Not supported." }; }
+
 	async handle(message: unknown): Promise<boolean> {
 		this.controller.handled.push({ chatId: this.sessionId, message });
 		const type = (message as { type?: unknown }).type;
@@ -151,6 +156,17 @@ class FakeConnection implements RemoteChatConnection {
 			this.viewer.post({ type: "run", run: { running: true } });
 			return { chatId: task.chatId, queued: true };
 		}
+		const before = this.controller.userWrites?.when === "beforeTask" ? this.controller.userWrites : undefined;
+		if (before) {
+			// The chat was busy and the user's own message waits before the task.
+			this.controller.userWrites = undefined;
+			this.viewer.post({ type: "run", run: { running: true } });
+			this.viewer.post({ type: "queued", queued: [{ id: "w", text: before.text }] });
+			this.viewer.post({ type: "run", run: { running: false } });
+			this.viewer.post({ type: "queued", queued: [] });
+			void this.answer(before.text, before.reply).then(() => delay(150)).then(() => this.answer(task.prompt));
+			return { chatId: task.chatId, queued: true };
+		}
 		void this.answer(task.prompt);
 		return { chatId: task.chatId, queued: false };
 	}
@@ -169,7 +185,7 @@ class FakeConnection implements RemoteChatConnection {
 		this.disposed = true;
 	}
 
-	private async answer(text: string): Promise<void> {
+	private async answer(text: string, says?: string): Promise<void> {
 		await delay(10);
 		const turn = ++this.controller.turns;
 		const user = `u-${turn}`;
@@ -187,7 +203,24 @@ class FakeConnection implements RemoteChatConnection {
 		if (this.controller.turnChanges) {
 			viewer.post({ type: "changes", changes: this.controller.turnChanges });
 		}
-		let reply = this.controller.answerText;
+		const writes = this.controller.userWrites;
+		this.controller.userWrites = undefined;
+		if (writes) {
+			viewer.post({ type: "queued", queued: [{ id: "w", text: writes.text }] });
+		}
+		/** Like the real controller: the turn ends with the message still queued, then the message starts the next one. */
+		const deliver = async (written: { text: string; reply: string }): Promise<void> => {
+			viewer.post({ type: "run", run: { running: false } });
+			viewer.post({ type: "queued", queued: [] });
+			viewer.post({ type: "run", run: { running: true } });
+			await delay(150);
+			await this.answer(written.text, written.reply);
+		};
+		if (writes?.when === "toolRound") {
+			await deliver(writes);
+			return;
+		}
+		let reply = says ?? this.controller.answerText;
 		const questions = this.controller.ask;
 		if (questions) {
 			this.controller.ask = undefined;
@@ -204,6 +237,10 @@ class FakeConnection implements RemoteChatConnection {
 		}
 		viewer.post({ type: "textDelta", messageId: assistant, kind: "text", text: reply });
 		this.controller.history.push(message(user, "user"), { ...message(assistant, "assistant"), parts: [{ kind: "text", text: reply }] });
+		if (writes) {
+			await deliver(writes);
+			return;
+		}
 		if (!this.controller.hang) {
 			this.controller.running = false;
 			viewer.post({ type: "run", run: { running: false } });
@@ -546,6 +583,44 @@ suite("remote tasks sender", () => {
 		assert.match(report, /Changed files: src\/new\.ts\n/);
 		assert.deepStrictEqual(controller.chatTasks.map(task => ({ chatId: task.chatId, prompt: task.prompt })), [{ chatId: CHAT, prompt: "Fix the parser" }]);
 		assert.strictEqual(controller.delegated.length, 0, "no new chat");
+	});
+
+	test("a message the user writes during the task does not end it: the report comes from the turn that goes on", async () => {
+		const { controller, tasks } = await chatWindow();
+		controller.withTool = true;
+		controller.userWrites = { text: "Use the blue one", reply: "Done with the blue one", when: "toolRound" };
+		const finished: ChatSubagentRun[] = [];
+		const report = await tasks.run(source("Fix", "Fix the parser", { project: "ai-agent-bridge", chat: CHAT }), hooks("c-w1", [], finished), token());
+		assert.match(report, /^Done with the blue one\n/);
+		assert.match(report, /The user wrote in that chat while the task ran/);
+		assert.ok(!report.includes("Use the blue one"), "the user's own words stay there");
+		assert.strictEqual(finished[0].steps.filter(step => step.kind === "tool").length, 2, "the card shows both turns");
+	});
+
+	test("a task that ended with its report is done, whatever the user sent next", async () => {
+		const { controller, tasks } = await chatWindow();
+		controller.userWrites = { text: "Now something else", reply: "Something else is done", when: "end" };
+		const report = await tasks.run(source("Fix", "Fix the parser", { project: "ai-agent-bridge", chat: CHAT }), hooks("c-w2"), token());
+		assert.match(report, /^Done: fixed X\n/);
+		assert.ok(!report.includes("Something else") && !report.includes("The user wrote"), report);
+	});
+
+	test("reports of the task's background subagents belong to the task", async () => {
+		const { controller, tasks } = await chatWindow();
+		controller.answerText = "Waiting for a subagent.";
+		controller.userWrites = { text: "Background subagent reports:\n\nall checked", reply: "All checked.", when: "end" };
+		const report = await tasks.run(source("Fix", "Fix the parser", { project: "ai-agent-bridge", chat: CHAT }), hooks("c-w3"), token());
+		assert.match(report, /^Waiting for a subagent\.\n\nAll checked\.\n/);
+		assert.ok(!report.includes("The user wrote"), report);
+	});
+
+	test("the user's message that goes first in a busy chat is not taken for the task, also when the task was sent before", async () => {
+		const { controller, tasks } = await chatWindow();
+		controller.history[0].parts = [{ kind: "text", text: "Fix the parser" }];
+		controller.userWrites = { text: "My question", reply: "Answer to the user", when: "beforeTask" };
+		const report = await tasks.run(source("Fix", "Fix the parser", { project: "ai-agent-bridge", chat: CHAT }), hooks("c-w4"), token());
+		assert.match(report, /^Done: fixed X\n/);
+		assert.ok(!report.includes("Answer to the user") && !report.includes("Earlier answer"), report);
 	});
 
 	test("a task into a chat of a window before 2.2.3 fails at once and starts nothing", async () => {

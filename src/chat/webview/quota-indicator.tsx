@@ -1,5 +1,5 @@
 import { useCallback, useRef, useState } from "preact/hooks";
-import type { ChatProviderQuota } from "../shared/protocol";
+import type { ChatProviderQuota, ChatSignInOffer } from "../shared/protocol";
 import { displayedQuotaWindow, formatQuotaChip, formatQuotaTitle, formatReset, quotaLevel, quotaSeverity } from "./format";
 import { popupPlacement, useDismiss, useKeepInView } from "./popup";
 import { PopupHead } from "./popup-head";
@@ -9,9 +9,15 @@ interface QuotaIndicatorProps {
 	provider: string | undefined;
 	/** Asks the host for fresh numbers; sent whenever the popup opens. */
 	onRefresh: () => void;
+	/** Accounts without a working sign-in: listed below the limits, so none is silently missing. */
+	signIn?: ChatSignInOffer[];
+	onSignIn?: (provider: string) => void;
 }
 
-export function QuotaIndicator({ quota, provider, onRefresh }: QuotaIndicatorProps) {
+/** A sign-in that ends sooner than this is announced with its account's limits. */
+const SIGN_IN_NOTICE_MS = 24 * 60 * 60_000;
+
+export function QuotaIndicator({ quota, provider, onRefresh, signIn, onSignIn }: QuotaIndicatorProps) {
 	const [open, setOpen] = useState(false);
 	const [placement, setPlacement] = useState<"above" | "below">("above");
 	const wrapperRef = useRef<HTMLDivElement>(null);
@@ -36,6 +42,7 @@ export function QuotaIndicator({ quota, provider, onRefresh }: QuotaIndicatorPro
 
 	// The provider of the chat's model comes first.
 	const entries = [current, ...quota.filter(entry => entry !== current)];
+	const signedOut = onSignIn ? (signIn ?? []).filter(offer => offer.account !== undefined) : [];
 
 	const openPopup = () => {
 		setPlacement(popupPlacement(triggerRef.current));
@@ -88,6 +95,9 @@ export function QuotaIndicator({ quota, provider, onRefresh }: QuotaIndicatorPro
 								{entry === current ? <span class="quota-current">this chat</span> : null}
 								{entry.balance ? <span class="quota-balance">{entry.balance}</span> : null}
 							</div>
+							{entry.signInEndsAt !== undefined && entry.signInEndsAt - now < SIGN_IN_NOTICE_MS
+								? <div class="quota-sign-in-ends">Sign-in ends {formatReset(entry.signInEndsAt, now)}</div>
+								: null}
 							{entry.windows.map(window => (
 								<div class="quota-window" key={window.label}>
 									<div class="quota-window-head">
@@ -105,6 +115,26 @@ export function QuotaIndicator({ quota, provider, onRefresh }: QuotaIndicatorPro
 									</div>
 								</div>
 							))}
+						</div>
+					))}
+					{signedOut.map(offer => (
+						<div class="quota-entry" key={offer.provider}>
+							<div class="quota-entry-head">
+								<span class="quota-provider">{offer.account}</span>
+								<span class="quota-plan">{offer.expired ? "sign-in expired" : "not signed in"}</span>
+								<button
+									type="button"
+									class="picker-signin-button quota-sign-in"
+									aria-label={offer.label}
+									title={offer.detail}
+									onClick={() => {
+										setOpen(false);
+										onSignIn?.(offer.provider);
+									}}
+								>
+									Sign in
+								</button>
+							</div>
 						</div>
 					))}
 				</div>

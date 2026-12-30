@@ -9,6 +9,8 @@ export interface ClaudeAuthStatus {
 	/** "pro", "max" and so on for a subscription. */
 	subscriptionType?: string;
 	apiProvider?: string;
+	/** When this login ends for good and needs a new sign-in, epoch ms; older runtimes do not say. */
+	loginExpiresAt?: number;
 }
 
 const AUTH_TIMEOUT_MS = 30_000;
@@ -43,12 +45,20 @@ export function parseClaudeAuthStatus(output: string): ClaudeAuthStatus | undefi
 	const authMethod = text(parsed.authMethod);
 	const subscriptionType = text(parsed.subscriptionType);
 	const apiProvider = text(parsed.apiProvider);
+	const loginExpiresAt = Date.parse(text(parsed.loginExpiresAt) ?? "");
 	return {
 		loggedIn: parsed.loggedIn,
 		...(authMethod ? { authMethod } : {}),
 		...(subscriptionType ? { subscriptionType } : {}),
 		...(apiProvider ? { apiProvider } : {}),
+		...(Number.isFinite(loginExpiresAt) ? { loginExpiresAt } : {}),
 	};
+}
+
+/** A turn that failed because Anthropic no longer accepts the login; `claude auth status` has the last word. */
+export function isClaudeSignInFailure(error: unknown): boolean {
+	const message = error instanceof Error ? error.message : String(error);
+	return /failed to authenticate|authentication_(?:failed|error)|claude auth login|please run \/login|not logged in|invalid authentication credentials|oauth token has expired/i.test(message);
 }
 
 /** "Claude subscription (Pro)", "Anthropic Console (API billing)" or "not signed in". */

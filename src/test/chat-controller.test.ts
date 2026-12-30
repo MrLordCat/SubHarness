@@ -5883,6 +5883,115 @@ suite("chat controller remote viewers", () => {
 		}
 	});
 
+	test("a viewer manages only shared chats, with the same refusal for private and missing IDs", async () => {
+		const logs: Array<{ event: string; data: Record<string, unknown> }> = [];
+		const current = start(new FakeBackend([textRound("first")]), undefined, { log: (event, data) => logs.push({ event, data }) });
+		const { shared, local } = await sharedAndLocal(current);
+		const viewer = new FakeRemoteViewer();
+		const connection = current.controller.connectRemote(viewer);
+		let changes = 0;
+		const subscription = current.controller.onDidChangeRemoteChats(() => changes++);
+		const refused = { reason: "This chat is not shared, or it was deleted." };
+		try {
+			assert.deepStrictEqual(await connection.renameChat(local, "private"), refused);
+			assert.deepStrictEqual(await connection.renameChat("missing", "private"), refused);
+			assert.deepStrictEqual(await connection.deleteChat(local), refused);
+			assert.deepStrictEqual(await connection.deleteChat("missing"), refused);
+			const window = current.controller.connectRemote(Object.assign(new FakeRemoteViewer(), { opensAnyChat: () => true }));
+			try {
+				assert.deepStrictEqual(await window.renameChat(local, "private"), refused);
+				assert.deepStrictEqual(await window.deleteChat(local), refused);
+			} finally {
+				window.dispose();
+			}
+			assert.deepStrictEqual(await connection.renameChat(shared, `  ${"x".repeat(130)}  `), { title: "x".repeat(120) });
+			assert.deepStrictEqual(await connection.renameChat(shared, ""), { title: "hello" });
+			assert.strictEqual(connection.sessionId, undefined, "no subscription is needed");
+			assert.ok(changes >= 2);
+			remote?.set(false);
+			const off = { reason: "Remote access is off in this window." };
+			assert.deepStrictEqual(await connection.renameChat(shared, "No"), off);
+			assert.deepStrictEqual(await connection.deleteChat(shared), off);
+			remote?.set(true);
+			connection.dispose();
+			assert.deepStrictEqual(await connection.renameChat(shared, "No"), off);
+			assert.deepStrictEqual(await connection.deleteChat(shared), off);
+			const manager = current.controller.connectRemote(new FakeRemoteViewer());
+			current.controller.dispose();
+			assert.deepStrictEqual(await manager.deleteChat(shared), off);
+			manager.dispose();
+			assert.deepStrictEqual(logs.filter(entry => entry.event === "remote.chat.renamed").map(entry => entry.data), [{}, {}]);
+		} finally {
+			subscription.dispose();
+			connection.dispose();
+		}
+	});
+
+	test("deleting a shared open chat closes its viewers and stops the turn without a dialog", async () => {
+		let cancelled = false;
+		let confirmations = 0;
+		const logs: Array<{ event: string; data: Record<string, unknown> }> = [];
+		const backend = new FakeBackend([textRound("first"), async (_progress, token) => {
+			await new Promise<void>(resolve => token.onCancellationRequested(() => { cancelled = true; resolve(); }));
+			throw new vscode.CancellationError();
+		}]);
+		const current = start(backend, undefined, { confirm: async () => { confirmations++; return false; }, log: (event, data) => logs.push({ event, data }) });
+		const { shared } = await sharedAndLocal(current);
+		const viewer = new FakeRemoteViewer();
+		const connection = current.controller.connectRemote(viewer);
+		try {
+			assert.ok(await connection.subscribe(shared));
+			assert.ok(await connection.handle({ type: "send", text: "working" }));
+			await waitFor(() => backend.requests.length === 2, "remote turn started");
+			assert.deepStrictEqual(await connection.deleteChat(shared), { deleted: true });
+			assert.strictEqual(cancelled, true);
+			assert.strictEqual(confirmations, 0);
+			assert.strictEqual(await current.store.get(shared), undefined);
+			assert.strictEqual(connection.sessionId, undefined);
+			assert.deepStrictEqual(viewer.closings, [{ sessionId: shared, reason: "deleted" }]);
+			assert.deepStrictEqual(logs.filter(entry => entry.event === "remote.chat.deleted").map(entry => entry.data), [{}]);
+		} finally {
+			connection.dispose();
+		}
+	});
+
+	test("queued deletion rechecks sharing before it acts", async () => {
+		const current = start(new FakeBackend([textRound("first")]));
+		const { shared } = await sharedAndLocal(current);
+		const connection = current.controller.connectRemote(new FakeRemoteViewer());
+		const entered = deferred();
+		const release = deferred();
+		const queue = current.controller as unknown as { _switchSession(task: () => Promise<void>): Promise<void> };
+		const hold = queue._switchSession(async () => { entered.resolve(); await release.promise; });
+		try {
+			await entered.promise;
+			const deleting = connection.deleteChat(shared);
+			await current.store.updateMeta(shared, { remote: false });
+			release.resolve();
+			await hold;
+			assert.deepStrictEqual(await deleting, { reason: "This chat is not shared, or it was deleted." });
+			assert.ok(await current.store.get(shared));
+		} finally {
+			release.resolve();
+			connection.dispose();
+		}
+	});
+
+	test("task metadata identifies delegated chats and keeps their legacy title prefix", async () => {
+		const current = start(new FakeBackend([textRound("first")]));
+		const { shared } = await sharedAndLocal(current);
+		await current.store.updateMeta(shared, { delegatedFrom: { project: "Origin", machine: "Box", depth: 1 } });
+		const connection = current.controller.connectRemote(new FakeRemoteViewer());
+		try {
+			assert.deepStrictEqual(await connection.renameChat(shared, "Custom name"), { title: "Custom name" });
+			const chat = (await current.controller.remoteChats()).find(item => item.id === shared);
+			assert.strictEqual(chat?.title, "⇄ Custom name");
+			assert.deepStrictEqual(chat?.task, { from: "Origin" });
+		} finally {
+			connection.dispose();
+		}
+	});
+
 	test("remote commands pass the allowlist and act only on the viewer's chat", async () => {
 		const current = start(new FakeBackend([textRound("first")]));
 		const { shared, local } = await sharedAndLocal(current);

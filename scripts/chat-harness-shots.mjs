@@ -68,6 +68,10 @@ const SCENARIOS = [
 	{ name: "menu-commands", width: 320, height: 700, params: { count: "4" }, actions: [{ focus: ".composer textarea" }, { type: "/" }, { wait: 300 }] },
 	{ name: "menu-files", width: 420, height: 700, params: { count: "4" }, actions: [{ focus: ".composer textarea" }, { type: "look at @comp" }, { wait: 300 }] },
 	{ name: "menu-file-chosen", width: 420, height: 700, params: { count: "4" }, actions: [{ focus: ".composer textarea" }, { type: "look at @comp" }, { wait: 300 }, { key: "Enter" }, { wait: 300 }] },
+	{ name: "limits-accounts", width: 420, height: 700, params: { count: "4", accounts: "1" }, actions: [{ click: ".quota-chip" }, { wait: 300 }] },
+	{ name: "limits-accounts-light-320", width: 320, height: 700, params: { count: "4", accounts: "1", theme: "light" }, actions: [{ click: ".quota-chip" }, { wait: 300 }] },
+	{ name: "history-tasks", width: 420, height: 700, params: { count: "4", tasks: "1" }, actions: [{ click: ".history-trigger" }, { wait: 300 }] },
+	{ name: "history-tasks-open-320", width: 320, height: 700, params: { count: "4", tasks: "1", theme: "light" }, actions: [{ click: ".history-trigger" }, { wait: 300 }, { click: ".history-tasks-toggle" }, { wait: 300 }] },
 	{ name: "thinking-popup", width: 320, height: 700, params: { count: "2" }, actions: [{ click: ".thinking-picker .picker-trigger" }, { wait: 300 }] },
 	// The chat as Remote shows it on a phone.
 	{ name: "phone", phone: true, width: 390, height: 780, params: { demo: "done" } },

@@ -1,7 +1,7 @@
 import * as assert from "node:assert";
 import type { RemoteMachine, RemoteProject } from "../remote/client-session";
 import type { RemoteChatSummary } from "../remote/protocol";
-import { filterRemoteList, groupRemoteList, isRemoteChatSelected, remotePaneVisibility, resolveOfflineOpen, type RemoteChatTarget } from "../remote/list-groups";
+import { filterRemoteList, groupRemoteList, isRemoteChatSelected, remotePaneVisibility, resolveOfflineOpen, splitRemoteTasks, type RemoteChatTarget } from "../remote/list-groups";
 
 function chat(id: string, updatedAt: number, title = id, previewText?: string): RemoteChatSummary {
 	const result: RemoteChatSummary = { id, title, state: "idle", updatedAt };
@@ -33,6 +33,22 @@ function deepFreeze(value: unknown): void {
 }
 
 suite("Remote web list", () => {
+	test("separates tasks in order, including older windows, and ranks waiting states", () => {
+		const normal = chat("normal", 4);
+		const tagged = { ...chat("tagged", 3, "Task"), task: { from: "Origin" }, state: "running" as const };
+		const fallback = { ...chat("fallback", 2, "⇄ Older task"), state: "question" as const };
+		const approval = { ...chat("approval", 1, "Task"), task: { from: "Other" }, state: "approval" as const };
+		const input = [tagged, normal, fallback, approval];
+		deepFreeze(input);
+		assert.deepStrictEqual(splitRemoteTasks(input), { chats: [normal], tasks: [tagged, fallback, approval], status: "approval" });
+		assert.strictEqual(splitRemoteTasks([approval, tagged, fallback]).status, "approval");
+		assert.strictEqual(splitRemoteTasks([tagged, fallback]).status, "question");
+		assert.strictEqual(splitRemoteTasks([fallback, tagged]).status, "question");
+		assert.strictEqual(splitRemoteTasks([tagged]).status, "running");
+		assert.deepStrictEqual(splitRemoteTasks([normal]), { chats: [normal], tasks: [] });
+		assert.deepStrictEqual(splitRemoteTasks([]), { chats: [], tasks: [] });
+	});
+
 	test("splits mixed machines, retains incompatible live projects, orders projects by name and chats by activity", () => {
 		const input = [
 			machine("mixed", "Zulu", true, [

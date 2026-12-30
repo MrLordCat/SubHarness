@@ -310,6 +310,86 @@ suite("Claude account evidence", () => {
 	});
 });
 
+suite("Claude sign-in expiry", () => {
+	function fixture(answers: ({ loggedIn: boolean; loginExpiresAt?: number } | undefined)[]) {
+		const events: string[] = [];
+		let asked = 0;
+		let last = answers[0];
+		const provider = new ClaudeChatModelProvider("test", {
+			log: (event: string) => { events.push(event); },
+			logError: () => undefined,
+			shouldLogStreamChunks: () => false,
+		}, undefined, {
+			resolveExecutable: () => "claude-test",
+			loginEvidence: () => ({ signedIn: true, source: "credentials" }),
+			loginRecheckDelayMs: 1,
+			readAuthStatus: async () => {
+				asked++;
+				if (answers.length > 0) {
+					last = answers.shift();
+				}
+				return last;
+			},
+			createSessionClient: options => new FakeClaudeCatalogSession(options, []) as unknown as ClaudeAgentSession,
+		}, { id: "second", label: "second", configDir: "unused" });
+		const source = new vscode.CancellationTokenSource();
+		return {
+			provider, events,
+			asked: () => asked,
+			models: async () => (await provider.provideLanguageModelChatInformation({ silent: true }, source.token)).length,
+			/** The next listing asks the CLI again. */
+			forget: () => { (provider as unknown as { authCheckedAt: number }).authCheckedAt = 0; },
+			dispose: () => { source.dispose(); provider.dispose(); },
+		};
+	}
+
+	test("a login that ended is signed out although its files are still there, and comes back after a new sign-in", async () => {
+		const f = fixture([{ loggedIn: false }, { loggedIn: false }, { loggedIn: true }]);
+		try {
+			assert.strictEqual(await f.models(), 0);
+			assert.strictEqual(f.provider.needsSignIn, true);
+			assert.strictEqual(f.provider.signInExpired, true);
+			assert.strictEqual(f.provider.accountSummary, "Sign-in expired");
+			assert.strictEqual(f.asked(), 2, "one no is asked again");
+			f.forget();
+			assert.ok(await f.models() > 0);
+			assert.strictEqual(f.provider.signInExpired, false);
+			assert.deepStrictEqual(f.events.filter(event => event.startsWith("claude.login")), ["claude.login.expired", "claude.login.renewed"]);
+		} finally {
+			f.dispose();
+		}
+	});
+
+	test("one negative answer while the CLI renews the login, or no answer at all, keeps the account", async () => {
+		const f = fixture([{ loggedIn: false }, { loggedIn: true }, undefined]);
+		try {
+			assert.ok(await f.models() > 0);
+			f.forget();
+			assert.ok(await f.models() > 0);
+			assert.strictEqual(f.provider.needsSignIn, false);
+			assert.deepStrictEqual(f.events.filter(event => event.startsWith("claude.login")), []);
+		} finally {
+			f.dispose();
+		}
+	});
+
+	test("the answer is reused until the login's end passes", async () => {
+		const f = fixture([{ loggedIn: true, loginExpiresAt: Date.now() + 40 }, { loggedIn: false }]);
+		try {
+			assert.ok(await f.models() > 0);
+			assert.ok(await f.models() > 0);
+			assert.strictEqual(f.asked(), 1);
+			assert.ok(f.provider.signInEndsAt !== undefined);
+			await new Promise(resolve => setTimeout(resolve, 60));
+			assert.strictEqual(await f.models(), 0);
+			assert.strictEqual(f.provider.signInExpired, true);
+			assert.strictEqual(f.provider.signInEndsAt, undefined);
+		} finally {
+			f.dispose();
+		}
+	});
+});
+
 suite("Claude model catalog", () => {
 	test("builds the discovered catalog from the live runtime rows", () => {
 		const catalog = buildClaudeCatalog(LIVE_CLAUDE_MODEL_ROWS);

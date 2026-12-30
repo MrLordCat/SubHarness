@@ -2252,6 +2252,16 @@ button.chat-image:focus-visible,
 	font-size: 11px;
 }
 
+.quota-sign-in {
+	flex: 0 0 auto;
+	margin-left: auto;
+}
+
+.quota-sign-in-ends {
+	color: var(--vscode-editorWarning-foreground);
+	font-size: 11px;
+}
+
 .picker-popup {
 	position: absolute;
 	z-index: 30;
@@ -2727,6 +2737,77 @@ button.chat-image:focus-visible,
 
 .history-delete:hover {
 	color: var(--aab-error-text);
+}
+
+/* Task chats from other projects: one quiet toggle row above their own list. */
+.history-tasks-toggle {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	min-width: 0;
+	padding: 4px 8px;
+	border: none;
+	border-radius: var(--aab-radius-m);
+	background: transparent;
+	color: var(--vscode-descriptionForeground);
+	font: inherit;
+	font-size: 11px;
+	font-weight: 600;
+	text-align: left;
+	cursor: pointer;
+}
+
+.history-tasks-toggle:hover {
+	background: var(--aab-hover);
+	color: var(--vscode-foreground);
+}
+
+.history-tasks-toggle:focus-visible {
+	outline: 1px solid var(--vscode-focusBorder);
+	outline-offset: -1px;
+}
+
+.history-tasks-label {
+	flex: 1 1 auto;
+	min-width: 0;
+	overflow: hidden;
+	white-space: nowrap;
+	text-overflow: ellipsis;
+}
+
+.history-tasks-count {
+	flex: 0 0 auto;
+	font-weight: 400;
+	font-variant-numeric: tabular-nums;
+}
+
+.history-tasks-toggle .history-status {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+}
+
+.history-tasks-list:not([hidden]) {
+	display: flex;
+	flex-direction: column;
+	gap: 1px;
+}
+
+.history-task-from {
+	flex: 0 1 auto;
+	max-width: 28%;
+	overflow: hidden;
+	white-space: nowrap;
+	text-overflow: ellipsis;
+	color: var(--vscode-descriptionForeground);
+	font-size: 11px;
+}
+
+/* A narrow sidebar has no room for both; the title matters more. */
+@media (max-width: 360px) {
+	.history-task-from {
+		display: none;
+	}
 }
 
 .tool-picker .tool-group {

@@ -12,6 +12,7 @@ export interface ExternalChat {
 	state: "idle" | "running" | "approval" | "question";
 	updatedAt: number;
 	preview?: { role: "user" | "assistant"; text: string };
+	task?: { from: string };
 }
 
 export interface ExternalProject {
@@ -19,6 +20,7 @@ export interface ExternalProject {
 	name: string;
 	online: boolean;
 	compatible: boolean;
+	canManageChats: boolean;
 	updatedAt: number;
 	chats: ExternalChat[];
 }
@@ -44,13 +46,20 @@ export interface ExternalListSnapshot {
 	selection?: { projectId: string; chatId?: string; creating: boolean };
 }
 
+export interface ExternalActionResult {
+	ok: boolean;
+	reason?: string;
+}
+
 export interface ExternalListApi {
 	getSnapshot(): ExternalListSnapshot;
 	/** Calls the listener immediately, then after changes. Returns an unsubscribe function. */
 	subscribe(listener: (snapshot: ExternalListSnapshot) => void): () => void;
-	/** Actions return false if the ID or current state does not allow the operation. */
+	/** Synchronous actions return false if the ID or current state does not allow the operation. */
 	openChat(chatId: string): boolean;
 	createChat(projectId: string): boolean;
+	renameChat(chatId: string, title: string): Promise<ExternalActionResult>;
+	deleteChat(chatId: string): Promise<ExternalActionResult>;
 	closeChat(): boolean;
 	refresh(): Promise<boolean>;
 	linkDevice(): boolean;
@@ -59,6 +68,8 @@ export interface ExternalListApi {
 interface Actions {
 	openChat(chatId: string): boolean;
 	createChat(projectId: string): boolean;
+	renameChat(chatId: string, title: string): Promise<ExternalActionResult>;
+	deleteChat(chatId: string): Promise<ExternalActionResult>;
 	closeChat(): boolean;
 	refresh(): Promise<boolean>;
 	linkDevice(): boolean;
@@ -73,11 +84,12 @@ function handle(kind: string, parts: string[]): string {
 export const projectHandle = (ref: string): string => handle("p", [ref]);
 export const chatHandle = (ref: string, chatId: string): string => handle("c", [ref, chatId]);
 
-export function findChat(machines: readonly RemoteMachine[], id: string): RemoteChatTarget | undefined {
+/** Management checks compatibility in the account view, so a known older window can return its update reason. */
+export function findChat(machines: readonly RemoteMachine[], id: string, forManagement = false): RemoteChatTarget | undefined {
 	for (const machine of machines) {
 		for (const project of machine.projects) {
 			const chat = project.chats.find(item => chatHandle(project.ref, item.id) === id);
-			if (chat && project.compatible) {
+			if (chat && (forManagement ? project.online : project.compatible)) {
 				return { ref: project.ref, chatId: chat.id, title: chat.title };
 			}
 		}
@@ -110,10 +122,11 @@ function catalog(machines: readonly RemoteMachine[]): ExternalMachine[] {
 		for (const project of machine.projects) {
 			item.projects.push({
 				id: projectHandle(project.ref), name: project.project, online: project.online,
-				compatible: project.compatible, updatedAt: project.updatedAt,
+				compatible: project.compatible, canManageChats: project.online && project.compatible && project.features.includes("chat.manage"), updatedAt: project.updatedAt,
 				chats: project.chats.map(chat => ({
 					id: chatHandle(project.ref, chat.id), title: chat.title, state: chat.state, updatedAt: chat.updatedAt,
 					...(chat.preview ? { preview: { role: chat.preview.role, text: chat.preview.text } } : {}),
+					...(chat.task ? { task: { from: chat.task.from } } : {}),
 				})),
 			});
 		}
@@ -183,6 +196,12 @@ export class ExternalListBridge implements ExternalListApi {
 	setActions(actions: Actions | undefined): void { this.actions = actions; }
 	openChat(id: string): boolean { return this.actions?.openChat(id) ?? false; }
 	createChat(id: string): boolean { return this.actions?.createChat(id) ?? false; }
+	renameChat(id: string, title: string): Promise<ExternalActionResult> {
+		return this.actions?.renameChat(id, title) ?? Promise.resolve({ ok: false, reason: "The chat list is not ready." });
+	}
+	deleteChat(id: string): Promise<ExternalActionResult> {
+		return this.actions?.deleteChat(id) ?? Promise.resolve({ ok: false, reason: "The chat list is not ready." });
+	}
 	closeChat(): boolean { return this.actions?.closeChat() ?? false; }
 	refresh(): Promise<boolean> { return this.actions?.refresh() ?? Promise.resolve(false); }
 	linkDevice(): boolean { return this.actions?.linkDevice() ?? false; }
