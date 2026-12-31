@@ -274,16 +274,16 @@ See [development and release workflow](docs/DEVELOPMENT_WORKFLOW.md) and
 [provider contracts](docs/ARCHITECTURE.md#provider-contracts) for the current
 maintenance contracts.
 
-**Latest release: 2.4.4. Current build: 2.4.4.**
+**Latest release: 2.4.5. Current build: 2.4.5.**
 
 ```sh
 npm ci
 npm run compile
 npm run check:metadata
 npm run lint
-npm test              # 2397 extension-host tests passed on VS Code 1.143.1 in the 2.4.4 build
+npm test              # 2402 extension-host tests passed on VS Code 1.143.1 in the 2.4.5 build
 npm run package       # builds the local VSIX
-code --install-extension ./llama-vscode-chat-2.4.4.vsix --force
+code --install-extension ./llama-vscode-chat-2.4.5.vsix --force
 ```
 
 The extension ID is `mrlordcat.llama-vscode-chat`; settings and commands retain

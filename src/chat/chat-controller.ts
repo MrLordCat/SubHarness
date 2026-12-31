@@ -176,7 +176,7 @@ export interface ChatPluginSource {
 	views(chatId: string | undefined): ChatPluginView[];
 	act(key: string, action: string): void;
 	refresh(): Promise<void>;
-	manage(id: string, change: Exclude<ChatPluginChange, "fix">): Promise<void>;
+	manage(id: string, change: Exclude<ChatPluginChange, "fix">): Promise<string | undefined>;
 	/** The request that has the agent repair a plugin; undefined when it is not installed. */
 	repairRequest(id: string): Promise<string | undefined>;
 	readonly onDidChange: Subscribe<void>;
@@ -1167,12 +1167,20 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 		this._remoteSubscription = deps.remote?.onDidChange?.(() => this._broadcast({ type: "remoteAvailability", enabled: this._remoteEnabled() }));
 		const plugins = deps.plugins;
 		this._pluginSubscriptions = plugins ? [
-			plugins.onDidChange(() => this._broadcast(this._pluginsMessage(plugins))),
-			plugins.onDidChangeViews(() => this._broadcast({ type: "pluginViews", views: plugins.views(this._activeId) })),
+			plugins.onDidChange(() => {
+				const message = this._pluginsMessage(plugins);
+				this._broadcast(message);
+				this._postPluginViewers(() => message);
+			}),
+			plugins.onDidChangeViews(() => {
+				this._broadcast({ type: "pluginViews", views: plugins.views(this._activeId) });
+				this._postPluginViewers(sessionId => ({ type: "pluginViews", views: plugins.views(sessionId) }));
+			}),
 			plugins.onData(({ chatId, key, data }) => {
 				if (chatId === undefined || chatId === this._activeId) {
 					this._broadcast({ type: "pluginData", key, data });
 				}
+				this._postPluginViewers(sessionId => chatId === undefined || chatId === sessionId ? { type: "pluginData", key, data } : undefined);
 			}),
 		] : [];
 		// Continuations that were pending when VS Code closed come back without the chat view being opened.
@@ -1220,6 +1228,16 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 	private _pluginsMessage(plugins: ChatPluginSource): Extract<HostMessage, { type: "plugins" }> {
 		const theme = plugins.theme?.();
 		return { type: "plugins", plugins: plugins.list(), ...(theme ? { theme } : {}) };
+	}
+
+	/** Phones and browsers draw plugins in the chat they have open; a window that follows its task there does not. */
+	private _postPluginViewers(message: (sessionId: string) => HostMessage | undefined): void {
+		for (const client of this._remoteClients) {
+			const told = client.sessionId === undefined || client.viewer.opensAnyChat ? undefined : message(client.sessionId);
+			if (told) {
+				this._postRemote(client, told);
+			}
+		}
 	}
 
 	/** Has the agent repair a plugin in a chat of its own; false when it is not installed. */
@@ -1299,7 +1317,7 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 						this._flushDelta(runtime.running);
 					}
 					client.sessionId = runtime.meta.id;
-					this._postRemote(client, this._liveRemoteInit(runtime));
+					this._postRemote(client, this._liveRemoteInit(runtime, !client.viewer.opensAnyChat));
 				}
 			}
 			if (previous && previous !== client.sessionId) {
@@ -1483,7 +1501,7 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 			await this._ensureModels();
 			const loaded = this._runtimes.get(sessionId);
 			const runtime = loaded ?? await this._runtime(meta);
-			const message = this._initMessage(runtime, true);
+			const message = this._initMessage(runtime, true, false);
 			if (!loaded && sessionId !== this._activeId && !this._watchedRemotely(sessionId) && !runtime.running && !runtime.preparing) {
 				this._runtimes.delete(sessionId);
 			}
@@ -1501,7 +1519,10 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 	private async _handleRemote(client: RemoteClient, message: WebviewMessage): Promise<boolean> {
 		// Every allowed command acts on the open chat, so a viewer without one has nothing to command.
 		const refused = !this._remoteClients.has(client) || this._disposed || !REMOTE_VIEWER_COMMANDS.has(message.type)
-			|| client.sessionId === undefined || ("sessionId" in message && message.sessionId !== client.sessionId);
+			|| client.sessionId === undefined || ("sessionId" in message && message.sessionId !== client.sessionId)
+			// The log opens in this window's editor.
+			|| (message.type === "managePlugin" && message.change === "log")
+			|| (message.type === "pluginAction" && !this._deps.plugins?.views(client.sessionId).some(view => view.key === message.key));
 		if (refused) {
 			const seen = client.refused ?? (client.refused = new Set());
 			if (!seen.has(message.type)) {
@@ -2188,11 +2209,22 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 				this._deps.plugins?.act(message.key, message.action);
 				return;
 			case "managePlugin":
-				if (message.change === "fix") {
+				if (message.change === "fix" && source.kind === "remote") {
+					// The chat shown in this window stays; the repair goes into the chat the viewer has open.
+					const runtime = source.client.sessionId ? this._runtimes.get(source.client.sessionId) : undefined;
+					const request = await this._deps.plugins?.repairRequest(message.id);
+					if (request) {
+						await this._send(runtime, request);
+					}
+				} else if (message.change === "fix") {
 					await this.repairPlugin(message.id);
 				} else if (this._deps.plugins) {
-					await this._deps.plugins.manage(message.id, message.change);
-					this._broadcast(this._pluginsMessage(this._deps.plugins));
+					const error = await this._deps.plugins.manage(message.id, message.change);
+					const told = this._pluginsMessage(this._deps.plugins);
+					this._broadcast(told);
+					if (source.kind === "remote") {
+						this._reply(source, { ...told, ...(error ? { error } : {}) });
+					}
 				}
 				return;
 			case "setToolsEnabled":
@@ -4927,8 +4959,8 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 	 * The init a remote viewer gets for a live chat. A long chat gives only its newest turns: the whole of it can be
 	 * tens of MB, which does not cross the relay before the viewer stops waiting for the chat.
 	 */
-	private _liveRemoteInit(runtime: SessionRuntime): HostMessage {
-		const init = this._initMessage(runtime, true);
+	private _liveRemoteInit(runtime: SessionRuntime, withPlugins: boolean): HostMessage {
+		const init = this._initMessage(runtime, true, withPlugins);
 		const short = shortenChat(init, this._deps.remoteInitBytes ?? REMOTE_LIVE_INIT_BYTES, {
 			id: "remote-view-shortened",
 			keepLastTurn: true,
@@ -4941,8 +4973,11 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 		return short.snapshot as HostMessage;
 	}
 
-	/** The init message of a chat: the window's open one, or a remote viewer's, which gets no desktop-only state. */
-	private _initMessage(runtime = this._active(), remote = false): HostMessage {
+	/**
+	 * The init message of a chat: the window's open one, or a remote viewer's, which gets no desktop-only state. A saved
+	 * snapshot goes without plugins: their live views would stand still in it.
+	 */
+	private _initMessage(runtime = this._active(), remote = false, withPlugins = true): HostMessage {
 		if (!runtime) {
 			throw new Error("The chat session is not loaded.");
 		}
@@ -4950,7 +4985,7 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 		const contextSettings = this._contextSettings();
 		const selected = remote ? this._modelFor(runtime) : this._selectedModelId;
 		const groups = groupModels(this._models);
-		const pluginTheme = remote ? undefined : this._deps.plugins?.theme?.();
+		const pluginTheme = withPlugins ? this._deps.plugins?.theme?.() : undefined;
 		return {
 			type: "init",
 			session: { ...runtime.meta },
@@ -4974,7 +5009,7 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 			subagents: this._subagentViews(runtime),
 			alwaysAllowed: remote ? [] : this._alwaysAllowedKinds(),
 			remoteEnabled: this._remoteEnabled(),
-			...(this._deps.plugins && !remote ? {
+			...(this._deps.plugins && withPlugins ? {
 				plugins: this._deps.plugins.list(), pluginViews: this._deps.plugins.views(runtime.meta.id),
 				...(pluginTheme ? { pluginTheme } : {}),
 			} : {}),

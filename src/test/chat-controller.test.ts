@@ -6760,6 +6760,7 @@ interface FakePluginSource extends ChatPluginSource {
 	refreshes: number;
 	repairRequests: string[];
 	repair: string | undefined;
+	manageError?: string;
 	fireChange(): void;
 	fireViews(): void;
 	fireData(data: { chatId?: string; key: string; data: Record<string, unknown> }): void;
@@ -6794,7 +6795,10 @@ function fakePluginSource(infos: ChatPluginInfo[] = [], views: ChatPluginView[] 
 		},
 		act: (key, action) => { fake.acts.push({ key, action }); },
 		refresh: async () => { fake.refreshes += 1; },
-		manage: async (id, change) => { fake.managed.push({ id, change }); },
+		manage: async (id, change) => {
+			fake.managed.push({ id, change });
+			return fake.manageError;
+		},
 		repairRequest: async id => {
 			fake.repairRequests.push(id);
 			return fake.repair;
@@ -7001,10 +7005,11 @@ suite("chat controller plugins", () => {
 		assert.deepStrictEqual(source.repairRequests, ["demo", "demo"]);
 	});
 
-	test("a remote viewer gets no plugin fields in init and its plugin messages are refused", async () => {
+	test("a remote viewer sees the plugins of the chat it has open and manages them", async () => {
 		remote = remoteSwitch(true);
 		const source = fakePluginSource([info({ id: "demo" })], [view("view-1")]);
-		const current = start(new FakeBackend(), source, { remote: remote.deps });
+		const backend = new FakeBackend([textRound("Fixed.")]);
+		const current = start(backend, source, { remote: remote.deps });
 		const init = await opened(current);
 		assert.deepStrictEqual(init.plugins, [info({ id: "demo" })]);
 		assert.strictEqual(init.pluginViews?.length, 1);
@@ -7012,22 +7017,46 @@ suite("chat controller plugins", () => {
 		await waitForAsync(async () => (await current.store.get(init.session.id))?.remote === true, "chat shared");
 		const viewer = new FakeRemoteViewer();
 		const connection = current.controller.connectRemote(viewer);
+		const window = Object.assign(new FakeRemoteViewer(), { opensAnyChat: () => true });
+		const follower = current.controller.connectRemote(window);
 		try {
 			assert.strictEqual(await connection.subscribe(init.session.id), true);
+			assert.strictEqual(await follower.subscribe(init.session.id), true);
 			const remoteInit = viewer.ofType("init")[0];
-			assert.strictEqual("plugins" in remoteInit, false);
-			assert.strictEqual("pluginViews" in remoteInit, false);
-			assert.strictEqual(await connection.handle({ type: "pluginAction", key: "view-1", action: "stop" }), false);
-			assert.strictEqual(await connection.handle({ type: "managePlugin", id: "demo", change: "enable" }), false);
-			assert.strictEqual(await connection.handle({ type: "managePlugin", id: "demo", change: "fix" }), false);
-			assert.strictEqual(await connection.handle({ type: "listPlugins" }), false);
-			await new Promise<void>(resolve => setTimeout(resolve, 50));
-			assert.deepStrictEqual(source.acts, []);
-			assert.deepStrictEqual(source.managed, []);
-			assert.deepStrictEqual(source.repairRequests, []);
-			assert.strictEqual(source.refreshes, 0);
-			assert.strictEqual(current.webview.ofType("init").length, 1);
+			assert.deepStrictEqual(remoteInit.plugins, [info({ id: "demo" })]);
+			assert.deepStrictEqual(remoteInit.pluginViews, [view("view-1")]);
+			assert.strictEqual("plugins" in window.ofType("init")[0], false, "a window that follows its task draws none");
+			const snapshot = await current.controller.remoteSnapshot(init.session.id);
+			assert.ok(snapshot && !("pluginViews" in snapshot), "a saved copy has no live views");
+
+			source.viewsFor = chatId => chatId === init.session.id ? [view("view-2")] : [];
+			source.fireViews();
+			source.fireChange();
+			source.fireData({ chatId: init.session.id, key: "view-2", data: { x: 2 } });
+			source.fireData({ chatId: "another-chat", key: "other", data: { x: 3 } });
+			assert.deepStrictEqual(viewer.ofType("pluginViews").at(-1)?.views, [view("view-2")]);
+			assert.strictEqual(viewer.ofType("plugins").length, 1);
+			assert.deepStrictEqual(viewer.ofType("pluginData").map(message => message.key), ["view-2"], "values of another chat stay away");
+			assert.strictEqual(window.ofType("pluginViews").length + window.ofType("pluginData").length + window.ofType("plugins").length, 0);
+
+			assert.strictEqual(await connection.handle({ type: "pluginAction", key: "other", action: "stop" }), false, "a view of another chat");
+			assert.strictEqual(await connection.handle({ type: "managePlugin", id: "demo", change: "log" }), false, "the log opens in the window's editor");
+			assert.strictEqual(await connection.handle({ type: "pluginAction", key: "view-2", action: "stop" }), true);
+			await waitFor(() => source.acts.length === 1, "button");
+			assert.deepStrictEqual(source.acts, [{ key: "view-2", action: "stop" }]);
+			source.manageError = "demo: it did not start";
+			assert.strictEqual(await connection.handle({ type: "managePlugin", id: "demo", change: "enable" }), true);
+			await waitFor(() => viewer.ofType("plugins").some(message => message.error === "demo: it did not start"), "the reason");
+			assert.deepStrictEqual(source.managed, [{ id: "demo", change: "enable" }]);
+			assert.strictEqual(await connection.handle({ type: "listPlugins" }), true);
+			await waitFor(() => source.refreshes === 1, "refresh");
+
+			assert.strictEqual(await connection.handle({ type: "managePlugin", id: "demo", change: "fix" }), true);
+			await waitFor(() => backend.requests.length === 1, "repair request");
+			assert.strictEqual(current.webview.ofType("init").length, 1, "the window keeps its chat");
+			await waitFor(() => viewer.ofType("run").at(-1)?.run.running === false, "repair done in the viewer's chat");
 		} finally {
+			follower.dispose();
 			connection.dispose();
 		}
 	});

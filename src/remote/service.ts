@@ -10,7 +10,7 @@ import * as vscode from "vscode";
 import type { RemoteChatConnection, RemoteChatNotice, RemoteChatViewer } from "../chat/chat-controller";
 import type { HostMessage } from "../chat/shared/protocol";
 import { onSubagentModelProfilesChanged } from "../subagent-guidance";
-import type { RemoteChatSummary, RemoteTaskModel } from "./protocol";
+import type { RemoteChatSummary, RemotePluginOffer, RemoteTaskModel } from "./protocol";
 import { RemoteAccountView } from "./client-session";
 import type { RemoteTaskDecision } from "./chat-host";
 import type { RemoteTaskChat, RemoteTaskRequest } from "./chat-protocol";
@@ -69,6 +69,19 @@ export interface RemoteServiceDeps {
 	log?: (event: string, data: Record<string, unknown>) => void;
 	/** This window's recent Remote events, which another window of the account may read; none without it. */
 	events?: RemoteEventTail;
+	/** Chat plugins the user of this computer shares with the linked windows. */
+	plugins?: {
+		shared(): readonly RemotePluginOffer[];
+		onDidChangeShared(listener: () => void): { dispose(): void };
+		/** Files of a shared one; undefined when it is not shared. */
+		pack(id: string): Promise<Array<{ path: string; data: Buffer }> | undefined>;
+	};
+}
+
+/** A plugin another computer shares, with the way to its files. */
+export interface SharedPluginOffer extends RemotePluginOffer {
+	from: string;
+	fetch(): Promise<Array<{ path: string; data: Buffer }>>;
 }
 
 /** What Quick Access shows. */
@@ -152,6 +165,10 @@ export class RemoteService implements vscode.Disposable {
 	private readonly changed = new vscode.EventEmitter<void>();
 	/** Quick Access and the status bar follow this. */
 	readonly onDidChange = this.changed.event;
+	private readonly offersChanged = new vscode.EventEmitter<void>();
+	/** Other computers share other plugins now, or went away. */
+	readonly onDidChangePluginOffers = this.offersChanged.event;
+	private lastOffers = "[]";
 	private readonly disposables: vscode.Disposable[] = [];
 	private account: string | undefined;
 	private disposed = false;
@@ -205,6 +222,7 @@ export class RemoteService implements vscode.Disposable {
 			registered.registration,
 			this.statusBar,
 			this.changed,
+			this.offersChanged,
 			this.auth.onDidChangeSessions(() => {
 				void this.refreshAccount();
 				void this.sessionChanged();
@@ -287,6 +305,42 @@ export class RemoteService implements vscode.Disposable {
 		this.stopLive();
 		for (const disposable of this.disposables) {
 			disposable.dispose();
+		}
+	}
+
+	/** Plugins other computers of the account share, from windows that are online now. */
+	pluginOffers(): SharedPluginOffer[] {
+		const live = this.live;
+		const account = live?.account;
+		if (!live || !account || !live.connection.online) {
+			return [];
+		}
+		const offers = new Map<string, SharedPluginOffer>();
+		for (const machine of account.machines) {
+			if (machine.deviceId === live.keys.identity.deviceId) {
+				continue;
+			}
+			for (const project of machine.projects.filter(item => item.online && item.compatible)) {
+				for (const plugin of project.plugins) {
+					// Every window of a computer names the same plugins; one of them is enough.
+					const key = `${machine.deviceId}/${plugin.id}/${plugin.version}`;
+					if (!offers.has(key)) {
+						offers.set(key, {
+							...plugin, from: machine.name,
+							fetch: async () => (await account.fetchPlugin(project.ref, plugin.id)).map(file => ({ path: file.path, data: Buffer.from(file.data, "base64") })),
+						});
+					}
+				}
+			}
+		}
+		return [...offers.values()];
+	}
+
+	private checkOffers(): void {
+		const offers = JSON.stringify(this.pluginOffers());
+		if (offers !== this.lastOffers && !this.disposed) {
+			this.lastOffers = offers;
+			this.offersChanged.fire();
 		}
 	}
 
@@ -469,6 +523,7 @@ export class RemoteService implements vscode.Disposable {
 			diagnostics: limit => this.deps.events?.tail(limit) ?? [],
 			chats: async limit => taskMode() === "off" ? undefined : this.deps.chats.taskChats(limit),
 			openAnyChat: () => taskMode() !== "off",
+			plugin: async id => (await this.deps.plugins?.pack(id))?.map(file => ({ path: file.path, data: file.data.toString("base64") })),
 			readFile: (target, base) => readWorkspaceFile(target, base, {
 				folders: () => (vscode.workspace.workspaceFolders ?? []).filter(folder => folder.uri.scheme === "file").map(folder => folder.uri.fsPath),
 				find: async (relative, limit) => (await vscode.workspace.findFiles(`**/${relative}`, "**/{node_modules,.git}/**", limit))
@@ -504,6 +559,7 @@ export class RemoteService implements vscode.Disposable {
 				taskTargets: () => taskMode() === "off" ? undefined : ["new", "chat"],
 				features: () => REMOTE_FEATURES,
 				about: () => this.projectAbout,
+				plugins: () => this.deps.plugins?.shared() ?? [],
 				snapshot: chatId => chats.remoteSnapshot(chatId),
 			},
 		});
@@ -514,6 +570,7 @@ export class RemoteService implements vscode.Disposable {
 			host.onDidChange(() => this.update()),
 			chats.onDidChangeRemoteChats(() => presence.changed()),
 			onSubagentModelProfilesChanged(() => presence.modelsChanged()),
+			...(this.deps.plugins ? [this.deps.plugins.onDidChangeShared(() => presence.modelsChanged())] : []),
 			chats.onRemoteNotice(notice => {
 				void push.send({ category: notice.category, chatId: notice.sessionId, title: notice.title, text: notice.text });
 			}),
@@ -539,6 +596,7 @@ export class RemoteService implements vscode.Disposable {
 		live.endpoint.dispose();
 		live.directory.dispose();
 		live.connection.dispose();
+		this.checkOffers();
 	}
 
 	/** The other projects' windows while this one is online and linked; undefined otherwise. */
@@ -547,10 +605,13 @@ export class RemoteService implements vscode.Disposable {
 		if (!live || !live.connection.online || live.directory.current?.selfState !== "trusted") {
 			return undefined;
 		}
-		live.account ??= new RemoteAccountView({
-			connection: live.connection, directory: live.directory, endpoint: live.endpoint, keys: live.keys,
-			ownProjectKey: live.projectKey, bootstrapDirectory: false, log: (event, data) => this.log(event, data),
-		});
+		if (!live.account) {
+			live.account = new RemoteAccountView({
+				connection: live.connection, directory: live.directory, endpoint: live.endpoint, keys: live.keys,
+				ownProjectKey: live.projectKey, bootstrapDirectory: false, log: (event, data) => this.log(event, data),
+			});
+			live.account.onDidChange(() => this.checkOffers());
+		}
 		return live.account;
 	}
 
@@ -761,6 +822,8 @@ export class RemoteService implements vscode.Disposable {
 			void live.directory.setName(os.hostname()).catch(error => this.log("remote.devices.name_failed", { message: error instanceof Error ? error.message : String(error) }));
 		}
 		if (snapshot.selfState === "trusted") {
+			// Follows the other windows from now on, so the plugins they share show in the list.
+			this.accountView();
 			void this.offerRevokeBlocked(live, snapshot).catch(error => this.log("remote.devices.blocked_offer_failed", { message: error instanceof Error ? error.message : String(error) }));
 		}
 		this.update();

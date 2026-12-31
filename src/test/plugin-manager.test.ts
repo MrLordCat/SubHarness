@@ -104,6 +104,62 @@ suite("Plugin manager", function () {
 		assert.strictEqual(manager.views("chat-1").length, 1);
 	});
 
+	test("a shared plugin installs on another computer, updates from there and keeps its own state", async () => {
+		const home = await open();
+		await home.install(await write(SHOW), "project");
+		assert.deepStrictEqual(home.shared(), []);
+		assert.strictEqual(await store().pack("demo"), undefined, "nothing leaves before it is shared");
+		await home.setShared("demo", true);
+		assert.deepStrictEqual(home.shared(), [{ id: "demo", name: "Demo", version: "1.0.0", scope: "project" }]);
+		assert.strictEqual(home.list()[0].shared, true);
+
+		const away = await open({
+			store: new PluginStore({ dir: path.join(root, "away") }),
+			offers: () => home.shared().map(offer => ({ ...offer, from: "Workstation", fetch: async () => await store().pack(offer.id) ?? [] })),
+		});
+		assert.deepStrictEqual(away.list().map(({ id, state: now, from }) => [id, now, from]), [["demo", "available", "Workstation"]]);
+		await away.installShared("demo");
+		assert.strictEqual(state(away), "ready");
+		assert.strictEqual(away.list()[0].from, undefined, "the same version is no news");
+		assert.deepStrictEqual(away.shared(), [], "a copy is not shared on by itself");
+
+		await home.install(await write(SHOW.replace("command.text", "'second'"), { version: "1.1.0" }), "project");
+		assert.strictEqual(home.shared()[0].version, "1.1.0", "an update stays shared");
+		await away.refresh();
+		assert.deepStrictEqual([away.list()[0].update, away.list()[0].from], ["1.1.0", "Workstation"]);
+		await away.installShared("demo");
+		assert.deepStrictEqual([away.list()[0].version, away.list()[0].previous], ["1.1.0", "1.0.0"]);
+
+		await home.setShared("demo", false);
+		await away.refresh();
+		assert.strictEqual(state(away), "ready", "an installed copy stays");
+		await away.remove("demo");
+		assert.deepStrictEqual(away.list(), []);
+		await assert.rejects(away.installShared("demo"), /No computer that is online/);
+	});
+
+	test("a shared plugin of another project on this computer is offered here, and wrong files change nothing", async () => {
+		const home = await open();
+		await home.install(await write(SHOW), "project");
+		await home.setShared("demo", true);
+		const other = path.join(root, "other");
+		await fs.mkdir(other);
+		const files = async (file: string) => [...await store().pack("demo") ?? [], { path: file, data: Buffer.from("x") }];
+		const offer = { id: "stray", name: "Stray", version: "1.0.0", scope: "project" as const, from: "Workstation" };
+		let extra = "../outside.mjs";
+		const neighbour = await open({ folders: () => [{ name: "other", fsPath: other }], offers: () => [{ ...offer, fetch: () => files(extra) }] });
+		assert.strictEqual(neighbour.list().find(plugin => plugin.id === "demo")?.from, "this computer");
+		await neighbour.installShared("demo");
+		assert.strictEqual(state(neighbour), "ready");
+		await home.refresh();
+		assert.strictEqual(state(home), "ready", "it stays installed for the first project");
+
+		await assert.rejects(neighbour.installShared("stray"), /outside its folder/);
+		extra = "more.mjs";
+		await assert.rejects(neighbour.installShared("stray"), /sent the plugin demo instead/);
+		assert.strictEqual(state(neighbour, "stray"), "available");
+	});
+
 	test("other commands neither start it nor reach it", async () => {
 		const manager = await open();
 		await manager.install(await write(SHOW), "project");

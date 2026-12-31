@@ -360,7 +360,13 @@ sh-bar { color: var(--vscode-charts-blue, #3794ff); }
 .slot.busy { border-color: var(--vscode-charts-green); background: color-mix(in srgb, var(--vscode-charts-green) 20%, transparent); }
 ```
 
-## Not possible yet
+## Phones, browsers and other computers
 
-Phones and browsers do not show plugin views and colours yet. Changes to tool
-calls, tools and instructions work there too, since the agent runs here.
+Phones and browsers show the views and colours of the chat they have open; new
+values reach them once a second, so make a layout that also fits 320 px. Your
+code runs on this computer only.
+
+The user can share an installed plugin from the list. Other VS Code windows
+linked with Remote then offer it, and action install with its id installs it
+there. Do not write paths, ports or keys of one computer into a plugin that may
+be shared.

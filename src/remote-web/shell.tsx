@@ -5,6 +5,7 @@ import type { ChatAttachmentTarget, ChatDraft } from "../chat/shared/protocol";
 import { App } from "../chat/webview/app";
 import { TASKS_SECTION_LABEL, TASK_TITLE_PREFIX, taskDisplayTitle } from "../chat/webview/history-groups";
 import { readPastedFiles } from "../chat/webview/pasted-files";
+import { applyPluginTheme } from "../chat/webview/plugin-theme";
 import { ChatStore } from "../chat/webview/store";
 import { REMOTE_VIEWER_COMMANDS } from "../remote/chat-protocol";
 import type { RemoteChatView, RemoteChatViewState, RemoteMachine, RemoteProject } from "../remote/client-session";
@@ -952,6 +953,8 @@ function ChatScreen({ client, machines, displayedTitle, target, wide, visible, d
 				void view.command(message);
 			}
 		});
+		// Colours of the window's plugins hold while its chat is open.
+		const colours = store.subscribe(() => applyPluginTheme(store.pluginTheme));
 		const host = view.onHost(message => {
 			if (message.type === "init" || message.type === "session") { setLiveTitle(message.session.title); }
 			// Remote never sends drafts to the window. Restore this page's draft when a chat is reopened.
@@ -967,6 +970,8 @@ function ChatScreen({ client, machines, displayedTitle, target, wide, visible, d
 				drafts.set(chatHandle(view.ref, chatId), { text: store.draftText, attachments: [...store.pendingAttachments] });
 			}
 			setChatSink(undefined);
+			colours();
+			applyPluginTheme(undefined);
 			host.dispose();
 			states.dispose();
 			view.close();

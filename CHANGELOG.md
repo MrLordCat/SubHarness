@@ -1,5 +1,14 @@
 # Changelog
 
+## 2.4.5 - 2026-12-31
+
+- Added: phones and browsers show plugins: their views with live values (once a
+  second), colours, buttons and the list. nodividin.ee needs this client once;
+  plugins written later need no update there.
+- Added: **Share** in the plugin list offers a plugin to your other VS Code
+  windows linked with Remote. They install and update it from their own list,
+  and its files go over the encrypted channel.
+
 ## 2.4.4 - 2026-12-31
 
 - Added: plugins. An agent in any project can write one and install it at once,
@@ -18,8 +27,8 @@
   the chat's colours. A changed command still goes through your rules for
   dangerous commands, and the result names the plugin that changed it. Three
   changed calls in a row that fail turn the plugin off.
-- Not yet: plugin views on phones and in the browser, and sharing plugins with
-  other windows.
+- Not in this release: plugin views on phones and in the browser, and sharing
+  plugins with other windows.
 
 ## 2.4.3 - 2026-12-31
 

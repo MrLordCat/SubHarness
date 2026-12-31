@@ -4,7 +4,7 @@
  */
 import type { HostMessage, WebviewMessage } from "../chat/shared/protocol";
 import { parseDiagnosticEvents, REMOTE_DIAGNOSTICS_DEFAULT, REMOTE_DIAGNOSTICS_LIMIT, type RemoteDiagnosticEvent } from "./diagnostics";
-import { isObject } from "./protocol";
+import { isObject, REMOTE_PLUGIN_ID } from "./protocol";
 
 /** Viewer → window. */
 export type ChatChannelRequest =
@@ -35,7 +35,17 @@ export type ChatChannelRequest =
 	 */
 	| { t: "file.read"; target: string; base?: string }
 	/** The window's recent chats, shared or not, for a task into one of them (since 2.2.3); only VS Code windows get them. */
-	| { t: "chats.list"; limit: number };
+	| { t: "chats.list"; limit: number }
+	/** The files of a chat plugin its user shares (since 2.4.5), answered with `plugin`; only VS Code windows get them. */
+	| { t: "plugin.get"; id: string };
+
+/** A file of a plugin: its path in the plugin's folder with forward slashes, and its bytes in base64. */
+export interface RemotePluginFile {
+	path: string;
+	data: string;
+}
+
+export const REMOTE_PLUGIN_LIMITS = { files: 200, bytes: 5 * 1_048_576, pathChars: 200 } as const;
 
 export interface RemoteTaskRequest {
 	/** The sender's id for this task, echoed in the answer. */
@@ -102,6 +112,8 @@ export type ChatChannelEvent =
 	/** `now`: the window's clock when it answered, to tell a clock offset. */
 	| { t: "diagnostics"; now: number; events: RemoteDiagnosticEvent[] }
 	| ({ t: "file"; target: string } & RemoteFileAnswer)
+	/** `reason` when there are no files: the plugin is not shared, or the asker is no VS Code window. */
+	| { t: "plugin"; id: string; files?: RemotePluginFile[]; reason?: string }
 	| RemotePong;
 
 /** The answer to `file.read`: the file, the workspace files a short name could mean, or why there is none. */
@@ -150,6 +162,8 @@ export const REMOTE_VIEWER_COMMANDS: ReadonlySet<WebviewMessage["type"]> = new S
 	// The context popup and the stars of the model picker (since 2.3.14). A window that takes them sends its
 	// contextSettings with `init`; without those the page offers neither.
 	"saveContextSettings", "setFavoriteModel",
+	// The plugin list and the buttons of plugin views (since 2.4.5). A window that takes them sends its plugins with `init`.
+	"listPlugins", "pluginAction", "managePlugin",
 ]);
 
 const CHAT_ID = /^[A-Za-z0-9_-]{1,128}$/;
@@ -191,6 +205,7 @@ export function parseChatChannelRequest(value: unknown): ChatChannelRequest | un
 			const limit = typeof value.limit === "number" && Number.isInteger(value.limit) && value.limit >= 1 && value.limit <= REMOTE_TASK_CHATS_LIMIT ? value.limit : REMOTE_TASK_CHATS_LIMIT;
 			return { t: "chats.list", limit };
 		}
+		case "plugin.get": return typeof value.id === "string" && REMOTE_PLUGIN_ID.test(value.id) ? { t: "plugin.get", id: value.id } : undefined;
 		default: return undefined;
 	}
 }
@@ -243,6 +258,33 @@ export function parseTaskFiles(value: unknown): RemoteTaskFile[] | undefined {
 			return undefined;
 		}
 		files.push({ name: item.name, data: item.data });
+	}
+	return files;
+}
+
+/** A path that stays in the folder it is joined to, on every system. */
+function isInnerPath(value: string): boolean {
+	return value.length > 0 && value.length <= REMOTE_PLUGIN_LIMITS.pathChars
+		// eslint-disable-next-line no-control-regex
+		&& value.split("/").every(part => part.length > 0 && !/[\\:*?"<>|\u0000-\u001f]/.test(part) && !/[. ]$/.test(part));
+}
+
+/** A plugin's files within the limits; undefined when any is malformed, or they are too many or too big. */
+export function parsePluginFiles(value: unknown): RemotePluginFile[] | undefined {
+	if (!Array.isArray(value) || value.length === 0 || value.length > REMOTE_PLUGIN_LIMITS.files) {
+		return undefined;
+	}
+	let bytes = 0;
+	const files: RemotePluginFile[] = [];
+	for (const item of value as unknown[]) {
+		if (!isObject(item) || typeof item.path !== "string" || !isInnerPath(item.path) || typeof item.data !== "string" || item.data.length % 4 !== 0 || !BASE64.test(item.data)) {
+			return undefined;
+		}
+		bytes += item.data.length / 4 * 3;
+		if (bytes > REMOTE_PLUGIN_LIMITS.bytes + 2 * REMOTE_PLUGIN_LIMITS.files) {
+			return undefined;
+		}
+		files.push({ path: item.path, data: item.data });
 	}
 	return files;
 }
@@ -336,6 +378,14 @@ export function parseChatChannelEvent(value: unknown): ChatChannelEvent | undefi
 		case "file": {
 			const answer = parseFileAnswer(value);
 			return typeof value.target === "string" && value.target.length <= REMOTE_FILE_LIMITS.targetChars && answer ? { t: "file", target: value.target, ...answer } : undefined;
+		}
+		case "plugin": {
+			const files = value.files === undefined ? undefined : parsePluginFiles(value.files);
+			if (typeof value.id !== "string" || !REMOTE_PLUGIN_ID.test(value.id)) {
+				return undefined;
+			}
+			return files ? { t: "plugin", id: value.id, files }
+				: { t: "plugin", id: value.id, reason: typeof value.reason === "string" ? value.reason.slice(0, REMOTE_FILE_LIMITS.reasonChars) : "That window sent files that cannot be used." };
 		}
 		case "pong": {
 			const count = (field: unknown): number | undefined => typeof field === "number" && Number.isInteger(field) && field >= 0 ? field : undefined;

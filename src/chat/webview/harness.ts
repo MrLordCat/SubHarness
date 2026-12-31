@@ -309,7 +309,8 @@ let currentChanges: ChatChangeSet = demo?.changes ?? {
 };
 
 let samplePlugins: ChatPluginInfo[] = [
-	{ id: "llama-server", name: "llama.cpp server", version: "1.4.0", description: "See server speed, memory use and active slots in the chat.", effects: ["shows a view", "changes calls of run_in_terminal"], state: "running", scope: "all", update: "1.5.0", previous: "1.3.2" },
+	{ id: "llama-server", name: "llama.cpp server", version: "1.4.0", description: "See server speed, memory use and active slots in the chat.", effects: ["shows a view", "changes calls of run_in_terminal"], state: "running", scope: "all", update: "1.5.0", previous: "1.3.2", shared: true },
+	{ id: "gpu-meter", name: "GPU meter", version: "1.1.0", description: "Shows the memory and load of the GPU.", state: "available", scope: "all", from: "Chris" },
 	{ id: "shortcuts", name: "Project shortcuts", version: "0.8.1", description: "Run common project commands from the chat.", state: "ready", scope: "project" },
 	{ id: "notes", name: "Project notes and diagnostics", version: "2.0.1", description: "Keeps project notes and checks their links.", state: "failed", scope: "project",
 		problem: ["Error: Could not read the project notes", "  at loadNotes (plugins/notes/index.js:42:11)", "  at async start (plugins/notes/index.js:18:5)", "", "The notes folder was moved while the plugin was running.", "Expected: .subharness/notes", "Check that the folder exists and that this project can read it.", "The plugin was turned off to keep the chat working.", "", "Additional details:", "ENOENT: no such file or directory", "  open '.subharness/notes/index.json'"].join("\n") },

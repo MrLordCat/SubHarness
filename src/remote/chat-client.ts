@@ -134,6 +134,11 @@ export class RemoteChatClient {
 		return this.request({ t: "diagnostics", limit }, event => event.t === "diagnostics" ? { now: event.now, events: event.events } : undefined, timeoutMs);
 	}
 
+	/** The files of a plugin shared there, or why there are none; undefined when the window does not answer in time. */
+	plugin(id: string, timeoutMs: number): Promise<Extract<ChatChannelEvent, { t: "plugin" }> | undefined> {
+		return this.request({ t: "plugin.get", id }, event => event.t === "plugin" && event.id === id ? event : undefined, timeoutMs);
+	}
+
 	/** Sends a request and resolves with the first event `match` accepts, or undefined on timeout or close. */
 	private request<T>(request: ChatChannelRequest, match: (event: ChatChannelEvent) => T | undefined, timeoutMs: number): Promise<T | undefined> {
 		return new Promise(resolve => {

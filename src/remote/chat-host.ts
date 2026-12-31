@@ -6,7 +6,7 @@ import type { RemoteChatConnection, RemoteChatViewer } from "../chat/chat-contro
 import type { HostMessage } from "../chat/shared/protocol";
 import type { Channel, ChannelEndpoint } from "./channel";
 import {
-	parseChatChannelRequest, REMOTE_TASK_MAX_DEPTH, type ChatChannelEvent, type RemoteFileAnswer, type RemotePong, type RemoteTaskChat, type RemoteTaskDeclineCode,
+	parseChatChannelRequest, REMOTE_TASK_MAX_DEPTH, type ChatChannelEvent, type RemoteFileAnswer, type RemotePluginFile, type RemotePong, type RemoteTaskChat, type RemoteTaskDeclineCode,
 	type RemoteTaskFile, type RemoteTaskRequest,
 } from "./chat-protocol";
 import type { RemoteDiagnosticEvent } from "./diagnostics";
@@ -36,20 +36,43 @@ export interface ChatChannelHostOptions {
 	readFile?(target: string, base: string | undefined): Promise<RemoteFileAnswer>;
 	/** The newest chats for another window's task into one of them; undefined while this window takes no tasks. */
 	chats?(limit: number): Promise<RemoteTaskChat[] | undefined>;
+	/** The files of a plugin the user shares; undefined when it is not shared. Without it none are given out. */
+	plugin?(id: string): Promise<RemotePluginFile[] | undefined>;
 	/** Whether another VS Code window may open chats that are not shared, to follow its task in one (tasks on). */
 	openAnyChat?(): boolean;
 }
 
 type TextDelta = Extract<HostMessage, { type: "textDelta" }>;
+type PluginData = Extract<HostMessage, { type: "pluginData" }>;
+
+/** Live values of plugins cross the relay at most this often; the chat in the window gets them several times a second. */
+const PLUGIN_DATA_MS = 1_000;
 
 /** One viewer's outgoing stream: in order, with the pending text delta merged until the timer or the next message. */
 class Outbox {
 	private delta: TextDelta | undefined;
 	private timer: ReturnType<typeof setTimeout> | undefined;
+	/** The newest values of each plugin view, not sent yet. */
+	private readonly pluginData = new Map<string, PluginData>();
+	private pluginTimer: ReturnType<typeof setTimeout> | undefined;
 
 	constructor(private readonly channel: Channel, private readonly mergeMs: number, private readonly log: (event: string, data: Record<string, unknown>) => void) {}
 
 	post(message: HostMessage): void {
+		if (message.type === "pluginData") {
+			this.pluginData.set(message.key, message);
+			this.pluginTimer ??= setTimeout(() => {
+				this.pluginTimer = undefined;
+				const waiting = [...this.pluginData.values()];
+				this.pluginData.clear();
+				waiting.forEach(data => this.send({ t: "host", message: data }));
+			}, PLUGIN_DATA_MS);
+			return;
+		}
+		if (message.type === "pluginViews" || message.type === "init") {
+			// These carry the values of now; older ones must not follow them.
+			this.pluginData.clear();
+		}
 		if (message.type === "textDelta") {
 			if (this.delta && this.delta.messageId === message.messageId && this.delta.kind === message.kind) {
 				this.delta = { ...this.delta, text: this.delta.text + message.text };
@@ -84,6 +107,9 @@ class Outbox {
 		if (this.timer) {
 			clearTimeout(this.timer);
 		}
+		clearTimeout(this.pluginTimer);
+		this.pluginTimer = undefined;
+		this.pluginData.clear();
 		this.timer = undefined;
 		this.delta = undefined;
 	}
@@ -290,6 +316,20 @@ export class ChatChannelHost {
 				viewer.outbox.send(chats
 					? { t: "chats.listed", chats: chats.slice(0, request.limit) }
 					: { t: "chats.listed", chats: [], reason: viewer.channel.peer.identity.kind === "vscode" ? "That window takes no tasks." : "Only VS Code windows list chats for tasks." });
+				return;
+			}
+			case "plugin.get": {
+				// Plugins run in VS Code windows only, so nobody else has a use for their files.
+				const window = viewer.channel.peer.identity.kind === "vscode";
+				const files = window
+					? await this.options.plugin?.(request.id).catch(error => {
+						this.log("remote.chat_host.plugin_failed", { message: error instanceof Error ? error.message : String(error) });
+						return undefined;
+					})
+					: undefined;
+				this.log("remote.chat_host.plugin", { files: files?.length ?? 0 });
+				viewer.outbox.send(files ? { t: "plugin", id: request.id, files }
+					: { t: "plugin", id: request.id, reason: window ? "The plugin is no longer shared there." : "Only VS Code windows get plugins." });
 				return;
 			}
 			case "diagnostics": {

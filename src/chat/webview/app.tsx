@@ -117,7 +117,7 @@ export function App({ store }: { store: ChatStore }) {
 					onSetRemote={(sessionId, remote) => postMessage({ type: "setSessionRemote", sessionId, remote })}
 				/>
 				{store.session?.remote ? <span class="chat-remote-chip" title="This chat is shared with your other devices">remote</span> : null}
-				<PluginsPanel plugins={store.plugins} />
+				<PluginsPanel plugins={store.plugins} remote={remote} canShare={store.remoteEnabled} error={store.pluginsError} />
 				<MemoryPanel memory={store.memory} onList={onListMemory} />
 				<ActivityBadge activity={store.activity} onClick={onShowActivity} />
 			</header>

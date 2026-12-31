@@ -154,6 +154,18 @@ has not connected for 90 days are deleted.
 **SubHarness: Disconnect All Remote Viewers** closes every phone and browser
 connected to this window at once.
 
+## Plugins
+
+Since 2.4.5 a phone or browser shows what chat plugins show in the chat it has
+open, with new values once a second, their colours and the plugin list. Their
+code runs only in VS Code; the page gets a layout and values, and no script.
+
+**Share** in the plugin list of VS Code offers an installed plugin to your other
+linked VS Code windows, from any window of that computer that is online. Its
+files go to a window that installs it, over the encrypted channel; phones and
+browsers get none. The code then runs there with your rights, so link only
+computers you trust. See [Chat](CHAT.md#plugins).
+
 ## A chat does not show up
 
 - It is not shared: in VS Code, click **⇅** on its row in the chat history. A

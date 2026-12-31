@@ -171,6 +171,8 @@ export class ChatStore {
 	openSubagents: ChatOpenSubagent[] = [];
 	/** Plugins of this project; undefined when the window offers none. */
 	plugins: ChatPluginInfo[] | undefined;
+	/** Why the last change from a phone or browser did not work. */
+	pluginsError: string | undefined;
 	pluginTheme: ChatPluginTheme | undefined;
 	/** What plugins show in this chat, with its live values. */
 	readonly pluginViews = new PluginViews();
@@ -440,6 +442,7 @@ export class ChatStore {
 				return;
 			case "plugins":
 				this.plugins = update.plugins;
+				this.pluginsError = update.error;
 				this.pluginTheme = update.theme;
 				return;
 			case "pluginViews":

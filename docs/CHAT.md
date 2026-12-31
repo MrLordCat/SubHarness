@@ -770,6 +770,17 @@ works as without it, and a warning says so. **Fix with the agent** opens a new
 chat that gets the error and the files. An update that does not start is not
 installed, and the version before stays active.
 
+Phones and browsers show the views, values and colours of plugins in the chat
+they have open, with new values once a second, and the list with its switches.
+The log opens only in VS Code. **Fix with the agent** there sends the error into
+the open chat.
+
+With Remote on, **Share** in a plugin's row offers it to your other linked VS
+Code windows. Their lists show it under **Shared, not installed here** while a
+window of this computer is online, and **Install** brings its files over the
+encrypted channel. A newer shared version shows as an update. **Stop sharing**
+ends the offer; installed copies stay. Nothing is shared by itself.
+
 A plugin's layout has no script and loads nothing, so it cannot reach the chat,
 an approval or the keys of a device. Its code, though, runs as a Node process
 with your rights, like a command the agent runs, and the agent installs plugins

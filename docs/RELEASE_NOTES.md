@@ -1,9 +1,9 @@
-# SubHarness 2.4.4
+# SubHarness 2.4.5
 
-Release 2.4.4 brings plugins: the agent of any project can write one and install
-it into this chat at once, without a reload.
+Release 2.4.5 takes plugins further: phones and browsers show them, and your
+linked computers can install the ones you share.
 
-Earlier notes: [2.4.3](https://github.com/MrLordCat/SubHarness/blob/dd9ece4/docs/RELEASE_NOTES.md)
+Earlier notes: [2.4.4](https://github.com/MrLordCat/SubHarness/blob/667b07b/docs/RELEASE_NOTES.md)
 and, listed there, every release before it. Every change is in the
 [changelog](https://github.com/MrLordCat/SubHarness/blob/main/CHANGELOG.md).
 
@@ -14,15 +14,27 @@ and, listed there, every release before it. Every change is in the
 - **Plugins run with your rights.** The agent installs them without asking, and
   their code runs as a normal process on your computer, like a command the agent
   runs. A plugin that only came with a repository never runs by itself.
-- **Not on phones and in the browser yet.** Remote does not show plugin views
-  and colours. Changes to tool calls, tools and instructions work there too.
+- **Phones and browsers need the 2.4.5 web client.** nodividin.ee shows plugins
+  once it serves the `subharness-remote-web-2.4.5.zip` of this release. Plugins
+  written later need no further update there.
+- **Sharing needs 2.4.5 on both computers**, with Remote on and linked.
 - **Windows x64 only.** GitHub releases carry no macOS and Linux packages.
-- 2.0.5 and later offer 2.4.4 at their next update check; Quick Access →
+- 2.0.5 and later offer 2.4.5 at their next update check; Quick Access →
   **Updates** → **Install Update** installs it right away. Versions before
   2.0.5 need one manual install from
   https://github.com/MrLordCat/SubHarness/releases/latest
-  (`llama-vscode-chat-v2.4.4-win32-x64.vsix`), then **Developer: Reload
+  (`llama-vscode-chat-v2.4.5-win32-x64.vsix`), then **Developer: Reload
   Window**.
+
+## New in 2.4.5
+
+- A phone or browser shows the views, colours, buttons and list of plugins in the
+  chat it has open. New values arrive once a second. The log opens only in VS
+  Code, and **Fix with the agent** there sends the error into the open chat.
+- **Share** in the plugin list offers a plugin to your other linked VS Code
+  windows while this computer is online. They install and update it from their
+  own list; its files go over the encrypted channel. Nothing is shared by itself,
+  and installed copies stay when you stop sharing.
 
 ## Plugins
 

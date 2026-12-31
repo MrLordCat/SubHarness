@@ -7,7 +7,9 @@
 import { RemoteRequestError, type RemoteConnection } from "./connection";
 import { seal, sealedSize, type DeviceKeys } from "./crypto";
 import type { DeviceDirectory } from "./devices";
-import { REMOTE_LIMITS, REMOTE_PROTOCOL_VERSION, type BlobKind, type PresenceDescriptor, type RemoteChatSummary, type SealedBlob } from "./protocol";
+import {
+	REMOTE_LIMITS, REMOTE_PLUGIN_OFFERS, REMOTE_PROTOCOL_VERSION, type BlobKind, type PresenceDescriptor, type RemoteChatSummary, type RemotePluginOffer, type SealedBlob,
+} from "./protocol";
 import { shortenChat } from "./shorten-chat";
 
 const BLOB_PART_CHARS = 900_000;
@@ -42,6 +44,8 @@ export interface PresenceSource {
 	taskTargets?(): PresenceDescriptor["taskTargets"];
 	/** What this window can do; undefined leaves the field out. */
 	features?(): readonly string[];
+	/** Chat plugins the user shares from this computer. */
+	plugins?(): readonly RemotePluginOffer[];
 	/** The init message of a shared chat, as JSON-ready data; undefined when it is no longer shared. */
 	snapshot(chatId: string): Promise<unknown>;
 }
@@ -211,7 +215,7 @@ export class PresencePublisher {
 		}, this.options.snapshotMs ?? 5_000);
 	}
 
-	/** The subagent models changed: publish presence soon, without new chat snapshots. */
+	/** The subagent models or shared plugins changed: publish presence soon, without new chat snapshots. */
 	modelsChanged(): void {
 		if (this.stopped) {
 			return;
@@ -278,10 +282,12 @@ export class PresencePublisher {
 		const about = source.about?.();
 		const taskTargets = source.taskTargets?.();
 		const features = source.features?.();
+		const plugins = source.plugins?.().slice(0, REMOTE_PLUGIN_OFFERS);
 		return {
 			projectKey: source.projectKey, project: source.project(), machine: source.machine(), app: source.app, protocol: REMOTE_PROTOCOL_VERSION,
 			chats: await source.chats(), acceptTasks: source.acceptTasks(), taskModels: source.taskModels(), ...(about ? { about } : {}),
 			...(taskTargets?.length ? { taskTargets } : {}), ...(features ? { features: [...features] } : {}),
+			...(plugins?.length ? { plugins } : {}),
 		};
 	}
 

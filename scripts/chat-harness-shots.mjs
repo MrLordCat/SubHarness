@@ -40,6 +40,9 @@ const SCENARIOS = [
 	{ name: "plugins-light", width: 420, height: 900, params: { count: "8", theme: "light" }, actions: [{ click: ".plugins-trigger" }, { wait: 200 }, { click: '.plugins-entry[data-state="running"] .plugins-row-button' }, { wait: 300 }] },
 	{ name: "plugin-theme-dark", width: 420, height: 900, params: { plugins: "1", plugintheme: "1", count: "8" }, actions: [{ scrollTop: 100000 }, { wait: 300 }] },
 	{ name: "plugin-theme-light", width: 420, height: 900, params: { theme: "light", plugins: "1", plugintheme: "1", count: "8" }, actions: [{ click: ".plugins-trigger" }, { wait: 200 }, { click: '.plugins-entry[data-state="running"] .plugins-row-button' }, { wait: 300 }] },
+	{ name: "phone-plugins", phone: true, width: 390, height: 780, params: { count: "8" }, actions: [{ click: ".plugins-trigger" }, { wait: 200 }, { click: '.plugins-entry[data-state="failed"] .plugins-row-button' }, { wait: 300 }] },
+	{ name: "phone-plugins-shared", phone: true, width: 320, height: 640, params: { count: "8" }, actions: [{ click: ".plugins-trigger" }, { wait: 200 }, { click: '.plugins-entry[data-state="running"] .plugins-row-button' }, { wait: 300 }] },
+	{ name: "phone-plugin-view", phone: true, width: 320, height: 640, params: { plugins: "1", count: "8" }, actions: [{ scrollTop: 100000 }, { wait: 300 }] },
 	{ name: "plugin-view-dark", width: 420, height: 900, params: { plugins: "1", count: "8" }, actions: [{ scrollTop: 100000 }, { wait: 300 }] },
 
 	{ name: "subagents-panel-dark", width: 420, height: 900, params: { count: "8", subagents: "1" } },

@@ -23,7 +23,7 @@ export function slashCommands(state: { remote: boolean; running: boolean; empty:
 	if (state.plugins) {
 		commands.push({ name: "plugins", description: "Show the plugins" });
 	}
-	return state.remote ? commands.filter(command => command.name === "model" || command.name === "compact") : commands;
+	return state.remote ? commands.filter(command => command.name === "model" || command.name === "compact" || command.name === "plugins") : commands;
 }
 
 /** The letters after a `/` that starts the message; undefined when the text is anything else. */

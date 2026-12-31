@@ -11,11 +11,11 @@ import { openSealed, type DeviceKeys } from "./crypto";
 import type { DeviceDirectory } from "./devices";
 import { getBlobPatiently } from "./presence";
 import {
-	isObject, REMOTE_MIN_PROTOCOL_VERSION, REMOTE_PROTOCOL_VERSION,
+	isObject, parsePluginOffers, REMOTE_MIN_PROTOCOL_VERSION, REMOTE_PROTOCOL_VERSION, type RemotePluginOffer,
 	remoteFeatures, type DeviceIdentity, type PresenceDescriptor, type PresenceEntry, type RemoteChatSummary, type RemoteFeature, type RemoteTaskModel,
 	type RemoteTaskTarget, type SealedBlob,
 } from "./protocol";
-import type { RemoteFileAnswer, RemoteTaskRequest } from "./chat-protocol";
+import type { RemoteFileAnswer, RemotePluginFile, RemoteTaskRequest } from "./chat-protocol";
 
 type Listener<T> = (value: T) => void;
 
@@ -23,6 +23,9 @@ type Listener<T> = (value: T) => void;
 const ATTACH_TIMEOUT_MS = 20_000;
 /** A file of up to 1 MiB comes back over the relay; a window that does not know file.read stays silent. */
 const FILE_READ_TIMEOUT_MS = 20_000;
+/** A plugin has up to 5 MiB, and the relay carries about that much in a second. */
+const PLUGIN_TIMEOUT_MS = 60_000;
+const NO_ANSWER = "The window did not answer. Try again.";
 /** A task waits for the other window's user to accept it (that window gives up after 10 minutes). */
 const TASK_DECISION_TIMEOUT_MS = 11 * 60_000;
 
@@ -49,6 +52,8 @@ export interface RemoteProject {
 	taskTargets: RemoteTaskTarget[];
 	/** What its window can do, listed or known from its version: ask only for these. */
 	features: RemoteFeature[];
+	/** Chat plugins its user shares. */
+	plugins: RemotePluginOffer[];
 	/** When the window connected (online) or last wrote its directory (offline), epoch ms. */
 	updatedAt: number;
 }
@@ -98,10 +103,11 @@ export function parsePresenceDescriptor(text: string): PresenceDescriptor | unde
 	const features = Array.isArray(value.features)
 		? (value.features as unknown[]).filter((feature): feature is string => isText(feature, 40)).slice(0, 64)
 		: undefined;
+	const plugins = parsePluginOffers(value.plugins);
 	return {
 		projectKey: value.projectKey, project: value.project, machine: value.machine, app: value.app, protocol: value.protocol,
 		chats, acceptTasks: value.acceptTasks, taskModels, ...(about ? { about } : {}), ...(taskTargets.length > 0 ? { taskTargets } : {}),
-		...(features ? { features } : {}),
+		...(features ? { features } : {}), ...(plugins.length > 0 ? { plugins } : {}),
 	};
 }
 
@@ -220,17 +226,36 @@ export class RemoteAccountView {
 	}
 
 	private async manageChat(ref: string, chatId: string, request: { action: "rename"; title: string } | { action: "delete" }): Promise<{ ok: true; title?: string } | { ok: false; reason: string }> {
-		const noAnswer = { ok: false as const, reason: "The window did not answer. Try again." };
+		const answer = await this.askWindow(ref, { feature: "chat.manage", since: "2.4.1", timeoutMs: ATTACH_TIMEOUT_MS }, client => request.action === "rename"
+			? client.renameChat(chatId, request.title, ATTACH_TIMEOUT_MS)
+			: client.deleteChat(chatId, ATTACH_TIMEOUT_MS));
+		if (typeof answer === "string") {
+			return { ok: false, reason: answer };
+		}
+		return answer.ok ? { ok: true, ...(answer.title !== undefined ? { title: answer.title } : {}) } : { ok: false, reason: answer.reason || NO_ANSWER };
+	}
+
+	/** Brings the files of a plugin shared in an online window; throws with the reason when there are none. */
+	async fetchPlugin(ref: string, id: string): Promise<RemotePluginFile[]> {
+		const answer = await this.askWindow(ref, { feature: "plugins.share", since: "2.4.5", timeoutMs: PLUGIN_TIMEOUT_MS }, client => client.plugin(id, PLUGIN_TIMEOUT_MS));
+		if (typeof answer === "string" || !answer.files) {
+			throw new Error(typeof answer === "string" ? answer : answer.reason ?? NO_ANSWER);
+		}
+		return answer.files;
+	}
+
+	/** One request over a channel of its own; a text when there is no answer: the reason. */
+	private async askWindow<T extends object>(ref: string, need: { feature: RemoteFeature; since: string; timeoutMs: number }, ask: (client: RemoteChatClient) => Promise<T | undefined>): Promise<T | string> {
 		let client: RemoteChatClient | undefined;
 		let finished = false;
 		let timer: ReturnType<typeof setTimeout> | undefined;
 		try {
 			const project = this.project(ref);
 			if (!project?.online || !project.endpointId) {
-				return { ok: false, reason: "Its VS Code window is closed. Open the project there first." };
+				return "Its VS Code window is closed. Open the project there first.";
 			}
-			if (!project.compatible || !project.features.includes("chat.manage")) {
-				return { ok: false, reason: "Update SubHarness in that window to 2.4.1 or later." };
+			if (!project.compatible || !project.features.includes(need.feature)) {
+				return `Update SubHarness in that window to ${need.since} or later.`;
 			}
 			const operation = (async () => {
 				const opened = await RemoteChatClient.connect(this.options.endpoint, project.endpointId!);
@@ -239,17 +264,12 @@ export class RemoteAccountView {
 					return undefined;
 				}
 				client = opened;
-				return request.action === "rename"
-					? opened.renameChat(chatId, request.title, ATTACH_TIMEOUT_MS)
-					: opened.deleteChat(chatId, ATTACH_TIMEOUT_MS);
+				return ask(opened);
 			})();
-			const timeout = new Promise<undefined>(resolve => { timer = setTimeout(() => resolve(undefined), ATTACH_TIMEOUT_MS); });
-			const answer = await Promise.race([operation, timeout]);
-			if (!answer) { return noAnswer; }
-			return answer.ok ? { ok: true, ...(answer.title !== undefined ? { title: answer.title } : {}) }
-				: { ok: false, reason: answer.reason || noAnswer.reason };
+			const timeout = new Promise<undefined>(resolve => { timer = setTimeout(() => resolve(undefined), need.timeoutMs); });
+			return await Promise.race([operation, timeout]) ?? NO_ANSWER;
 		} catch {
-			return noAnswer;
+			return NO_ANSWER;
 		} finally {
 			finished = true;
 			if (timer) { clearTimeout(timer); }
@@ -430,6 +450,7 @@ export class RemoteAccountView {
 			...(descriptor.about ? { about: descriptor.about } : {}),
 			taskTargets: descriptor.taskTargets ?? ["new"],
 			features: remoteFeatures(descriptor.app, descriptor.features),
+			plugins: descriptor.plugins ?? [],
 			updatedAt,
 		};
 	}

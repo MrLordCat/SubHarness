@@ -32,6 +32,8 @@ export interface PluginRecord {
 	fault?: PluginFault;
 	/** Extension version it last worked with. */
 	provenWith?: string;
+	/** The user offers it to the windows linked with Remote. */
+	shared?: boolean;
 }
 
 /** A plugin read from a folder, ready to show and to run. */
@@ -86,6 +88,7 @@ function parseRecord(value: unknown): PluginRecord | undefined {
 		...(Array.isArray(value.projects) ? { projects: value.projects.filter(item => typeof item === "string") } : {}),
 		...(previous ? { previous } : {}), ...(fault ? { fault } : {}),
 		...(typeof value.provenWith === "string" ? { provenWith: value.provenWith } : {}),
+		...(value.shared === true ? { shared: true } : {}),
 	};
 }
 
@@ -310,12 +313,22 @@ export class PluginStore {
 				: [...new Set([...(current?.projects ?? []), projectKey(options.project)])];
 			return {
 				version: manifest.version, folder, enabled: true, installedAt: Date.now(),
-				...(projects ? { projects } : {}),
+				...(projects ? { projects } : {}), ...(current?.shared ? { shared: true } : {}),
 				...(changed ? { previous: { version: current.version, folder: current.folder } } : current?.previous ? { previous: current.previous } : {}),
 			};
 		}) as PluginRecord;
 		await this.prune(manifest.id, record);
 		return { plugin, record, ...(before && before.folder !== folder ? { replaced: before.version } : {}) };
+	}
+
+	/** The files of the active version of a shared plugin; undefined when it is not shared. */
+	async pack(id: string): Promise<Array<{ path: string; data: Buffer }> | undefined> {
+		const record = PLUGIN_ID.test(id) ? (await this.read()).get(id) : undefined;
+		if (!record?.shared) {
+			return undefined;
+		}
+		const folder = this.folderOf(id, record);
+		return Promise.all((await pluginFiles(folder)).map(async file => ({ path: file, data: await fs.readFile(path.join(folder, file)) })));
 	}
 
 	/** Makes the version before active again; the one that was active takes its place. */

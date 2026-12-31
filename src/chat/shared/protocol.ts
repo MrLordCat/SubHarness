@@ -570,6 +570,10 @@ export interface ChatPluginInfo {
 	update?: string;
 	/** What it changes in the chat, such as "changes calls of run_in_terminal". */
 	effects?: string[];
+	/** The user offers it to the windows linked with Remote. */
+	shared?: boolean;
+	/** The computer that shares it, when it can be installed or updated from there. */
+	from?: string;
 }
 
 /** CSS variables plugins set for the chat; "dark" and "light" win over "all". */
@@ -620,7 +624,8 @@ export type HostMessage =
 		pluginViews?: ChatPluginView[];
 		pluginTheme?: ChatPluginTheme;
 	}
-	| { type: "plugins"; plugins: ChatPluginInfo[]; theme?: ChatPluginTheme }
+	/** `error`: why the change a remote viewer asked for did not work; the window itself shows a message. */
+	| { type: "plugins"; plugins: ChatPluginInfo[]; theme?: ChatPluginTheme; error?: string }
 	/** Everything plugins show in the open chat; sent when a view opens or closes. */
 	| { type: "pluginViews"; views: ChatPluginView[] }
 	/** New values of one view, a few times a second at most. */
@@ -758,9 +763,9 @@ export type WebviewMessage =
 	| { type: "pluginAction"; key: string; action: string }
 	| { type: "managePlugin"; id: string; change: ChatPluginChange };
 
-/** install takes the version in the project folder; fix hands the plugin's error to the agent. */
-export type ChatPluginChange = "enable" | "disable" | "install" | "rollback" | "remove" | "log" | "fix";
-export const CHAT_PLUGIN_CHANGES: readonly ChatPluginChange[] = ["enable", "disable", "install", "rollback", "remove", "log", "fix"];
+/** install takes the version in the project folder, or that of the computer in `from`; fix hands the plugin's error to the agent. */
+export type ChatPluginChange = "enable" | "disable" | "install" | "rollback" | "remove" | "log" | "fix" | "share" | "unshare";
+export const CHAT_PLUGIN_CHANGES: readonly ChatPluginChange[] = ["enable", "disable", "install", "rollback", "remove", "log", "fix", "share", "unshare"];
 
 /** Tool results longer than this reach the webview as a preview; the full text is loaded on request. */
 export const WEBVIEW_TOOL_RESULT_PREVIEW_CHARS = 600;

@@ -7,6 +7,12 @@ import { useDismiss, useKeepInView } from "./popup";
 
 interface PluginsPanelProps {
 	plugins: ChatPluginInfo[] | undefined;
+	/** On a phone or in a browser: the log opens only in VS Code. */
+	remote?: boolean;
+	/** Remote is on, so plugins can go to the other computers. */
+	canShare?: boolean;
+	/** Why the last change did not work. */
+	error?: string;
 }
 
 const STATE_TEXT: Record<ChatPluginInfo["state"], string> = {
@@ -17,7 +23,7 @@ const STATE_TEXT: Record<ChatPluginInfo["state"], string> = {
 	available: "not installed",
 };
 
-export function PluginsPanel({ plugins }: PluginsPanelProps) {
+export function PluginsPanel({ plugins, remote, canShare, error }: PluginsPanelProps) {
 	const instanceId = useId();
 	const [open, setOpen] = useState(false);
 	const [expandedId, setExpandedId] = useState<string>();
@@ -101,7 +107,8 @@ export function PluginsPanel({ plugins }: PluginsPanelProps) {
 	const groups = [
 		{ label: "Active", entries: plugins.filter(plugin => plugin.state === "running" || plugin.state === "ready") },
 		{ label: "Inactive", entries: [...plugins.filter(plugin => plugin.state === "failed"), ...plugins.filter(plugin => plugin.state === "off")] },
-		{ label: "In this project, not installed", entries: plugins.filter(plugin => plugin.state === "available") },
+		{ label: "In this project, not installed", entries: plugins.filter(plugin => plugin.state === "available" && !plugin.from) },
+		{ label: "Shared, not installed here", entries: plugins.filter(plugin => plugin.state === "available" && plugin.from) },
 	];
 
 	const renderPlugin = (plugin: ChatPluginInfo) => {
@@ -129,7 +136,7 @@ export function PluginsPanel({ plugins }: PluginsPanelProps) {
 							<span class="plugins-version">{plugin.version}</span>
 						</span>
 						<span class={`plugins-meta${plugin.state === "failed" ? " plugins-meta-failed" : ""}`}>
-							{STATE_TEXT[plugin.state]} · {plugin.scope === "project" ? "project" : "all projects"}
+							{plugin.state === "available" && plugin.from ? `from ${plugin.from}` : STATE_TEXT[plugin.state]} · {plugin.scope === "project" ? "project" : "all projects"}{plugin.shared ? " · shared" : ""}
 						</span>
 					</button>
 					{installed ? (
@@ -153,9 +160,14 @@ export function PluginsPanel({ plugins }: PluginsPanelProps) {
 							{installed ? (
 								<>
 									{plugin.state === "failed" ? <button type="button" class="plugins-primary" disabled={busy} onClick={() => manage(plugin.id, "fix")}>Fix with the agent</button> : null}
-									<button type="button" class="memory-action" disabled={busy} onClick={() => manage(plugin.id, "log")}>Show log</button>
-									{plugin.update ? <button type="button" class="memory-action" disabled={busy} onClick={() => manage(plugin.id, "install")}>Update to {plugin.update}</button> : null}
+									{remote ? null : <button type="button" class="memory-action" disabled={busy} onClick={() => manage(plugin.id, "log")}>Show log</button>}
+									{plugin.update ? <button type="button" class="memory-action" disabled={busy} onClick={() => manage(plugin.id, "install")}>Update to {plugin.update}{plugin.from ? ` from ${plugin.from}` : ""}</button> : null}
 									{plugin.previous ? <button type="button" class="memory-action" disabled={busy} onClick={() => manage(plugin.id, "rollback")}>Back to {plugin.previous}</button> : null}
+									{plugin.shared || canShare ? (
+										<button type="button" class="memory-action" disabled={busy}
+											title={plugin.shared ? "Other windows can no longer install it; installed copies stay" : "Your other VS Code windows with Remote can install it"}
+											onClick={() => manage(plugin.id, plugin.shared ? "unshare" : "share")}>{plugin.shared ? "Stop sharing" : "Share"}</button>
+									) : null}
 									{confirmId === plugin.id ? (
 										<>
 											<span class="memory-confirm">Remove?</span>
@@ -200,6 +212,7 @@ export function PluginsPanel({ plugins }: PluginsPanelProps) {
 					aria-label="Plugins"
 					tabIndex={-1}
 				>
+					{error ? <pre class="plugins-problem" role="alert">{error}</pre> : null}
 					{plugins.length === 0 ? (
 						<div class="memory-empty">No plugins yet. Ask the agent to make one, for example: “show the metrics of my llama.cpp server in the chat”.</div>
 					) : groups.filter(group => group.entries.length > 0).map(group => (

@@ -7,7 +7,7 @@ import { CHAT_TOOL_GROUPS, type ChatTool } from "./types";
 export const PLUGINS_TOOL_NAME = "plugins";
 
 export interface PluginToolOptions {
-	manager: Pick<PluginManager, "list" | "refresh" | "install" | "tryOut" | "setEnabled" | "rollback" | "remove" | "readLog">;
+	manager: Pick<PluginManager, "list" | "refresh" | "install" | "installShared" | "tryOut" | "setEnabled" | "rollback" | "remove" | "readLog">;
 	/** docs/PLUGINS.md of this version. */
 	guide(): Promise<string>;
 	/** Relative folders are read from here. */
@@ -31,7 +31,7 @@ const STATES: Record<ChatPluginInfo["state"], string> = {
 };
 
 function describePlugin(plugin: ChatPluginInfo): string {
-	const lines = [`- ${plugin.id} ${plugin.version} "${plugin.name}": ${STATES[plugin.state]}; ${plugin.scope === "all" ? "for all projects" : "for this project"}`];
+	const lines = [`- ${plugin.id} ${plugin.version} "${plugin.name}": ${plugin.state === "available" && plugin.from ? `shared by ${plugin.from}, not installed here` : STATES[plugin.state]}; ${plugin.scope === "all" ? "for all projects" : "for this project"}`];
 	if (plugin.effects && plugin.effects.length > 0) {
 		lines.push(`  It ${plugin.effects.join("; ")}.`);
 	}
@@ -39,7 +39,7 @@ function describePlugin(plugin: ChatPluginInfo): string {
 		lines.push(`  Problem: ${plugin.problem.replaceAll("\n", "\n  ")}`);
 	}
 	if (plugin.update) {
-		lines.push(`  The project folder has version ${plugin.update}; install it to use it.`);
+		lines.push(plugin.from ? `  ${plugin.from} shares version ${plugin.update}; install it by its id.` : `  The project folder has version ${plugin.update}; install it to use it.`);
 	}
 	if (plugin.previous) {
 		lines.push(`  Version ${plugin.previous} is kept; action rollback goes back to it.`);
@@ -86,7 +86,7 @@ export function createPluginTool(options: PluginToolOptions): ChatTool {
 			properties: {
 				action: { type: "string", enum: [...ACTIONS], description: "guide: how to write a plugin; example: only the guide's complete example, a llama.cpp server; list: plugins of this project with their state; try: check a folder and run it on the side; install: check, run and activate a folder in all open windows it applies to; log: what a plugin printed and its errors; enable, disable, rollback (to the version before), remove." },
 				folder: { type: "string", description: "With try and install: the plugin's folder, absolute or relative to the project." },
-				id: { type: "string", description: "With log, enable, disable, rollback and remove: the plugin's id." },
+				id: { type: "string", description: "With log, enable, disable, rollback and remove: the plugin's id. With install, instead of folder: a plugin list shows as shared by another computer." },
 				command: { type: "string", description: "With try: a full command line to hand to the plugin as if it had just started, for example the one of a server that runs now." },
 				output: { type: "string", description: "With try: output of that command for a plugin that reads it." },
 				tool: { type: "string", description: "With try: name of a tool whose call the plugin gets, one it changes or one of its own. The tool itself does not run." },
@@ -153,6 +153,15 @@ export function createPluginTool(options: PluginToolOptions): ChatTool {
 					return describeTrial(trial, command, seconds);
 				}
 				case "install": {
+					if (value.folder === undefined && typeof value.id === "string") {
+						const id = text("id");
+						await manager.refresh();
+						if (!manager.list().some(plugin => plugin.id === id && plugin.from)) {
+							throw new Error(`No computer shares a plugin ${id} that is new here. To install one from a folder, give folder.`);
+						}
+						const shared = await manager.installShared(id);
+						return `Installed ${id} ${shared.version} "${shared.name}". No reload is needed.`;
+					}
 					const installed = await manager.install(folder(), value.scope === "all" ? "all" : "project");
 					const { id, name, version } = installed.plugin.manifest;
 					const state = manager.list().find(plugin => plugin.id === id)?.state;

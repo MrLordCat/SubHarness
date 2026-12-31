@@ -60,7 +60,13 @@ export function createChatPluginSource(manager: PluginManager, folderOf: (id: st
 					case "rollback": await manager.rollback(id); return;
 					case "remove": await manager.remove(id); return;
 					case "log": await host.openLog(id); return;
+					case "share": await manager.setShared(id, true); return;
+					case "unshare": await manager.setShared(id, false); return;
 					case "install": {
+						if (manager.list().find(plugin => plugin.id === id)?.from) {
+							await manager.installShared(id);
+							return;
+						}
 						const folder = await manager.projectSource(id);
 						if (!folder) {
 							throw new Error("Its files are no longer in the project folder.");
@@ -70,7 +76,9 @@ export function createChatPluginSource(manager: PluginManager, folderOf: (id: st
 					}
 				}
 			} catch (error) {
-				host.showError(`${id}: ${error instanceof Error ? error.message : String(error)}`);
+				const message = `${id}: ${error instanceof Error ? error.message : String(error)}`;
+				host.showError(message);
+				return message;
 			}
 		},
 		async repairRequest(id) {

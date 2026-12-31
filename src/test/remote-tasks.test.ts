@@ -918,7 +918,7 @@ suite("remote tasks list", () => {
 		return {
 			ref: `dev/${extra.projectKey ?? "key"}`, deviceId: "dev", projectKey: "key", project: "app", machine: "box", app: "vscode/2.2.2",
 			protocol: 1, online: true, compatible: true, chats: [], acceptTasks: "allow", taskModels: [{ id: "m1", label: "Model One" }],
-			taskTargets: ["new"], features: [...REMOTE_FEATURES], updatedAt: NOW, ...extra,
+			taskTargets: ["new"], features: [...REMOTE_FEATURES], plugins: [], updatedAt: NOW, ...extra,
 		};
 	}
 

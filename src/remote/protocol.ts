@@ -180,6 +180,31 @@ export interface PresenceDescriptor {
 	taskTargets?: RemoteTaskTarget[];
 	/** What the window can do (since 2.2.6); a window without the list has what its version brought. */
 	features?: string[];
+	/** Chat plugins the user shares from this computer (since 2.4.5); another window asks for one with `plugin.get`. */
+	plugins?: RemotePluginOffer[];
+}
+
+export interface RemotePluginOffer {
+	id: string;
+	name: string;
+	version: string;
+	description?: string;
+	/** Installed there for every project, or for some. */
+	scope: "all" | "project";
+}
+
+export const REMOTE_PLUGIN_OFFERS = 30;
+export const REMOTE_PLUGIN_ID = /^[a-z0-9][a-z0-9-]{0,39}$/;
+
+/** The offers of a descriptor that can be shown; anything malformed is left out. */
+export function parsePluginOffers(value: unknown): RemotePluginOffer[] {
+	const text = (field: unknown, max: number): field is string => typeof field === "string" && field.length > 0 && field.length <= max;
+	return (Array.isArray(value) ? value as unknown[] : []).flatMap(item => isObject(item) && text(item.id, 40) && REMOTE_PLUGIN_ID.test(item.id) && text(item.name, 100) && text(item.version, 40)
+		? [{
+			id: item.id, name: item.name, version: item.version, scope: item.scope === "all" ? "all" as const : "project" as const,
+			...(text(item.description, 300) ? { description: item.description } : {}),
+		}]
+		: []).slice(0, REMOTE_PLUGIN_OFFERS);
 }
 
 export type RemoteTaskTarget = "new" | "chat";
@@ -188,7 +213,7 @@ export type RemoteTaskTarget = "new" | "chat";
  * What a window can do beyond protocol 1, so a peer knows before it asks: a request an older window does not know
  * goes unanswered until the asker gives up, and a viewer command it does not allow is refused without a word.
  */
-export type RemoteFeature = "ping" | "diagnostics" | "task.files" | "task.chat" | "chats.list" | "file.read" | "viewer.files" | "chat.preview" | "chat.images" | "chat.compact" | "chat.manage";
+export type RemoteFeature = "ping" | "diagnostics" | "task.files" | "task.chat" | "chats.list" | "file.read" | "viewer.files" | "chat.preview" | "chat.images" | "chat.compact" | "chat.manage" | "plugins.share";
 
 /** The release that brought each feature, for windows that do not list theirs (before 2.2.6). */
 const FEATURE_SINCE: ReadonlyArray<readonly [RemoteFeature, number]> = [
@@ -198,6 +223,7 @@ const FEATURE_SINCE: ReadonlyArray<readonly [RemoteFeature, number]> = [
 	["chat.images", 20310],
 	["chat.compact", 20311],
 	["chat.manage", 20401],
+	["plugins.share", 20405],
 ];
 
 /** Every feature this build has; a window publishes them in its presence. */

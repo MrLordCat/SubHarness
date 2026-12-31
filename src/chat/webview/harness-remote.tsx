@@ -5,6 +5,7 @@
 import { render } from "preact";
 import { App } from "./app";
 import { postMessage } from "./api";
+import { applyPluginTheme } from "./plugin-theme";
 import { ChatStore } from "./store";
 import "./chat.css";
 import "../../remote-web/remote.css";
@@ -12,6 +13,7 @@ import "../../remote-web/remote.css";
 const store = new ChatStore();
 store.remote = true;
 window.addEventListener("message", store.receive);
+store.subscribe(() => applyPluginTheme(store.pluginTheme));
 
 const root = document.getElementById("root");
 if (root) {

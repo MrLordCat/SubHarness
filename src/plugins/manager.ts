@@ -3,12 +3,14 @@
  * show, and turns one off at its first error so the chat goes back to how it is without it.
  */
 import * as fs from "node:fs/promises";
+import * as os from "node:os";
 import * as path from "node:path";
 import { Script } from "node:vm";
 import type { ChatPluginInfo, ChatPluginView } from "../chat/shared/protocol";
 import type { TerminalCommand, TerminalCommandListener } from "../coco/terminal-manager";
 import type { FromPlugin, PluginCommand, PluginToolCall, ToPlugin } from "./messages";
 import { alwaysRuns, compareVersions, PLUGIN_THEME_KINDS, pluginEffects, type PluginManifest, type PluginTheme, type PluginToolSpec } from "./manifest";
+import type { RemotePluginOffer } from "../remote/protocol";
 import { PluginProcess, PluginToolError, type PluginProcessTimings } from "./process";
 import { loadPlugin, projectKey, type LoadedPlugin, type PluginFault, type PluginInstall, type PluginRecord, type PluginStore } from "./store";
 
@@ -21,6 +23,8 @@ export interface PluginManagerOptions {
 	/** Project folders of the window, the first one is the project. */
 	folders(): ReadonlyArray<{ name: string; fsPath: string }>;
 	log?: (event: string, data: Record<string, unknown>) => void;
+	/** Plugins other computers share through Remote now; call refresh when they change. */
+	offers?(): readonly PluginOffer[];
 	/** Names of the chat's own tools, which a plugin's tool may not take. */
 	toolNames?(): ReadonlySet<string>;
 	timings?: PluginProcessTimings & {
@@ -35,6 +39,14 @@ export interface PluginManagerOptions {
 		/** A plugin with nothing to follow or show ends its process after this long. */
 		idleMs?: number;
 	};
+}
+
+/** A plugin another computer shares. */
+export interface PluginOffer extends RemotePluginOffer {
+	/** Name of that computer. */
+	from: string;
+	/** Its files; throws with the reason when they do not come. */
+	fetch(): Promise<ReadonlyArray<{ path: string; data: Uint8Array }>>;
 }
 
 export interface PluginFaultEvent {
@@ -140,6 +152,8 @@ const MAX_NOTE_CHARS = 600;
 const MAX_RESULT_CHARS = 400_000;
 /** The way to repair or turn off a plugin stays out of reach of plugins. */
 const UNHOOKED_TOOL = "plugins";
+/** Where a plugin comes from that is shared here, but installed for other projects. */
+export const THIS_COMPUTER = "this computer";
 export const PROJECT_PLUGIN_FOLDER = path.join(".subharness", "plugins");
 
 const errorText = (error: unknown): string => error instanceof Error ? error.message : String(error);
@@ -226,6 +240,10 @@ export class PluginManager {
 	readonly onData = this.dataSent.event;
 	/** A plugin failed and was turned off. */
 	readonly onFault = this.faulted.event;
+	private readonly sharedChanged = new Emitter<void>();
+	/** The plugins this computer shares changed. */
+	readonly onDidChangeShared = this.sharedChanged.event;
+	private sharedHere: RemotePluginOffer[] = [];
 	private infos: ChatPluginInfo[] = [];
 	private stamp: string | undefined;
 	private pollTimer: ReturnType<typeof setInterval> | undefined;
@@ -444,6 +462,81 @@ export class PluginManager {
 		return installed;
 	}
 
+	/** Plugins of this computer its user shares, for any project; one that failed is left out until it works again. */
+	shared(): readonly RemotePluginOffer[] {
+		return this.sharedHere;
+	}
+
+	async setShared(id: string, shared: boolean): Promise<void> {
+		await this.options.store.update(id, current => {
+			if (!current) {
+				throw new Error(`The plugin ${id} is not installed.`);
+			}
+			const next = { ...current };
+			delete next.shared;
+			return shared ? { ...next, shared: true } : next;
+		});
+		this.log("plugins.shared", { id, shared });
+		await this.refresh();
+	}
+
+	/** Installs what `list` shows with `from`: a plugin of another computer, or of this one for another project. */
+	async installShared(id: string): Promise<{ name: string; version: string }> {
+		const project = this.options.folders()[0]?.fsPath;
+		const record = (await this.options.store.read()).get(id);
+		if (record?.shared && record.projects && !this.applies(record, this.here())) {
+			await this.options.store.update(id, current => {
+				if (!current) {
+					throw new Error(`The plugin ${id} is no longer installed.`);
+				}
+				const next: PluginRecord = { ...current, enabled: true };
+				delete next.fault;
+				if (project && current.projects) {
+					next.projects = [...new Set([...current.projects, projectKey(project)])];
+				} else {
+					delete next.projects;
+				}
+				return next;
+			});
+			this.blocked.delete(id);
+			await this.refresh();
+			return { name: this.infos.find(info => info.id === id)?.name ?? id, version: record.version };
+		}
+		const offer = this.newestOffer(id);
+		if (!offer) {
+			throw new Error("No computer that is online now shares it.");
+		}
+		const files = await offer.fetch();
+		const folder = await fs.mkdtemp(path.join(os.tmpdir(), "subharness-plugin-"));
+		try {
+			for (const file of files) {
+				const target = path.resolve(folder, file.path);
+				if (!target.startsWith(folder + path.sep)) {
+					throw new Error("It has a file outside its folder.");
+				}
+				await fs.mkdir(path.dirname(target), { recursive: true });
+				await fs.writeFile(target, file.data);
+			}
+			const { manifest } = await loadPlugin(folder);
+			if (manifest.id !== id) {
+				throw new Error(`${offer.from} sent the plugin ${manifest.id} instead.`);
+			}
+			await this.install(folder, offer.scope === "all" || !project ? "all" : "project");
+			return { name: manifest.name, version: manifest.version };
+		} finally {
+			await fs.rm(folder, { recursive: true, force: true }).catch(() => undefined);
+		}
+	}
+
+	private newestOffer(id: string): PluginOffer | undefined {
+		return (this.options.offers?.() ?? []).filter(offer => offer.id === id).reduce<PluginOffer | undefined>(
+			(best, offer) => best && compareVersions(offer.version, best.version) <= 0 ? best : offer, undefined);
+	}
+
+	private here(): ReadonlySet<string> {
+		return new Set(this.options.folders().map(folder => projectKey(folder.fsPath)));
+	}
+
 	async setEnabled(id: string, enabled: boolean): Promise<void> {
 		const record = await this.options.store.update(id, current => {
 			if (!current) {
@@ -607,8 +700,10 @@ export class PluginManager {
 		// Before the read: a change in between is seen as new by the next poll.
 		this.stamp = await store.stamp();
 		const records = await store.read();
-		const here = new Set(this.options.folders().map(folder => projectKey(folder.fsPath)));
+		const here = this.here();
 		const infos = new Map<string, ChatPluginInfo>();
+		const sharedHere: RemotePluginOffer[] = [];
+		const elsewhere: ChatPluginInfo[] = [];
 		for (const active of [...this.active.values()]) {
 			const record = records.get(active.id);
 			if (!record?.enabled || record.folder !== active.record.folder || !this.applies(record, here)) {
@@ -618,7 +713,21 @@ export class PluginManager {
 			}
 		}
 		for (const [id, record] of records) {
-			if (!this.applies(record, here)) {
+			const applies = this.applies(record, here);
+			if (record.shared && !record.fault) {
+				const manifest = (this.active.get(id)?.plugin ?? await loadPlugin(store.folderOf(id, record)).catch(() => undefined))?.manifest;
+				if (manifest) {
+					const offer = {
+						id, name: manifest.name, version: record.version, scope: record.projects ? "project" as const : "all" as const,
+						...(manifest.description ? { description: clip(manifest.description, 299) } : {}),
+					};
+					sharedHere.push(offer);
+					if (!applies) {
+						elsewhere.push({ ...offer, state: "available", from: THIS_COMPUTER, effects: pluginEffects(manifest) });
+					}
+				}
+			}
+			if (!applies) {
 				continue;
 			}
 			const scope = record.projects ? "project" : "all";
@@ -646,6 +755,7 @@ export class PluginManager {
 				state: active ? active.process ? "running" : "ready" : problem ? "failed" : "off",
 				...(problem ? { problem, problemAt: record.fault?.at ?? Date.now() } : {}),
 				...(record.previous ? { previous: record.previous.version } : {}),
+				...(record.shared ? { shared: true } : {}),
 				...(plugin ? { effects: pluginEffects(plugin.manifest) } : {}),
 			});
 		}
@@ -663,6 +773,31 @@ export class PluginManager {
 					...(found.manifest ? { effects: pluginEffects(found.manifest) } : {}),
 				});
 			}
+		}
+		for (const info of elsewhere) {
+			if (!infos.has(info.id)) {
+				infos.set(info.id, info);
+			}
+		}
+		for (const id of new Set((this.options.offers?.() ?? []).map(offer => offer.id))) {
+			const offer = this.newestOffer(id);
+			const info = infos.get(id);
+			if (!offer) {
+				continue;
+			}
+			if (!info) {
+				infos.set(id, {
+					id, name: offer.name, version: offer.version, scope: offer.scope, state: "available", from: offer.from,
+					...(offer.description ? { description: offer.description } : {}),
+				});
+			} else if (info.state !== "available" && compareVersions(offer.version, info.update ?? info.version) > 0) {
+				info.update = offer.version;
+				info.from = offer.from;
+			}
+		}
+		if (JSON.stringify(sharedHere) !== JSON.stringify(this.sharedHere)) {
+			this.sharedHere = sharedHere;
+			this.sharedChanged.fire();
 		}
 		const next = [...infos.values()].sort((left, right) => left.name.localeCompare(right.name));
 		if (this.activeChanged || JSON.stringify(next) !== JSON.stringify(this.infos)) {

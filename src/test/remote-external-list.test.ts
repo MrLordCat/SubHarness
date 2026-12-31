@@ -11,7 +11,7 @@ function project(ref: string, extra: Partial<RemoteProject> = {}): RemoteProject
 	return {
 		ref, deviceId: "device", projectKey: "private-project-key", project: ref, machine: "box", app: "vscode/2",
 		protocol: 1, online: true, compatible: true, endpointId: "private-endpoint", chats: [],
-		acceptTasks: "allow", taskModels: [], taskTargets: [], features: [], updatedAt: 1, ...extra,
+		acceptTasks: "allow", taskModels: [], taskTargets: [], features: [], plugins: [], updatedAt: 1, ...extra,
 	};
 }
 

@@ -10,7 +10,8 @@ import { createDeviceKeys, type DeviceKeys } from "../remote/crypto";
 import { startDevRelay } from "../remote/dev-relay";
 import { DeviceDirectory } from "../remote/devices";
 import { PresencePublisher } from "../remote/presence";
-import { REMOTE_FEATURES, remoteFeatures, type DeviceKind, type RemoteChatSummary } from "../remote/protocol";
+import type { RemotePluginFile } from "../remote/chat-protocol";
+import { REMOTE_FEATURES, remoteFeatures, type DeviceKind, type RemoteChatSummary, type RemotePluginOffer } from "../remote/protocol";
 
 async function until(condition: () => boolean, what: string, ms = 8_000): Promise<void> {
 	const deadline = Date.now() + ms;
@@ -119,14 +120,15 @@ suite("Remote client session", () => {
 	}
 
 	/** A window serving FakeChats with presence and snapshots, the way RemoteService wires it. */
-	function serve(window: Side, chats: FakeChats): PresencePublisher {
-		const host = new ChatChannelHost({ endpoint: window.endpoint, controller: chats, mergeMs: 10 });
+	function serve(window: Side, chats: FakeChats, plugins?: { offers: RemotePluginOffer[]; files: Record<string, RemotePluginFile[]> }): PresencePublisher {
+		const host = new ChatChannelHost({ endpoint: window.endpoint, controller: chats, mergeMs: 10, ...(plugins ? { plugin: async id => plugins.files[id] } : {}) });
 		const presence = new PresencePublisher({
 			connection: window.connection, directory: window.directory, keys: window.keys, presenceMs: 10, snapshotMs: 10,
 			source: {
 				projectKey: "project-1", project: () => "ai-agent-bridge", machine: () => "laptop", app: "vscode/test",
 				chats: async () => chats.shared, acceptTasks: () => "off", taskModels: () => [],
 				snapshot: async chatId => chats.init(chatId),
+				...(plugins ? { plugins: () => plugins.offers } : {}),
 			},
 		});
 		const subscription = window.connection.onState(state => {
@@ -143,9 +145,9 @@ suite("Remote client session", () => {
 		return presence;
 	}
 
-	async function pair(): Promise<{ window: Side; phone: Side }> {
+	async function pair(kind: DeviceKind = "mobile"): Promise<{ window: Side; phone: Side }> {
 		const window = await side("vscode");
-		const phone = await side("mobile");
+		const phone = await side(kind);
 		await window.directory.endorse(phone.keys.identity);
 		await until(() => phone.directory.current?.selfState === "trusted", "phone trusted");
 		await phone.directory.endorse(window.keys.identity);
@@ -171,12 +173,39 @@ suite("Remote client session", () => {
 		return seen;
 	}
 
+	test("another VS Code window sees a shared plugin and gets its files; a phone gets none", async () => {
+		const offer: RemotePluginOffer = { id: "meter", name: "Meter", version: "1.2.0", description: "Shows the speed.", scope: "all" };
+		const files: RemotePluginFile[] = [{ path: "plugin.json", data: Buffer.from("{}").toString("base64") }, { path: "lib/a.mjs", data: Buffer.alloc(1_500_000, 7).toString("base64") }];
+		const shared = { offers: [offer], files: { meter: files, evil: [{ path: "../evil.mjs", data: "AAAA" }] } };
+		const { window, phone: other } = await pair("vscode");
+		const presence = serve(window, new FakeChats(), shared);
+		const view = account(other);
+		await until(() => view.machines[0]?.projects[0]?.plugins.length === 1, "the offer");
+		const project = view.machines[0].projects[0];
+		assert.deepStrictEqual(project.plugins, [offer]);
+		assert.deepStrictEqual(await view.fetchPlugin(project.ref, "meter"), files, "larger than one frame");
+		await assert.rejects(view.fetchPlugin(project.ref, "other"), /no longer shared/);
+		await assert.rejects(view.fetchPlugin(project.ref, "evil"), /cannot be used/, "a path that leaves the folder");
+
+		const phone = await side("mobile");
+		await window.directory.endorse(phone.keys.identity);
+		await until(() => phone.directory.current?.selfState === "trusted", "phone trusted");
+		await phone.directory.endorse(window.keys.identity);
+		await until(() => window.directory.trusts(phone.keys.identity) && phone.directory.trusts(window.keys.identity), "mutual trust");
+		// Sealed again for the new device, as RemoteService does when the trusted devices change.
+		presence.reset();
+		const onPhone = account(phone);
+		await until(() => onPhone.project(project.ref)?.online === true, "the project on the phone");
+		await assert.rejects(onPhone.fetchPlugin(project.ref, "meter"), /Only VS Code windows/);
+	});
+
 	test("a window's features come from its list, else from the release that brought them", () => {
 		assert.deepStrictEqual(remoteFeatures("vscode/2.2.1"), []);
 		assert.deepStrictEqual(remoteFeatures("vscode/2.2.2"), ["ping", "diagnostics", "task.files"]);
 		assert.ok(remoteFeatures("vscode/2.2.3").includes("file.read") && !remoteFeatures("vscode/2.2.3").includes("chat.preview"));
-		assert.deepStrictEqual(remoteFeatures("vscode/2.3.9"), REMOTE_FEATURES.filter(feature => feature !== "chat.images" && feature !== "chat.compact" && feature !== "chat.manage"));
-		assert.deepStrictEqual(remoteFeatures("vscode/2.3.11"), REMOTE_FEATURES.filter(feature => feature !== "chat.manage"));
+		assert.deepStrictEqual(remoteFeatures("vscode/2.3.9"), REMOTE_FEATURES.filter(feature => feature !== "chat.images" && feature !== "chat.compact" && feature !== "chat.manage" && feature !== "plugins.share"));
+		assert.deepStrictEqual(remoteFeatures("vscode/2.3.11"), REMOTE_FEATURES.filter(feature => feature !== "chat.manage" && feature !== "plugins.share"));
+		assert.ok(!remoteFeatures("vscode/2.4.4").includes("plugins.share") && remoteFeatures("vscode/2.4.5").includes("plugins.share"));
 		assert.ok(!remoteFeatures("vscode/2.4.0").includes("chat.manage"));
 		assert.ok(remoteFeatures("vscode/2.4.1").includes("chat.manage"));
 		assert.deepStrictEqual(remoteFeatures("vscode/test"), [...REMOTE_FEATURES], "a development build has everything");

@@ -354,6 +354,28 @@ suite("Remote chat channel", () => {
 		assert.deepStrictEqual(received.slice(1).map(message => message.type === "textDelta" ? `${message.kind}:${message.text}` : message.type), ["text:Hello", "thinking:hmm", "run", "text:late"]);
 	});
 
+	test("live plugin values cross once a second with the newest ones, and none follow a newer view list", async () => {
+		const { window, phone, windowEndpoint } = await pair();
+		const controller = new FakeController();
+		host(window, controller);
+		const client = await RemoteChatClient.connect(phone.endpoint, windowEndpoint);
+		const received: HostMessage[] = [];
+		client.onHost(message => received.push(message));
+		assert.ok(await client.subscribe("chat-1"));
+		received.length = 0;
+		const viewer = controller.connections[0].viewer;
+		viewer.post({ type: "pluginData", key: "old", data: { x: 0 } });
+		viewer.post({ type: "pluginViews", views: [] });
+		for (let x = 1; x <= 5; x++) {
+			viewer.post({ type: "pluginData", key: "a", data: { x } });
+			viewer.post({ type: "pluginData", key: "b", data: { x: -x } });
+		}
+		await until(() => received.length >= 3, "the views and one value of each");
+		assert.deepStrictEqual(received, [
+			{ type: "pluginViews", views: [] }, { type: "pluginData", key: "a", data: { x: 5 } }, { type: "pluginData", key: "b", data: { x: -5 } },
+		]);
+	});
+
 	test("an untrusted device cannot open a channel, and a revoked one is cut off", async () => {
 		const { window, phone, windowEndpoint } = await pair();
 		const controller = new FakeController();

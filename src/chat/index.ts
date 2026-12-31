@@ -258,6 +258,7 @@ export function registerChatWindow(context: vscode.ExtensionContext, deps: ChatW
 		clearInput: terminal => shellClearInputSequence(terminal.state?.shell ?? vscode.env.shell),
 		...(ripgrepConfig ? { env: { RIPGREP_CONFIG_PATH: ripgrepConfig } } : {}),
 	});
+	const sharing: { remote?: RemoteService } = {};
 	const pluginStore = new PluginStore();
 	const plugins = new PluginManager({
 		store: pluginStore,
@@ -266,6 +267,8 @@ export function registerChatWindow(context: vscode.ExtensionContext, deps: ChatW
 		folders,
 		log: deps.log,
 		toolNames: () => builtinNames,
+		// The service exists once the controller does; until then nothing is shared.
+		offers: () => sharing.remote?.pluginOffers() ?? [],
 	});
 	context.subscriptions.push(terminals.onCommand(plugins.terminals), { dispose: () => { void plugins.dispose(); } });
 	const resourceLocks = new ResourceLocks({ project: () => vscode.workspace.name ?? "no folder", log: deps.log });
@@ -468,7 +471,15 @@ export function registerChatWindow(context: vscode.ExtensionContext, deps: ChatW
 		},
 	});
 	const host = registerChatView(context, controller);
-	const remote: RemoteService = new RemoteService({ context, chats: controller, version: String(context.extension.packageJSON.version), taskModels: remoteTaskModels, log, events: remoteEvents });
+	const remote: RemoteService = new RemoteService({ context, chats: controller, version: String(context.extension.packageJSON.version), taskModels: remoteTaskModels, log, events: remoteEvents, plugins: {
+		shared: () => plugins.shared(),
+		onDidChangeShared: plugins.onDidChangeShared,
+		pack: id => pluginStore.pack(id),
+	} });
+	sharing.remote = remote;
+	context.subscriptions.push(remote.onDidChangePluginOffers(() => {
+		void plugins.refresh().catch(error => log("plugins.offers_failed", { message: error instanceof Error ? error.message : String(error) }));
+	}));
 	const focusChat = async (): Promise<void> => {
 		await Promise.resolve(vscode.commands.executeCommand("llamacpp.chat.focus")).catch(() => undefined);
 	};

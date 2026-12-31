@@ -20,6 +20,7 @@ class FakeManager implements Manager {
 	installs: Array<{ folder: string; scope: "all" | "project" }> = [];
 	trials: Array<{ plugin: LoadedPlugin; options: { command?: string; waitMs: number; output?: string } }> = [];
 	enabled: Array<{ id: string; enabled: boolean }> = [];
+	sharedInstalls: string[] = [];
 	rolledBack: string[] = [];
 	removed: string[] = [];
 	lastLog = "";
@@ -41,6 +42,11 @@ class FakeManager implements Manager {
 	async install(folder: string, scope: "all" | "project"): Promise<PluginInstall> {
 		this.installs.push({ folder, scope });
 		return await this.installResult(folder, scope);
+	}
+
+	async installShared(id: string): Promise<{ name: string; version: string }> {
+		this.sharedInstalls.push(id);
+		return { name: "Meter", version: "1.1.0" };
 	}
 
 	async tryOut(plugin: LoadedPlugin, options: { command?: string; waitMs: number; output?: string }): Promise<PluginTrial> {
@@ -110,6 +116,15 @@ suite("Plugin tool", function () {
 
 	teardown(async () => {
 		await fs.rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+	});
+
+	test("install by id takes only a plugin another computer shares", async () => {
+		manager.infos = [pluginInfo({ id: "meter", state: "available", from: "Workstation" }), pluginInfo({ id: "local", state: "available" })];
+		assert.match(await run(tool, { action: "list" }), /meter 1\.0\.0 "meter": shared by Workstation, not installed here/);
+		assert.match(await run(tool, { action: "install", id: "meter" }), /Installed meter 1\.1\.0 "Meter"/);
+		await assert.rejects(run(tool, { action: "install", id: "local" }), /No computer shares a plugin local/);
+		assert.deepStrictEqual(manager.sharedInstalls, ["meter"]);
+		assert.deepStrictEqual(manager.installs, []);
 	});
 
 	test("guide returns the plugin guide and unknown actions are refused", async () => {
