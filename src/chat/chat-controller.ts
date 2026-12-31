@@ -1,8 +1,10 @@
+import { BackgroundCommands, COMMAND_REPORTS_PREFIX } from "./background-commands";
 import { BackgroundSubagents } from "./background-subagents";
+import type { WorkStateOptions } from "./work-state";
 import { randomUUID } from "node:crypto";
 import * as vscode from "vscode";
 import { ToolCallValidationError } from "../tools/tool-call-reliability";
-import { runAgentTurn, type AgentTurnSink, type ChatToolExecutor } from "./agent-loop";
+import { MAX_TOOL_RESULT_CHARS, runAgentTurn, type AgentTurnSink, type ChatToolExecutor } from "./agent-loop";
 import { renderAttachments, type AttachmentContent } from "./attachments";
 import { INTERRUPTED_NOTICE, interruptedAnswerDigest } from "./retry-digest";
 import { RemotePreviewCache } from "./remote-preview-cache";
@@ -143,6 +145,8 @@ export interface ChatControllerDeps {
 	attachments?: ChatAttachmentsDeps;
 	/** Shared durable memory shown to the model in <memory> blocks before user requests. */
 	memory?: ChatMemorySource;
+	/** The model id for a due clean-up of the memory (llamacpp.memoryReviewModel); empty picks the cheapest subagent model. */
+	memoryReviewModel?(): string;
 	/** The shared memory list the panel reads and edits. */
 	memoryStore?: ChatMemoryStore;
 	/** The same model on another subscription when the one an open subagent runs on is used up. */
@@ -204,6 +208,8 @@ export interface ChatCompactionDeps {
 	onRequestBreakdown?(event: ChatRequestBreakdownEvent): void;
 	/** `llamacpp.chat.compactionModel`: "" for the automatic order, "chat" for the model taking over, else a model id. */
 	summaryModel?(): string;
+	/** Facts about the work that go with a summary, collected by code: git, edited files, the last commands. */
+	workState?(input: Pick<WorkStateOptions, "history" | "part" | "writtenPaths" | "token">): Promise<string | undefined>;
 }
 
 const ACTIVE_SESSION_KEY = "llamacpp.chat.activeSession";
@@ -235,6 +241,9 @@ const QUOTA_REFRESH_INTERVAL_MS = 30_000;
 const MEMORY_COALESCE_MS = 150;
 const MEMORY_ID_MAX_CHARS = 80;
 const MEMORY_REVIEW_TEXT = "Review the shared memory: merge duplicates, correct or delete outdated entries, shorten the long ones.";
+/** Besides the memory tools: enough to check an entry against the project, nothing that changes it. */
+const MEMORY_REVIEW_READ_TOOLS = ["read_file", "grep_search", "file_search", "list_dir"];
+const MEMORY_REVIEW_TIMEOUT_MS = 20 * 60_000;
 const NO_MODEL_NOTICE = "No model is available. Configure a provider first.";
 const COMPACTING_DETAIL = "Compacting context…";
 const CLEANING_DETAIL = "Cleaning context…";
@@ -329,6 +338,10 @@ interface SessionRuntime {
 	runningSubagents: Map<string, RunningSubagent>;
 	/** Background reports that finished before a Stop and were not collected; shown on the next turn. */
 	pendingReports?: string[];
+	/** Terminal commands of the chat and its subagents that outlived their tool call. */
+	commands: BackgroundCommands;
+	/** Set while a finished answer waits only for background commands: a message from the user ends that wait. */
+	stopWaiting?: () => void;
 }
 
 /** A subagent run that is in progress, for messages and a Stop that reaches only it. */
@@ -1079,6 +1092,8 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 	private _activeId: string | undefined;
 	/** Chats whose next request is a memory review the user asked for. */
 	private readonly _memoryReviews = new Set<string>();
+	/** The due clean-up of the shared memory while it runs; one at a time. */
+	private _memoryReviewRun: vscode.CancellationTokenSource | undefined;
 	private _sessionTask: Promise<void> | undefined;
 	private _sessionLoaded = false;
 	private _sessionSwitch: Promise<void> = Promise.resolve();
@@ -1821,6 +1836,10 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 		if (runtime.running || runtime.busy || runtime.approvals.size > 0 || runtime.questions.size > 0 || runtime.queued.length > 0 || runtime.tasks.length > 0) {
 			return;
 		}
+		// The end of a command it left running would reach nobody.
+		if (runtime.commands.size > 0) {
+			return;
+		}
 		// Another view still shows it: the window, or a remote viewer.
 		if (runtime.meta.id === this._activeId || this._watchedRemotely(runtime.meta.id)) {
 			return;
@@ -1853,6 +1872,7 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 			return;
 		}
 		this._disposed = true;
+		this._memoryReviewRun?.cancel();
 		for (const timer of this._autoTimers.values()) {
 			timer.dispose();
 		}
@@ -2201,6 +2221,7 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 			for (const question of [...runtime.questions.values()]) {
 				question.settle(undefined);
 			}
+			runtime.stopWaiting?.();
 			return;
 		}
 		runtime.busy = true;
@@ -2536,8 +2557,9 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 				? `<subagent_reports>\nBackground subagents finished before the Stop; their reports were not collected:\n\n${runtime.pendingReports.join("\n\n")}\n</subagent_reports>`
 				: undefined;
 			// A continuation and another project's task go on with work that is not this chat's user's request.
-			const review = continuation || delegated ? undefined : await this._memoryReview(runtime);
-			const hostContext = [this._turnContext(), reports, openSubagentsContext(runtime.subagents.values(), this._deps.remoteTasks?.openFor?.(runtime.meta.id)), review?.text].filter(Boolean).join("\n\n") || undefined;
+			const review = continuation || delegated ? undefined : await this._memoryReview(runtime, model);
+			const endedCommands = runtime.commands.pending(`chat:${runtime.meta.id}`);
+			const hostContext = [this._turnContext(), reports, endedCommands?.text, openSubagentsContext(runtime.subagents.values(), this._deps.remoteTasks?.openFor?.(runtime.meta.id)), review?.text].filter(Boolean).join("\n\n") || undefined;
 			let display: ChatAttachment[] | undefined;
 			let attachmentContext = "";
 			let images: ChatToolImage[] = [];
@@ -2586,6 +2608,7 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 			};
 			await this._appendMessage(runtime, user);
 			runtime.pendingReports = undefined;
+			endedCommands?.delivered();
 			await this._refreshSessionMeta(runtime);
 			this._recordRemotePreview(runtime);
 			const history = messages.slice();
@@ -2737,6 +2760,8 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 					callId,
 					terminalOwner,
 					resultChars,
+					trackCommand: command => runtime.commands.track(terminalOwner.id, command),
+					commandReported: (terminalId, startedAt) => runtime.commands.reported(terminalId, startedAt),
 					...changesDiff,
 					// A subagent's card names it, and a background one reports the wait to its parent.
 					approve: confirmation => this._requestApproval(running, name, callId, confirmation, token, nested ? {
@@ -2797,6 +2822,11 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 					if (notes) {
 						result.text += `\n${notes}`;
 					}
+				}
+				// Within the model's limit for one result: past it the provider would cut the middle of the result itself.
+				const ended = runtime.commands.takeNotes(terminalOwner.id, Math.min(resultChars ?? MAX_TOOL_RESULT_CHARS, MAX_TOOL_RESULT_CHARS) - result.text.length - 1);
+				if (ended) {
+					result.text += `\n${ended}`;
 				}
 				return result;
 			} finally {
@@ -2877,8 +2907,9 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 			// The answer is complete; show its tail while the turn waits for its background subagents.
 			this._flushDelta(running);
 			// Name what the turn still waits for, so a run with no visible work is not a mystery.
+			const commandOwner = `chat:${running.sessionId}`;
 			const showPending = () => {
-				const detail = background.pendingSummary();
+				const detail = [background.pendingSummary(), runtime.commands.waitingFor(commandOwner)].filter(Boolean).join(". ") || undefined;
 				if (detail === running.detail) {
 					return;
 				}
@@ -2887,15 +2918,32 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 					this._emit(runtime, { type: "run", run: this._runState(runtime) });
 				}
 			};
-			const pendingChanges = background.onDidChange(showPending);
+			const pendingChanges = vscode.Disposable.from(background.onDidChange(showPending), runtime.commands.onDidChange(showPending));
 			showPending();
+			// A command goes on in its terminal without the turn, so Stop and a message from the user end the wait for it.
+			const interrupted = new Promise<void>(resolve => {
+				runtime.stopWaiting = resolve;
+				if (running.cts.token.isCancellationRequested || runtime.queued.length > 0) {
+					resolve();
+				}
+			});
+			const stopListener = running.cts.token.onCancellationRequested(() => runtime.stopWaiting?.());
+			// In this order: a finished subagent leaves the commands it still runs to the chat.
 			await background.settled();
+			await runtime.commands.settled(commandOwner, interrupted);
+			runtime.stopWaiting = undefined;
+			stopListener.dispose();
 			pendingChanges.dispose();
 			running.detail = undefined;
 			if (!running.cts.token.isCancellationRequested) {
 				const reports = background.undelivered();
-				if (reports.length) {
-					runtime.queued.push({ id: randomUUID(), text: `Background subagent reports:\n\n${reports}` });
+				const commandReports = runtime.commands.takeReports(commandOwner);
+				const text = [
+					...(reports.length > 0 ? [`Background subagent reports:\n\n${reports}`] : []),
+					...(commandReports.length > 0 ? [`${COMMAND_REPORTS_PREFIX}\n\n${commandReports.join("\n\n")}`] : []),
+				].join("\n\n");
+				if (text) {
+					runtime.queued.push({ id: randomUUID(), text });
 					this._emit(runtime, { type: "queued", queued: [...runtime.queued] });
 				}
 			} else {
@@ -2953,7 +3001,7 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 	 * subagentId, keeps its conversation and terminals until close_subagent or the panel closes it.
 	 */
 	/** A subagent's history is summarized by the same writers and for the same replay limits as this chat's. */
-	private _subagentCompaction(model: vscode.LanguageModelChatInformation, compaction: NonNullable<ChatControllerDeps["compaction"]>): SubagentCompaction {
+	private _subagentCompaction(model: vscode.LanguageModelChatInformation, compaction: NonNullable<ChatControllerDeps["compaction"]>, token: vscode.CancellationToken): SubagentCompaction {
 		const replayTokens = cleaningReplayTokens(model.id, compaction.limits().triggerTokens);
 		const targetRatio = compaction.cleaningTarget?.();
 		return {
@@ -2961,6 +3009,7 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 			...this._summaryWriters(model),
 			...(targetRatio !== undefined ? { targetRatio } : {}),
 			...(replayTokens !== undefined ? { replayTokens } : {}),
+			workState: (history, part) => this._workState(history, part, token),
 			onCompacted: (part, info) => this._log("chat.subagent.compacted", {
 				model: model.id, duringRun: info.duringRun, durationMs: info.durationMs, tokensBefore: part.tokensBefore, tokensAfter: part.tokensAfter,
 				summarizedMessages: part.summarizedMessages, trimmedRounds: part.trimmedTurn?.rounds ?? 0, method: part.method,
@@ -3046,7 +3095,7 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 				...(memory ? { memory } : {}),
 				...(entry ? { history: entry.history, invocationId: `chat-subagent-${runtime.meta.id}-${entry.id}` } : {}),
 				cleaningBudget: this._deps.compaction?.cleaningBudget?.() ?? 0,
-				...(this._deps.compaction ? { compaction: this._subagentCompaction(model, this._deps.compaction) } : {}),
+				...(this._deps.compaction ? { compaction: this._subagentCompaction(model, this._deps.compaction, cts.token) } : {}),
 				onHistory: value => {
 					history = value;
 				},
@@ -3084,7 +3133,7 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 			if (entry.autoKept) {
 				if (!request.keepOpen) {
 					runtime.subagents.delete(entry.id);
-					this._closeTerminals(this._subagentOwner(runtime.meta.id, entry.id));
+					this._closeSubagentTerminals(runtime, this._subagentOwner(runtime.meta.id, entry.id));
 					this._log("chat.subagent.auto_closed", { id: entry.id, reason: "finished" });
 					return `${report}\n\n[Subagent ${entry.id} finished and was closed.]`;
 				}
@@ -3121,7 +3170,7 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 					} else {
 						if (evicted) {
 							runtime.subagents.delete(evicted.id);
-							this._closeTerminals(this._subagentOwner(runtime.meta.id, evicted.id));
+							this._closeSubagentTerminals(runtime, this._subagentOwner(runtime.meta.id, evicted.id));
 							this._log("chat.subagent.auto_closed", { id: evicted.id, reason: "limit" });
 						}
 						const id = preparedId ?? this._newSubagentId(runtime);
@@ -3189,7 +3238,7 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 			}
 			if (!openEntry) {
 				// Its running commands (servers, builds) stay; idle and hung terminals go with the run.
-				this._closeTerminals(owner.id);
+				this._closeSubagentTerminals(runtime, owner.id);
 			}
 		}
 	}
@@ -3290,7 +3339,7 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 		}
 		for (const entry of expired) {
 			runtime.subagents.delete(entry.id);
-			this._closeTerminals(this._subagentOwner(runtime.meta.id, entry.id));
+			this._closeSubagentTerminals(runtime, this._subagentOwner(runtime.meta.id, entry.id));
 			this._log("chat.subagent.auto_closed", { id: entry.id, reason: "idle" });
 		}
 		await this._persistSubagents(runtime);
@@ -3352,7 +3401,7 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 			throw new Error(`Subagent ${subagentId} is still working; close it after its report.`);
 		}
 		runtime.subagents.delete(subagentId);
-		this._closeTerminals(this._subagentOwner(runtime.meta.id, subagentId));
+		this._closeSubagentTerminals(runtime, this._subagentOwner(runtime.meta.id, subagentId));
 		await this._persistSubagents(runtime);
 		this._emitSubagents(runtime);
 		this._log("chat.subagent.closed", { tasks: entry.history.filter(message => message.role === "user").length });
@@ -3562,6 +3611,12 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 		}
 	}
 
+	/** Closes the idle terminals of a subagent that is gone; the chat learns how its running commands end. */
+	private _closeSubagentTerminals(runtime: SessionRuntime, owner: string): void {
+		runtime.commands.transfer(owner, `chat:${runtime.meta.id}`);
+		this._closeTerminals(owner);
+	}
+
 	private _closeTerminals(owner: string): void {
 		try {
 			this._deps.terminals?.closeOwner(owner);
@@ -3601,22 +3656,100 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 		return this._deps.memory?.review !== undefined && Object.values(MEMORY_TOOL_NAMES).every(name => names.has(name));
 	}
 
-	/** The memory clean-up that is due with this request, or that the user asked for; a failure leaves the turn without it. */
-	private async _memoryReview(runtime: SessionRuntime): Promise<ChatMemoryReview | undefined> {
+	/**
+	 * The memory clean-up the user asked for goes with this request, the only one of its chat. One that is due runs as a
+	 * task of its own, so the request here gets only a notice. A failure leaves the turn without either.
+	 */
+	private async _memoryReview(runtime: SessionRuntime, chatModel: vscode.LanguageModelChatInformation): Promise<ChatMemoryReview | undefined> {
 		const requested = this._memoryReviews.delete(runtime.meta.id);
-		if (!this._canReviewMemory()) {
+		if (!this._canReviewMemory() || (!requested && this._memoryReviewRun)) {
 			return undefined;
 		}
 		try {
 			const review = await this._deps.memory?.review?.(requested);
-			if (review) {
-				this._log("chat.memory.review", { requested });
+			if (!review || requested) {
+				if (review) {
+					this._log("chat.memory.review", { requested });
+				}
+				return review;
 			}
-			return review;
+			const model = this._memoryReviewModel(chatModel);
+			this._log("chat.memory.review", { requested, model: model.id });
+			void this._runMemoryReview(model, review);
+			return { text: "", ...(review.notice ? { notice: `${review.notice} Model: ${model.name}.` } : {}) };
 		} catch (error) {
 			this._log("chat.memory.review_failed", { message: errorMessage(error) });
 			return undefined;
 		}
+	}
+
+	/** The model of the setting, else the first subagent model (they are listed cheapest first), else the chat's own. */
+	private _memoryReviewModel(chatModel: vscode.LanguageModelChatInformation): vscode.LanguageModelChatInformation {
+		const choices = [this._deps.memoryReviewModel?.().trim() ?? "", ...(this._deps.subagentModels?.() ?? []).map(option => option.id)];
+		for (const id of choices) {
+			const model = id ? this._models.find(candidate => candidate.id === id) : undefined;
+			if (model) {
+				return model;
+			}
+		}
+		return chatModel;
+	}
+
+	/** Cleans up the memory beside the chat, with the memory tools and tools that only read. */
+	private async _runMemoryReview(model: vscode.LanguageModelChatInformation, review: ChatMemoryReview): Promise<void> {
+		const cts = new vscode.CancellationTokenSource();
+		this._memoryReviewRun = cts;
+		const timer = setTimeout(() => cts.cancel(), MEMORY_REVIEW_TIMEOUT_MS);
+		const callId = `memory-review-${randomUUID()}`;
+		const source = this._deps.tools;
+		const allowed = new Set<string>([...Object.values(MEMORY_TOOL_NAMES), ...MEMORY_REVIEW_READ_TOOLS]);
+		const startedAt = Date.now();
+		let failure: string | undefined;
+		try {
+			const result = await runChatSubagent({
+				backend: this._deps.backend,
+				model,
+				request: { description: "Shared memory review", prompt: review.text },
+				callId,
+				conversationId: callId,
+				token: cts.token,
+				tools: {
+					get tools() { return source.tools.filter(tool => allowed.has(tool.name)); },
+					invoke: async (name, input, token, toolCallId) => {
+						if (!allowed.has(name)) {
+							return { text: `Tool "${name}" is not part of this task.`, isError: true };
+						}
+						// Nobody watches this task, so a call that would need the user's approval is refused.
+						const run = () => source.invoke(name, input, token, { callId: toolCallId, resultChars: this._resultChars(model.id), approve: async () => false });
+						return review.guard && (name === MEMORY_TOOL_NAMES.store || name === MEMORY_TOOL_NAMES.delete) ? review.guard(input, run) : run();
+					},
+				},
+				system: await this._systemPrompt(),
+				hostContext: this._turnContext(),
+				cleaningBudget: this._deps.compaction?.cleaningBudget?.() ?? 0,
+				...(this._deps.compaction ? { compaction: this._subagentCompaction(model, this._deps.compaction, cts.token) } : {}),
+				onUpdate: () => undefined,
+				onFinish: () => undefined,
+			});
+			this._log("chat.memory.review_report", { report: oneLine(result.report, 500) });
+		} catch (error) {
+			failure = this._disposed ? "the window closed" : cts.token.isCancellationRequested ? "it took too long" : errorMessage(error);
+		} finally {
+			clearTimeout(timer);
+			cts.dispose();
+			this._memoryReviewRun = undefined;
+		}
+		if (this._disposed) {
+			return;
+		}
+		const outcome = await review.outcome?.().catch(() => undefined);
+		this._log(failure ? "chat.memory.review_failed" : "chat.memory.review_done", {
+			model: model.id, durationMs: Date.now() - startedAt, ...(outcome ? { outcome } : {}), ...(failure ? { message: failure } : {}),
+		});
+		const changes = outcome ? `: ${outcome}` : "";
+		void this._deps.notify?.(failure
+			? `The clean-up of the shared memory by ${model.name} stopped early (${oneLine(failure, 160)})${changes}.`
+			: `${model.name} cleaned up the shared memory${changes}. "SubHarness: Restore Shared Memory" brings entries back.`, "Open Chat").catch(() => undefined);
 	}
 
 	/** Retrieves memory the earlier messages do not show yet; a failure leaves the turn without memory. */
@@ -3734,6 +3867,7 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 				fixedTokens, summarize: compaction.summarize, token,
 				...this._summaryWriters(model),
 				transcriptPath: this._deps.store.logPath(running.sessionId),
+				workState: written => this._workState(history, written, token),
 				...(during ? { runningAnswer: true } : {}),
 				onStart: () => {
 					summarizing = true;
@@ -3810,6 +3944,23 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 		return [part];
 	}
 
+	/** Facts for a summary of this history; undefined without a collector or when it finds nothing. */
+	private async _workState(history: readonly ChatMessage[], part: ChatCompactionPart, token: vscode.CancellationToken): Promise<string | undefined> {
+		const collect = this._deps.compaction?.workState;
+		if (!collect) {
+			return undefined;
+		}
+		const startedAt = Date.now();
+		try {
+			const text = await collect({ history, part, token, writtenPaths: (name, input) => this._deps.tools.writtenPaths?.(name, input) ?? [] });
+			this._log("chat.compaction.work_state", { chars: text?.length ?? 0, durationMs: Date.now() - startedAt });
+			return text;
+		} catch (error) {
+			this._log("chat.compaction.work_state_failed", { message: errorMessage(error) });
+			return undefined;
+		}
+	}
+
 	/**
 	 * When another model takes over a chat that is over the switch limit, older turns are summarized first,
 	 * so the new model starts from a compact history instead of a cut one. Another subscription account of the same
@@ -3850,6 +4001,7 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 				limits, summarize: compaction.summarize, token, plan,
 				...this._summaryWriters(model),
 				transcriptPath: this._deps.store.logPath(running.sessionId),
+				workState: written => this._workState(history, written, token),
 			});
 			if (!part) {
 				return [];
@@ -4648,6 +4800,7 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 			finished: false,
 			queued: [],
 			tasks: [],
+			commands: new BackgroundCommands(),
 			subagents: new Map((await this._loadSubagents(meta.id)).map(entry => [entry.id, entry])),
 			runningSubagents: new Map(),
 		};

@@ -77,6 +77,19 @@ export interface ChatToolRequestResult {
 	availableFrom?: "nextRequest" | "nextMessage";
 }
 
+/** A terminal command that outlives its tool call. */
+export interface ChatTrackedCommand {
+	terminalId: string;
+	terminalName: string;
+	command: string;
+	startedAt: number;
+	/** True for background mode: the answer stays open until the command ends or holdMs passed. */
+	hold: boolean;
+	/** How long the answer waits for a held command. */
+	holdMs: number;
+	finished: Promise<{ state: string; exitCode?: number; durationMs?: number; output: string; truncated: boolean }>;
+}
+
 /** Host services for one call; only the chat controller can provide them. */
 export interface ChatToolInvokeContext {
 	/** Whose terminals the terminal tools use: the chat or one subagent run. */
@@ -104,6 +117,10 @@ export interface ChatToolInvokeContext {
 	 * change tracking.
 	 */
 	changesDiff?(options: ChatChangesDiffRequest): Promise<string>;
+	/** Hands over a command that still ran when its call returned; the host tells the model when it ends. */
+	trackCommand?(command: ChatTrackedCommand): void;
+	/** The end of the terminal's command that started at this time reached the model in a tool result, so the host need not report it. */
+	commandReported?(terminalId: string, startedAt: number | undefined): void;
 }
 
 /** What a changes_diff call asks for; see ChatChangeDiffOptions. */

@@ -1286,6 +1286,7 @@ function createCompactionPart(keepFromMessageId: string): ChatPart {
 		method: "model",
 		summaryModel: "GPT-5.5 \u00b7 Codex",
 		fallbackReason: "DeepSeek compaction request failed (402 Payment Required)",
+		workState: "Collected 2026-12-31 14:03 (local time).\n\nFiles edited with tools in the summarized part, newest first:\n- src/chat/webview/message.tsx (3 edits)\n\nLast commands of the summarized part, oldest first:\n- npm test\n  State: completed, exit code 0\n    42 passing",
 		trimmedTurn: { messageId: "harness-trimmed", fromPart: 6, rounds: 3 },
 		requests: [
 			"Can you check why the chat list slows down with thousands of messages?",

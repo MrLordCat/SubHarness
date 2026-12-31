@@ -83,10 +83,25 @@ suite("Chat memory context", () => {
 		assert.strictEqual(await reviewed.review?.(false), undefined, "entries of other projects do not count");
 		limit = 900;
 		const review = await reviewed.review?.(false);
-		assert.match(review?.text ?? "", /^<memory_review>\n[^]*Do the user's request first[^]*review: true[^]*<\/memory_review>$/);
+		assert.match(review?.text ?? "", /^<memory_review>\n[^]*this is your whole task[^]*review: true[^]*<\/memory_review>$/);
 		assert.match(review?.notice ?? "", /~1k tokens/);
+		const here = memory.list().find(entry => entry.title === "Here")!;
+		await memory.upsert({ id: here.id, title: "Here", content: "short", scope: "workspace", scopeId: WORKSPACE });
+		await memory.upsert({ title: "Merged", content: "new", scope: "workspace", scopeId: WORKSPACE });
+		assert.strictEqual(await review?.outcome?.(), "0 of 1 entries deleted, 1 changed, 1 added (~1k tokens → ~0k tokens)");
+		const calls: string[] = [];
+		const guarded = (input: object, text = "ok") => review!.guard!(input, async () => { calls.push(JSON.stringify(input)); return { text, isError: false }; });
+		const refused = await guarded({ ids: ["other", here.id], scope: "workspace" });
+		assert.ok(refused.isError && refused.text.includes(here.id) && calls.length === 0, "an entry another chat saved meanwhile is left alone");
+		const merged = memory.list().find(entry => entry.title === "Merged")!;
+		assert.ok((await guarded({ id: merged.id })).isError, "so is a new one");
+		await guarded({ title: "Merged" }, `Saved project/other memory ${merged.id}: Merged`);
+		assert.strictEqual((await guarded({ id: merged.id })).isError, false, "the review may change what it saved itself");
+		assert.strictEqual((await guarded({ id: "gone" })).isError, false);
+		await memory.remove(here.id);
+		assert.match(await review?.outcome?.() ?? "", /^1 of 1 entries deleted, 0 changed, 1 added /);
 		await memory.clear();
-		assert.strictEqual((await memory.restorable()).length, 2);
+		assert.strictEqual((await memory.restorable()).length, 3);
 
 		await memory.upsert({ title: "Here", content: "a".repeat(4_000), scope: "workspace", scopeId: WORKSPACE });
 		assert.strictEqual(await reviewed.review?.(false), undefined, "not twice a day");

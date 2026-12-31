@@ -1,8 +1,8 @@
 import { randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { stripVTControlCharacters } from "node:util";
 import * as vscode from "vscode";
+import { TerminalTextCleaner } from "./terminal-text";
 
 export interface CocoTerminalHost {
 	createTerminal(options: vscode.TerminalOptions): vscode.Terminal;
@@ -14,8 +14,9 @@ export interface CocoTerminalHost {
 
 interface Command {
 	text: string;
-	mode: "sync" | "async";
+	mode: "sync" | "async" | "background";
 	startedAt: number;
+	endedAt?: number;
 	lastOutputAt?: number;
 	promptSuppressed?: boolean;
 	/** The sync wait ended while the command still ran; with no output for a while the terminal counts as hung. */
@@ -66,15 +67,21 @@ export interface CocoTerminalRunInput {
 	terminalId?: string;
 	newTerminal?: boolean;
 	cwd?: string;
-	mode?: "sync" | "async";
+	mode?: "sync" | "async" | "background";
 	timeoutMs?: number;
 	maxChars?: number;
+	/** Runs right before the command is sent, with the process of its shell. */
+	beforeSend?: (shellProcess: Thenable<number | undefined>) => Promise<void>;
+	/** Called once the command was sent; `done` settles when it ends or its terminal closes, also after run() was cancelled. */
+	onSent?: (done: Promise<void>) => void;
 }
 
 export interface CocoTerminalSnapshot {
 	terminalId: string;
 	terminalName: string;
 	state: "ready" | "running" | "waiting for input" | "completed" | "closed";
+	startedAt?: number;
+	durationMs?: number;
 	exitCode?: number;
 	output: string;
 	truncated: boolean;
@@ -83,6 +90,8 @@ export interface CocoTerminalSnapshot {
 	notStarted?: boolean;
 	/** Leading input the shell received before this command; its first statement probably failed. */
 	strayInput?: string;
+	/** The command ended, and the last of its output is still on the way. */
+	draining?: boolean;
 }
 
 const OUTPUT_LIMIT = 128_000;
@@ -275,6 +284,7 @@ export class CocoTerminalManager implements vscode.Disposable {
 				const command = session.command;
 				if (command?.execution !== event.execution || command.state !== "running") { return; }
 				command.state = "completed";
+				command.endedAt = this.now();
 				command.exitCode = event.exitCode;
 				// The end event can precede the last output chunk; bound the wait even if the stream never ends.
 				command.drainPending = true;
@@ -407,7 +417,7 @@ export class CocoTerminalManager implements vscode.Disposable {
 	}
 
 	/** Sends a command through shell integration and makes it the session's current command. */
-	private dispatch(session: Session, integration: vscode.TerminalShellIntegration, text: string, mode: "sync" | "async"): Command {
+	private dispatch(session: Session, integration: vscode.TerminalShellIntegration, text: string, mode: "sync" | "async" | "background"): Command {
 		const execution = integration.executeCommand(text);
 		let finish!: () => void;
 		const command: Command = {
@@ -430,13 +440,15 @@ export class CocoTerminalManager implements vscode.Disposable {
 	): Promise<CocoTerminalSnapshot> {
 		if (token.isCancellationRequested) { throw new vscode.CancellationError(); }
 		if (session.closed || session.busy) { throw new Error("The terminal was closed or became busy before execution. No command was sent."); }
+		await input.beforeSend?.(session.terminal.processId);
 		await this.clearInputLine(session, token);
 		if (token.isCancellationRequested) { throw new vscode.CancellationError(); }
 		if (session.closed || session.busy) { throw new Error("The terminal was closed or became busy before execution. No command was sent."); }
 		const command = this.dispatch(session, integration, input.command, input.mode ?? "sync");
-		const waitMs = input.mode === "async" ? 1_000 : bounded(input.timeoutMs, 120_000, 3_600_000);
+		input.onSent?.(command.done);
+		const waitMs = input.mode === "async" || input.mode === "background" ? 1_000 : bounded(input.timeoutMs, 120_000, 3_600_000);
 		let waiting = false;
-		if (input.mode === "async") {
+		if (input.mode === "async" || input.mode === "background") {
 			await this.waitFor(command.done, waitMs, token);
 		} else {
 			waiting = await this.waitForPrompt(command, waitMs, token);
@@ -471,15 +483,29 @@ export class CocoTerminalManager implements vscode.Disposable {
 		return entered && !token.isCancellationRequested;
 	}
 
+	/** Resolves for the current command even if the terminal is reused before the promise runs. */
+	whenFinished(terminalId: string, ownerId?: string, maxChars = 12_000): Promise<CocoTerminalSnapshot> | undefined {
+		let session: Session;
+		try { session = this.get(terminalId, ownerId); } catch { return undefined; }
+		const command = session.command;
+		if (session.closed || !command || command.state !== "running") { return undefined; }
+		const limit = bounded(maxChars, 12_000, OUTPUT_LIMIT);
+		return command.done.then(() => this.snapshot(session, limit, false, command, true)).catch(() => ({
+			terminalId: session.id, terminalName: session.terminal.name, state: command.state,
+			startedAt: command.startedAt, durationMs: Math.max(0, (command.endedAt ?? this.now()) - command.startedAt),
+			exitCode: command.exitCode, output: limit > 0 ? command.output.slice(-limit) : "", truncated: command.truncated || command.output.length > limit,
+		}));
+	}
+
 	async read(terminalId: string, waitMs = 0, maxChars = 12_000, token?: vscode.CancellationToken, ownerId?: string): Promise<CocoTerminalSnapshot> {
 		const session = this.get(terminalId, ownerId);
 		if (token?.isCancellationRequested) { throw new vscode.CancellationError(); }
 		let waiting = false;
 		if (session.command) {
 			if (session.command.state === "running") {
-				waiting = await this.waitForPrompt(session.command, bounded(waitMs, 0, 60_000), token);
+				waiting = await this.waitForPrompt(session.command, bounded(waitMs, 0, 3_600_000), token);
 			} else if (session.command.drainPending && waitMs > 0) {
-				await this.waitFor(session.command.drain, bounded(waitMs, 0, 60_000), token);
+				await this.waitFor(session.command.drain, bounded(waitMs, 0, 3_600_000), token);
 			} else {
 				await this.waitFor(session.command.done, 200, token);
 			}
@@ -499,6 +525,7 @@ export class CocoTerminalManager implements vscode.Disposable {
 		// Ctrl+C at a continuation prompt discards the input: no execution will ever start or end for it.
 		if (text === "\u0003" && !command.started && !session.busy) {
 			command.state = "completed";
+			command.endedAt = this.now();
 			command.outputError = "The shell never started this command; Ctrl+C discarded it, and the terminal accepts a new command.";
 			command.finish();
 		}
@@ -694,21 +721,27 @@ export class CocoTerminalManager implements vscode.Disposable {
 		session.closed = true;
 		session.busy = undefined;
 		session.busySince = undefined;
-		if (session.command?.state === "running") { session.command.state = "closed"; session.command.finish(); }
+		if (session.command?.state === "running") {
+			session.command.state = "closed";
+			session.command.endedAt = this.now();
+		}
+		// A completed command can still be waiting for its output stream to drain.
+		session.command?.finish();
 	}
 
-	private snapshot(session: Session, maxChars = 12_000, waiting = false): CocoTerminalSnapshot {
-		const command = session.command;
+	private snapshot(session: Session, maxChars = 12_000, waiting = false, command = session.command, commandOnly = false): CocoTerminalSnapshot {
 		const output = collapseProgress(command?.output ?? "");
 		return {
 			terminalId: session.id, terminalName: session.terminal.name,
-			state: session.closed ? "closed" : waiting && command?.state === "running" ? "waiting for input" : command?.state ?? "ready",
+			state: session.closed && !commandOnly ? "closed" : waiting && command?.state === "running" ? "waiting for input" : command?.state ?? "ready",
+			...(command ? { startedAt: command.startedAt, durationMs: Math.max(0, (command.endedAt ?? this.now()) - command.startedAt) } : {}),
 			exitCode: command?.exitCode, output: maxChars > 0 ? output.slice(-maxChars) : "",
 			truncated: Boolean(command?.truncated || output.length > maxChars),
 			...((command?.outputError || command?.drainPending) ? {
 				outputError: [command.outputError, command.drainPending
 					? `Output was still arriving when the wait ended; call read_terminal with terminalId ${session.id} to collect the rest.` : undefined].filter(Boolean).join(" "),
 			} : {}),
+			...(command?.drainPending ? { draining: true } : {}),
 			...(command?.strayInput ? { strayInput: command.strayInput } : {}),
 			...(!session.closed && command?.state === "running" && !command.started && !output
 				&& this.now() - command.startedAt >= NOT_STARTED_MS ? { notStarted: true } : {}),
@@ -716,21 +749,27 @@ export class CocoTerminalManager implements vscode.Disposable {
 	}
 
 	private async capture(stream: AsyncIterable<string>, command: Command): Promise<void> {
+		const cleaner = new TerminalTextCleaner();
+		const append = (text: string) => {
+			command.output += text;
+			if (command.output.length > OUTPUT_LIMIT) {
+				command.output = collapseProgress(command.output);
+				if (command.output.length > OUTPUT_LIMIT) {
+					command.output = command.output.slice(-OUTPUT_LIMIT);
+					command.truncated = true;
+				}
+			}
+		};
 		try {
 			for await (const chunk of stream) {
 				command.lastOutputAt = this.now();
 				command.promptSuppressed = false;
-				command.output += stripVTControlCharacters(chunk);
-				if (command.output.length > OUTPUT_LIMIT) {
-					command.output = collapseProgress(command.output);
-					if (command.output.length > OUTPUT_LIMIT) {
-						command.output = command.output.slice(-OUTPUT_LIMIT);
-						command.truncated = true;
-					}
-				}
+				append(cleaner.push(chunk));
 			}
 		} catch {
 			command.outputError = "VS Code stopped providing terminal output. Inspect the terminal panel; do not run the command again automatically.";
+		} finally {
+			append(cleaner.end());
 		}
 	}
 

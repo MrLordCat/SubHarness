@@ -1,6 +1,6 @@
 import * as assert from "node:assert";
 import * as vscode from "vscode";
-import { cleaningPaysOff, measuredTokenScale, modelCleaningBudget, estimateRequestTokens, findStaleMemoryIndexes, findStaleToolArguments, findStaleToolResults, IMAGE_RESULT_CHARS, LARGE_RESULT_CHARS, planContextCleaning, resolveChatContextBudget, resolveCleaningTarget, staleOnlyCompaction, STALE_RESULT_MIN_CHARS } from "../chat/context-cleaning";
+import { cleaningPaysOff, measuredTokenScale, modelCleaningBudget, estimateRequestTokens, findStaleMemoryIndexes, findStaleToolArguments, findStaleToolResults, IMAGE_RESULT_CHARS, LARGE_RESULT_CHARS, planContextCleaning, resolveChatContextBudget, resolveCleaningTarget, staleOnlyCompaction, summarizeCleaning, STALE_RESULT_MIN_CHARS } from "../chat/context-cleaning";
 import { estimateChatMessageTokens, compactChatHistory } from "../chat/compaction";
 import { cleaningTargetValue } from "../chat/context-settings";
 import { historyResetPending, shortenToolArguments, staleArgumentText, staleToolResultText, STALE_ARGUMENT_MIN_CHARS, stripMemoryIndex, toLanguageModelMessages, type ChatCompactionPart } from "../chat/lm-messages";
@@ -210,14 +210,32 @@ suite("context cleaning", () => {
 		assert.strictEqual(plain.summary, "");
 		assert.strictEqual(plain.keepFromMessageId, first.id);
 		assert.strictEqual(plain.cleaning?.summary, false);
-		const active = part(first, { method: "extractive", summary: "summary", staleResults: ["obsolete"] });
+		const active = part(first, { method: "extractive", summary: "summary", workState: "collected earlier", staleResults: ["obsolete"] });
 		const next = staleOnlyCompaction([...history, msg("assistant", [active])], plan);
 		assert.ok(next);
 		assert.strictEqual(next.summary, "summary");
+		assert.strictEqual(next.workState, "collected earlier");
 		assert.strictEqual(next.method, "extractive");
 		assert.strictEqual(next.keepFromMessageId, first.id);
 		assert.deepStrictEqual(next.staleResults, plan.staleResults);
 		assert.strictEqual(next.tokensBefore, Math.round(plan.tokensBefore * plan.scale));
+	});
+	test("summary cleaning passes work state a part while the callback can use original results", async () => {
+		const first = msg("user", [{ kind: "text", text: "request ".repeat(3000) }]);
+		const old = use("old-work", "grep_search", {}, 20000);
+		const history = [first, old, user()];
+		const plan = planContextCleaning(history, { budgetTokens: 100, fixedTokens: 0 });
+		assert.ok(plan && plan.tokensAfterStubs > plan.targetTokens);
+		assert.notDeepStrictEqual(plan.stubbed[1].parts, old.parts);
+		let seen: ChatCompactionPart | undefined;
+		const summary = await summarizeCleaning(history, plan, {
+			fixedTokens: 0, token: new vscode.CancellationTokenSource().token,
+			summarize: async () => ({ summary: "summary", method: "extractive" }),
+			workState: async part => { seen = part; return (history[1].parts[1] as { text: string }).text.slice(0, 10); },
+		});
+		assert.ok(summary && seen);
+		assert.strictEqual(summary.workState, "xxxxxxxxxx");
+		assert.strictEqual(seen.keepFromMessageId, summary.keepFromMessageId);
 	});
 	test("saving boundary is ten percent", () => {
 		const first = user();

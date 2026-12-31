@@ -187,8 +187,42 @@ when it is closed. A command that stops at a prompt such as `(y/n)`,
 to their last state, and runs of repeated lines to one line with a count. A
 terminal ID is unknown once its terminal was closed or the window was
 reloaded; the error says why when it knows and lists the chat's live
-terminals. A result in the state `running` says how to wait for it with
-`read_terminal` and `waitMs`, or stop it, instead of starting it again.
+terminals. Every result says when the command started and how long it ran or
+has been running. A result in the state `running` says how to wait for it with
+`read_terminal` and `waitMs` (up to an hour in one call), or stop it, instead
+of starting it again.
+
+`run_in_terminal` has three modes. `sync` waits for the command. `background`
+is for long builds, tests and measurements: the call returns at once, the
+agent goes on with other work, and the exit code and the end of the output
+reach it by themselves, with the next tool result or, when the answer is
+already written, with a message like the one of a background subagent. The
+finished answer stays open for such a command for 30 minutes, or for the
+`timeoutMs` of the call; a message from you is answered in the meantime, and
+Stop ends the wait but not the command. `async` is for servers and watchers:
+the answer never waits for them, and if one ends, the agent learns it with the
+next tool result or your next message. What a subagent leaves running when it
+finishes is reported to the chat that started it.
+
+A lock keeps two commands from using something the computer has once, such as
+its GPU. `run_in_terminal` takes one with `lock: "gpu"`, and
+`llamacpp.chat.commandLocks` gives commands their lock without the agent
+having to think of it:
+
+```json
+"llamacpp.chat.commandLocks": { "gpu": ["\\bllama-(?:server|bench|cli)\\b"] }
+```
+
+One command at a time holds a name, across the chats, subagents and VS Code
+windows of the user on this computer (the locks are files in
+`~/.subharness/locks`). A second one is not started: its call fails and names
+the command, chat and project that hold the lock, or waits up to `lockWaitMs`.
+The lock ends with the command or its terminal. When the window that took it
+is gone, the lock counts only while the shell it named still runs something,
+so a crash leaves no lock behind. The lock covers commands started with
+`run_in_terminal`: not `run_checks`, commands you type yourself, or a server
+that a command starts as a separate process and leaves behind
+(`Start-Process`, `&`).
 
 On Windows a new PowerShell terminal first switches its console to UTF-8.
 PowerShell reports each command line to VS Code in the console code page, and
@@ -265,7 +299,7 @@ requests stay the same and the provider's prompt cache keeps working. The agent
 saves, searches and deletes entries with the `llamacpp_*_memory` tools without
 asking. The settings `llamacpp.memoryEnabled` and `llamacpp.memoryAutoInject`
 turn this off. When a project's memory outgrows `llamacpp.memoryReviewTokens`,
-the agent is asked to clean it up after your request; see
+a separate task cleans it up beside your request; see
 [MEMORY.md](MEMORY.md#review).
 
 The book button in the chat header opens the memory panel: the entries of this
@@ -570,8 +604,16 @@ characters each and 12,000 in total; when there are more, the first and the
 newest stay) and names the chat's log file, so the model can look up details
 it left out.
 
+The extension also adds facts it collects itself, without a model, so a wrong
+or incomplete summary does not hide finished work: `git status`, the
+`git diff --stat` of staged and unstaged changes and the last five commits of
+each workspace repository (at most four), the files the summarized part edited
+with tools, and its last eight commands with exit code and the end of their
+output. The block takes at most 8,000 characters. Git gets eight seconds;
+without git, or when it fails, the summary is written as before.
+
 A card in the answer shows what was summarized, who wrote the summary, why a
-fallback was used, and your requests.
+fallback was used, the collected facts and your requests.
 
 ### Self-cleaning
 
@@ -748,3 +790,8 @@ Keep the file names: published versions show the pictures from GitHub.
 
 It shows no dialogs and closes its server, so an agent can run it unattended.
 If the harness is missing, it prints the build command and exits with code 1.
+
+`node src/test/chat-selection-browser.mjs` selects text in a rendered answer
+with the mouse, presses Ctrl+C in headless Edge or Chrome and checks what is
+copied. Run it after a change to tables or to copying; `npm test` has no
+browser page and does not cover it.

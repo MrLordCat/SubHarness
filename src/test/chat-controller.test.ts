@@ -3392,9 +3392,10 @@ suite("chat controller", () => {
 		assert.strictEqual((await current.store.list()).length, 0);
 	});
 
-	test("asks the agent for a memory review with the request, tells the user, and only while its tools are on", async () => {
+	test("a due memory review is a task of its own on the subagent model; one the user asked for is a chat", async () => {
 		const reply = (progress: vscode.Progress<vscode.LanguageModelResponsePart>): void => progress.report(new vscode.LanguageModelTextPart("done"));
-		const backend = new FakeBackend([reply, reply, reply]);
+		const backend = new FakeBackend([reply, reply, reply, reply]);
+		const notifications: string[] = [];
 		const tools = fakeTools(() => ({ text: "", isError: false })).executor;
 		const names = ["llamacpp_store_memory", "llamacpp_search_memory", "llamacpp_delete_memory"];
 		let offered: vscode.LanguageModelChatTool[] = [];
@@ -3403,10 +3404,14 @@ suite("chat controller", () => {
 		const reviewing = Object.assign(memory, {
 			review: async (requested: boolean) => {
 				asked.push(requested);
-				return { text: `<memory_review>\n${requested}\n</memory_review>`, ...(requested ? {} : { notice: "Memory is large." }) };
+				return { text: `<memory_review>\n${requested}\n</memory_review>`, ...(requested ? {} : { notice: "Memory is large.", outcome: async () => "3 of 9 entries deleted" }) };
 			},
 		});
-		const current = createHarness(root, backend, { get tools() { return offered; }, invoke: tools.invoke.bind(tools) }, undefined, { memory: reviewing });
+		const current = createHarness(root, backend, { get tools() { return offered; }, invoke: tools.invoke.bind(tools) }, undefined, {
+			memory: reviewing,
+			subagentModels: () => [{ id: "claude::smart", label: "Smart (Claude)", useWhen: "tests" }],
+			notify: async message => { notifications.push(message); return false; },
+		});
 		harness = current;
 		const finished = (): number => current.webview.ofType("run").filter(message => !message.run.running).length;
 
@@ -3415,19 +3420,24 @@ suite("chat controller", () => {
 		assert.deepStrictEqual(asked, []);
 		assert.strictEqual(await current.controller.reviewMemory(), false);
 
-		offered = names.map(name => ({ name, description: name }));
+		offered = [...names, "read_file", "create_file"].map(name => ({ name, description: name }));
 		current.webview.receive({ type: "send", text: "Second" });
-		await waitFor(() => finished() === 2, "turn with a review");
+		await waitFor(() => finished() === 2 && notifications.length === 1, "turn with a review beside it");
 		assert.deepStrictEqual(asked, [false]);
-		assert.strictEqual(messageText(backend.requests[1].messages.at(-1)!), "<memory_review>\nfalse\n</memory_review>\n<userRequest>\nSecond\n</userRequest>");
+		const review = backend.requests.slice(1).find(request => request.modelId === "claude::smart")!;
+		const second = backend.requests.slice(1).find(request => request !== review)!;
+		assert.strictEqual(messageText(second.messages.at(-1)!), "Second", "the user's request carries no review");
+		assert.ok(review.messages.some(message => messageText(message).includes("<memory_review>\nfalse\n</memory_review>")));
+		assert.deepStrictEqual(review.options.tools?.map(tool => tool.name).sort(), [...names, "read_file"].sort(), "nothing that changes the project");
+		assert.match(notifications[0], /^Smart \(Claude\) cleaned up the shared memory: 3 of 9 entries deleted\./);
 		const [session] = await current.store.list();
 		const answer = (await current.store.load(session.id)).at(-1)!;
-		assert.deepStrictEqual(answer.parts.map(part => part.kind === "notice" || part.kind === "text" ? part.text : part.kind), ["Memory is large.", "done"]);
+		assert.deepStrictEqual(answer.parts.map(part => part.kind === "notice" || part.kind === "text" ? part.text : part.kind), ["Memory is large. Model: Smart (Claude).", "done"]);
 
 		assert.strictEqual(await current.controller.reviewMemory(), true);
-		await waitFor(() => backend.requests.length === 3, "review chat");
+		await waitFor(() => backend.requests.length === 4, "review chat");
 		assert.deepStrictEqual(asked, [false, true]);
-		assert.match(messageText(backend.requests[2].messages.at(-1)!), /<memory_review>\ntrue\n<\/memory_review>\n<userRequest>\nReview the shared memory/);
+		assert.match(messageText(backend.requests[3].messages.at(-1)!), /<memory_review>\ntrue\n<\/memory_review>\n<userRequest>\nReview the shared memory/);
 		assert.strictEqual((await current.store.list()).length, 2, "the review runs in a chat of its own");
 	});
 
@@ -3992,6 +4002,7 @@ suite("chat controller", () => {
 			progress => progress.report(new vscode.LanguageModelTextPart("third reply")),
 		]);
 		const plans: ChatCompactionPlan[] = [];
+		const collected: string[][] = [];
 		const current = createHarness(root, backend, undefined, undefined, {
 			compaction: {
 				summarize: async plan => {
@@ -4000,6 +4011,10 @@ suite("chat controller", () => {
 				},
 				limits: () => ({ triggerTokens: 1_000_000, targetTokens: 1_000_000 }),
 				cleaningBudget: () => 300,
+				workState: async ({ history }) => {
+					collected.push(history.flatMap(message => message.parts.map(part => part.kind === "text" ? part.text : part.kind)));
+					return "## main\n M src/kernel.cl";
+				},
 			},
 		});
 		harness = current;
@@ -4022,6 +4037,8 @@ suite("chat controller", () => {
 		assert.deepStrictEqual(cleaning.cleaning, { staleResults: 0, summary: true, summarizedMessages: 2, budgetTokens: 300 });
 		assert.ok(cleaning.tokensBefore > 300 && cleaning.tokensAfter < cleaning.tokensBefore, "sizes are in provider tokens");
 		assert.strictEqual(messageText(backend.requests[1].messages[0]), compactionSummaryText(cleaning));
+		assert.ok(messageText(backend.requests[1].messages[0]).includes("M src/kernel.cl"), "the model sees what the code collected");
+		assert.deepStrictEqual(collected.map(texts => texts.slice(0, 2)), [["First question", longReply]], "facts come from the whole history");
 		assert.ok(!backend.requests[1].messages.some(message => messageText(message).includes(longReply)));
 		assert.strictEqual(backend.requests[0].options.modelOptions?._aabHistoryReset, undefined);
 		assert.strictEqual(backend.requests[1].options.modelOptions?._aabHistoryReset, true, "the first request after the cleaning starts a new session");
@@ -4049,6 +4066,168 @@ suite("chat controller", () => {
 		await waitFor(() => backend.requests.length >= 4, "automatic follow-up");
 		assert.ok(backend.requests[3].messages.some(message => messageText(message).includes("Background subagent reports:") && messageText(message).includes("Background report")));
 		await waitFor(() => current.webview.ofType("run").filter(message => !message.run.running).length === 2, "follow-up ends");
+	});
+
+	/** run_in_terminal that hands its command to the host like the real one; the test ends the commands. */
+	function commandTools(): { source: ChatToolSource; commands: Array<{ end(exitCode: number, output: string): void }> } {
+		const commands: Array<{ end(exitCode: number, output: string): void }> = [];
+		return {
+			commands,
+			source: {
+				tools: [{ name: "run_in_terminal", description: "Runs a command." }, { name: "read_file", description: "Reads a file." }],
+				invoke: async (name, input, _token, context) => {
+					if (name === "run_in_terminal") {
+						const { command, mode, holdMs } = input as { command: string; mode: string; holdMs?: number };
+						context?.trackCommand?.({
+							terminalId: `t${commands.length + 1}`, terminalName: "Chat 1", command, startedAt: Date.now(), hold: mode === "background", holdMs: holdMs ?? 60_000,
+							finished: new Promise(resolve => commands.push({ end: (exitCode, output) => resolve({ state: "completed", exitCode, durationMs: 90_000, output, truncated: false }) })),
+						});
+					}
+					return { text: `${name} result`, isError: false };
+				},
+			},
+		};
+	}
+	const runCommand = (mode: string, extra: object = {}): Round =>
+		progress => progress.report(new vscode.LanguageModelToolCallPart("run", "run_in_terminal", { command: "npm test", mode, ...extra }));
+	const say = (text: string): Round => progress => progress.report(new vscode.LanguageModelTextPart(text));
+	const finishedTurns = (current: Harness): number => current.webview.ofType("run").filter(message => !message.run.running).length;
+	const lastText = (backend: FakeBackend, index: number): string => messageText(backend.requests[index].messages.at(-1)!);
+
+	test("a background command keeps the answer open and its end reaches the model", async () => {
+		const { source, commands } = commandTools();
+		const backend = new FakeBackend([runCommand("background"), say("Main done"), say("Two tests fail")]);
+		const current = createHarness(root, backend, source);
+		harness = current;
+		current.webview.receive({ type: "send", text: "Run the tests" });
+		await waitFor(() => current.webview.ofType("run").some(message => message.run.detail === "Waiting for background commands: npm test (Chat 1)"), "the wait");
+		assert.strictEqual(backend.requests.length, 2);
+		assert.strictEqual(finishedTurns(current), 0);
+		commands[0].end(1, "2 failing");
+		await waitFor(() => finishedTurns(current) === 2, "the follow-up");
+		const report = lastText(backend, 2);
+		assert.match(report, /Background command reports:\n\n## npm test \(exit code 1, after 1 min 30 s\)/);
+		assert.ok(report.includes("2 failing") && report.includes("terminalId: t1"));
+	});
+
+	test("a server does not hold the answer; its end comes with the next request, once", async () => {
+		const { source, commands } = commandTools();
+		const backend = new FakeBackend([runCommand("async"), say("The server is up"), say("It crashed"), say("Third")]);
+		const current = createHarness(root, backend, source);
+		harness = current;
+		current.webview.receive({ type: "send", text: "Start the server" });
+		await waitFor(() => finishedTurns(current) === 1, "the answer");
+		commands[0].end(3, "port in use");
+		await new Promise(resolve => setTimeout(resolve, 20));
+		assert.strictEqual(backend.requests.length, 2, "an ended server starts no turn of its own");
+		current.webview.receive({ type: "send", text: "Is it still up?" });
+		await waitFor(() => finishedTurns(current) === 2, "the second answer");
+		assert.match(lastText(backend, 2), /<background_commands>[^]*npm test \(exit code 3[^]*port in use[^]*<\/background_commands>[^]*Is it still up\?/);
+		current.webview.receive({ type: "send", text: "And now?" });
+		await waitFor(() => finishedTurns(current) === 3, "the third answer");
+		assert.ok(!lastText(backend, 3).includes("<background_commands>"));
+	});
+
+	test("a message from the user is answered while a background command still runs", async () => {
+		const { source, commands } = commandTools();
+		const backend = new FakeBackend([runCommand("background"), say("Main done"), say("Answer to the user"), say("All passed")]);
+		const current = createHarness(root, backend, source);
+		harness = current;
+		current.webview.receive({ type: "send", text: "Run the tests" });
+		await waitFor(() => current.webview.ofType("run").some(message => message.run.detail?.startsWith("Waiting for background commands")), "the wait");
+		current.webview.receive({ type: "send", text: "Other question" });
+		await waitFor(() => backend.requests.length === 3, "the user's request");
+		assert.ok(lastText(backend, 2).includes("Other question") && !lastText(backend, 2).includes("npm test"));
+		commands[0].end(0, "40 passing");
+		await waitFor(() => finishedTurns(current) === 3, "the report");
+		assert.match(lastText(backend, 3), /Background command reports:[^]*exit code 0[^]*40 passing/);
+	});
+
+	test("Stop ends the wait for a background command, and its end is not lost", async () => {
+		const { source, commands } = commandTools();
+		const backend = new FakeBackend([runCommand("background"), say("Main done"), say("Next")]);
+		const current = createHarness(root, backend, source);
+		harness = current;
+		current.webview.receive({ type: "send", text: "Run the tests" });
+		await waitFor(() => current.webview.ofType("run").some(message => message.run.detail?.startsWith("Waiting for background commands")), "the wait");
+		current.webview.receive({ type: "stop" });
+		await waitFor(() => finishedTurns(current) === 1, "the stop");
+		commands[0].end(0, "40 passing");
+		current.webview.receive({ type: "send", text: "Go on" });
+		await waitFor(() => finishedTurns(current) === 2, "the next answer");
+		assert.match(lastText(backend, 2), /<background_commands>[^]*40 passing/);
+	});
+
+	test("a chat left with a running server still learns how it ended", async () => {
+		const { source, commands } = commandTools();
+		const backend = new FakeBackend([runCommand("async"), say("The server is up"), say("It crashed")]);
+		const current = createHarness(root, backend, source);
+		harness = current;
+		current.webview.receive({ type: "send", text: "Start the server" });
+		await waitFor(() => finishedTurns(current) === 1, "the answer");
+		const [{ id }] = await current.store.list();
+		current.webview.receive({ type: "newChat" });
+		await waitFor(() => current.webview.ofType("init").at(-1)?.session?.id !== id, "another chat");
+		commands[0].end(3, "port in use");
+		current.webview.receive({ type: "openSession", sessionId: id });
+		await waitFor(() => current.webview.ofType("init").at(-1)?.session?.id === id, "the first chat again");
+		current.webview.receive({ type: "send", text: "Is it still up?" });
+		await waitFor(() => backend.requests.length === 3, "the next request");
+		assert.match(lastText(backend, 2), /<background_commands>[^]*port in use/);
+	});
+
+	test("the chat waits for a background command its finished subagent left, and gets its end", async () => {
+		const { source: terminal, commands } = commandTools();
+		const options = { models: () => [{ id: "claude::smart", label: "Smart (Claude)", useWhen: "tests" }] };
+		const subagents = createChatToolSource({ enabledTools: () => [createSubagentTool(options)], groups: () => [], setEnabled: async () => undefined });
+		const source: ChatToolSource = {
+			tools: [...subagents.tools, ...terminal.tools],
+			invoke: (name, input, token, context) => (name === SUBAGENT_TOOL_NAME ? subagents : terminal).invoke(name, input, token, context),
+		};
+		const backend = new FakeBackend([
+			progress => progress.report(new vscode.LanguageModelToolCallPart("sub", SUBAGENT_TOOL_NAME, { prompt: "Start the build", model: "Smart (Claude)" })),
+			runCommand("background"),
+			say("The build runs"),
+			say("Main done"),
+			say("The build passed"),
+		]);
+		const current = createHarness(root, backend, source);
+		harness = current;
+		current.webview.receive({ type: "send", text: "Delegate the build" });
+		await waitFor(() => backend.requests.length === 4 && current.webview.ofType("run").some(message => message.run.detail?.startsWith("Waiting for background commands")), "the wait");
+		commands[0].end(0, "built");
+		await waitFor(() => finishedTurns(current) === 2, "the report");
+		assert.match(lastText(backend, 4), /Background command reports:[^]*built/);
+	});
+
+	test("a command that outlasts its wait is reported as running and lets the answer finish", async () => {
+		const { source } = commandTools();
+		const backend = new FakeBackend([runCommand("background", { holdMs: 80 }), say("Main done"), say("Still running")]);
+		const current = createHarness(root, backend, source);
+		harness = current;
+		current.webview.receive({ type: "send", text: "Run the tests" });
+		await waitFor(() => finishedTurns(current) === 2, "the end without the command");
+		assert.match(lastText(backend, 2), /## npm test \(still running after/);
+	});
+
+	test("the end of a command goes with the next tool result, and nothing waits for it afterwards", async () => {
+		const { source, commands } = commandTools();
+		const backend = new FakeBackend([
+			runCommand("background"),
+			async progress => {
+				commands[0].end(0, "40 passing");
+				await new Promise(resolve => setTimeout(resolve, 5));
+				progress.report(new vscode.LanguageModelToolCallPart("read", "read_file", {}));
+			},
+			say("Done"),
+		]);
+		const current = createHarness(root, backend, source);
+		harness = current;
+		current.webview.receive({ type: "send", text: "Run the tests" });
+		await waitFor(() => finishedTurns(current) === 1, "the answer");
+		const result = current.webview.ofType("partAdded").map(({ part }) => part).find(part => part.kind === "toolResult" && part.callId === "read");
+		assert.match(result?.kind === "toolResult" ? result.text : "", /^read_file result\n\[The command in Chat 1 ended \(terminalId: t1\): npm test — exit code 0, after 1 min 30 s\. End of its output:\n40 passing\]$/);
+		assert.strictEqual(backend.requests.length, 3);
 	});
 
 	test("wait_subagents delivers a background report only once", async () => {

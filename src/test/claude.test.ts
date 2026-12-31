@@ -50,6 +50,7 @@ import {
 	type ClaudeSupportedModel,
 } from "../claude/model-catalog";
 import { availableSubagentModelProfiles, getSubagentModelProfiles, setSubagentModelProfiles, unavailableSubagentModelProfiles } from "../subagent-guidance";
+import { WHOLE_RESULT_MAX_CHARS } from "../tools/tool-result-limits";
 import {
 	CLAUDE_ACTIVE_TURN_TIMEOUT_MS,
 	ClaudeAgentSession,
@@ -743,6 +744,11 @@ test("advances Claude resume checkpoints only after a logical turn completes", (
 		const held = createClaudeMcpTool(sdk, write, "create_file", handler);
 		assert.deepStrictEqual(marked.annotations, { readOnlyHint: true });
 		assert.strictEqual(held.annotations, undefined);
+		// Without it Claude Code swaps a result over 50,000 characters for a file the model cannot read.
+		for (const definition of [marked, held]) {
+			assert.ok(Number(definition._meta?.["anthropic/maxResultSizeChars"]) > WHOLE_RESULT_MAX_CHARS);
+		}
+		assert.strictEqual(marked._meta?.["anthropic/alwaysLoad"], true, "the SDK's own marks stay");
 		const shape = z.object(marked.inputSchema);
 		assert.strictEqual(shape.safeParse({ filePath: "a.ts", startLine: 3 }).success, true);
 		assert.strictEqual(shape.safeParse({ files: [{ filePath: "a.ts", startLine: 2 }, { filePath: "b.ts" }] }).success, true);
@@ -1330,6 +1336,30 @@ test("marks the session stream as closed after an interrupt", async () => {
 		const withImage = createInitialUserMessage([...messages.slice(0, -1),
 			vscode.LanguageModelChatMessage.User([new vscode.LanguageModelTextPart("<userRequest>look</userRequest>"), screenshot])], 120_000) as unknown as { message: { content: { type: string }[] } };
 		assert.deepStrictEqual(withImage.message.content.map(part => part.type), ["text", "image"]);
+	});
+
+	test("a session restarted between tool rounds gets the results the model has not read whole", () => {
+		const body = (name: string, chars: number) => `${name}-HEAD ${"x".repeat(chars / 2)} ${name}-MIDDLE ${"x".repeat(chars / 2)} ${name}-TAIL`;
+		const call = (callId: string, name: string) => vscode.LanguageModelChatMessage.Assistant([new vscode.LanguageModelToolCallPart(callId, name, {})]);
+		const result = (callId: string, text: string) => vscode.LanguageModelChatMessage.User([new vscode.LanguageModelToolResultPart(callId, [new vscode.LanguageModelTextPart(text)])]);
+		const messages = [
+			vscode.LanguageModelChatMessage.User("<userRequest>review it</userRequest>"),
+			call("old", "read_file"), result("old", body("old", 30_000)),
+			call("new", "read_file"), call("agent", "subagent"), call("huge", "read_file"),
+			result("new", body("new", 38_000)), result("agent", body("agent", 55_000)), result("huge", body("huge", 90_000)),
+		];
+		const input = createInitialUserMessage(messages, 4_000_000) as unknown as { message: { content: { text: string }[] } };
+		const text = input.message.content[0].text;
+		assert.ok(text.includes("old-HEAD") && text.includes("old-TAIL") && !text.includes("old-MIDDLE"), "a result the model already used is shortened");
+		assert.ok(text.includes("new-MIDDLE"), "the newest results are whole");
+		assert.ok(text.includes("agent-MIDDLE"), "a subagent's report keeps its higher limit");
+		assert.ok(text.includes("huge-TAIL") && !text.includes("huge-MIDDLE"), "the limit of a running session still holds");
+
+		const small = (createInitialUserMessage(messages, 120_000) as unknown as { message: { content: { text: string }[] } }).message.content[0].text;
+		assert.ok(small.length <= 120_000 && !small.includes("conversation truncated"));
+		for (const name of ["new", "agent", "huge"]) {
+			assert.ok(small.includes(`${name}-HEAD`) && small.includes(`${name}-TAIL`), `with little room every new result keeps its start and end (${name})`);
+		}
 	});
 
 	test("the cold-start transcript stays within the replay cap", () => {

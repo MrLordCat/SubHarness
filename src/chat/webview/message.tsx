@@ -520,6 +520,12 @@ function CompactionSummary({ part }: { part: CompactionPart }) {
 		<details class="compaction-summary">
 			<summary><Chevron />Summary</summary>
 			<Markdown text={part.summary} />
+			{part.workState ? (
+				<div class="compaction-requests">
+					<div class="compaction-requests-title">Facts collected by code</div>
+					<pre class="compaction-work-state">{part.workState}</pre>
+				</div>
+			) : null}
 			{part.requests?.length ? (
 				<div class="compaction-requests">
 					<div class="compaction-requests-title">Your requests, kept verbatim</div>

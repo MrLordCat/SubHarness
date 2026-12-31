@@ -92,6 +92,8 @@ export type ChatPart =
 		fallbackReason?: string;
 		/** The chat log with every message, named in the summary so the model can look details up. */
 		transcriptPath?: string;
+		/** Facts collected by code when this summary was written. */
+		workState?: string;
 		/** The user's summarized requests, verbatim (long ones cut), oldest first; the summary alone may paraphrase them. */
 		requests?: string[];
 		/** Call ids of tool results in kept messages that reach the model as a one-line stub. */

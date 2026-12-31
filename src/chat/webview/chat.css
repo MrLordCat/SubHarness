@@ -1213,6 +1213,17 @@ button.chat-image:focus-visible,
 	overflow-wrap: anywhere;
 }
 
+.compaction-work-state {
+	max-height: 240px;
+	overflow: auto;
+	margin: 4px 0 0;
+	padding-left: 6px;
+	border-left: 2px solid var(--vscode-widget-border, var(--vscode-input-border, transparent));
+	color: var(--vscode-foreground);
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+}
+
 .compaction-summary {
 	margin-top: 2px;
 }

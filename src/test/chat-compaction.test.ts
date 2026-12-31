@@ -760,6 +760,26 @@ suite("chat compaction", () => {
 		assert.ok(part.tokensAfter < part.tokensBefore);
 	});
 
+	test("work state is counted, failures are optional and cancellation still stops compaction", async () => {
+		const history = [textMessage("user", "old"), textMessage("user", "kept")];
+		const plan: ChatCompactionPlan = { keepFrom: 1, dropped: history.slice(0, 1), summarizedMessages: 1, tokensBefore: 1000, keptTokens: 50 };
+		const source = new vscode.CancellationTokenSource();
+		const base = { limits: { triggerTokens: 1, targetTokens: 1 }, plan, token: source.token,
+			summarize: async () => ({ summary: "summary", method: "extractive" as const }) };
+		let received: ChatCompactionPart | undefined;
+		const result = await compactChatHistory(history, { ...base, workState: async part => { received = part; return "built and measured"; } });
+		assert.ok(result);
+		assert.strictEqual(received, result);
+		assert.strictEqual(result.workState, "built and measured");
+		assert.match(compactionSummaryText(result), /summary[\s\S]*Facts collected by code[\s\S]*built and measured/);
+		assert.strictEqual(result.tokensAfter, plan.keptTokens + estimateTextTokens(compactionSummaryText(result)));
+		const without = await compactChatHistory(history, { ...base, workState: async () => { throw new Error("unavailable"); } });
+		assert.ok(without && without.workState === undefined && result.tokensAfter > without.tokensAfter);
+		assert.strictEqual((await compactChatHistory(history, { ...base, workState: async () => "  \n" }))?.workState, undefined);
+		await assert.rejects(compactChatHistory(history, { ...base, workState: async () => { source.cancel(); return "late"; } }), vscode.CancellationError);
+		source.dispose();
+	});
+
 	test("compactChatHistory skips a history under the trigger", async () => {
 		const source = new vscode.CancellationTokenSource();
 		let calls = 0;

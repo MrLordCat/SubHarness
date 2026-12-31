@@ -608,12 +608,18 @@ suite("chat subagent", () => {
 			const backend = new FakeBackend([...reads(20), report("REPORT")]);
 			const compacted: boolean[] = [];
 			let written = 0;
+			let sawOriginalResult = false;
 			let history: ChatMessage[] = [];
 			let finished: ChatSubagentRun | undefined;
 			const text = await subagentRun(backend, {
 				model: WINDOW, tools,
 				compaction: {
 					summarize: async () => { written++; return { summary: "SUMMARY-OF-THE-START", method: "model", summaryModel: "Fake" }; },
+					workState: async (messages, part) => {
+						sawOriginalResult = messages.some(message => message.parts.some(item => item.kind === "toolResult" && item.text === RESULT));
+						assert.ok(part.keepFromMessageId);
+						return "FACT-FROM-ORIGINAL";
+					},
 					onCompacted: (_part, info) => compacted.push(info.duringRun),
 				},
 				onHistory: value => { history = value; },
@@ -626,6 +632,7 @@ suite("chat subagent", () => {
 			assert.strictEqual(resets.length, 1, "the native session starts again once");
 			const after = backend.requests[resets[0]].messages;
 			assert.ok(after.some(message => messageText(message).includes("SUMMARY-OF-THE-START")));
+			assert.ok(sawOriginalResult && after.some(message => messageText(message).includes("FACT-FROM-ORIGINAL")));
 			assert.ok(after.some(message => messageText(message).includes("Inspect a.txt")), "the task itself stays");
 			assert.ok(!callsIn(after).includes("call-1") && callsIn(after).includes(`call-${resets[0]}`), "the newest rounds stay verbatim");
 			assert.deepStrictEqual(callsIn(after), resultsIn(after), "every kept call keeps its result");

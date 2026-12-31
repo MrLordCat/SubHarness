@@ -3,7 +3,7 @@ import * as vscode from "vscode";
 
 import { requestFixedTokens } from "../chat/chat-controller";
 import { estimateTextTokens } from "../chat/compaction";
-import { convertToolResult } from "../claude/app-server-client";
+import { CLAUDE_TOOL_RESULT_MAX_CHARS, convertToolResult } from "../claude/app-server-client";
 import { convertCodexToolResult, findCodexToolContinuations, serializeCodexConversation } from "../codex/message-adapter";
 import { isWholeResultTool, toolResultCharLimit, WHOLE_RESULT_MAX_CHARS } from "../tools/tool-result-limits";
 
@@ -33,8 +33,9 @@ suite("Tool result limits", () => {
 		const long = report(30_000);
 		const forSubagent = resultText(convertToolResult(new vscode.LanguageModelToolResultPart("a", [new vscode.LanguageModelTextPart(long)]), "subagent"));
 		assert.strictEqual(forSubagent, long);
-		const forRead = resultText(convertToolResult(new vscode.LanguageModelToolResultPart("b", [new vscode.LanguageModelTextPart(long)]), "read_file"));
-		assert.ok(forRead.length < 17_000);
+		assert.strictEqual(resultText(convertToolResult(new vscode.LanguageModelToolResultPart("b", [new vscode.LanguageModelTextPart(long)]), "read_file")), long);
+		const forRead = resultText(convertToolResult(new vscode.LanguageModelToolResultPart("b", [new vscode.LanguageModelTextPart(report(50_000))]), "read_file"));
+		assert.ok(forRead.length < CLAUDE_TOOL_RESULT_MAX_CHARS + 100);
 		assert.match(forRead, /\[tool result truncated\]/);
 		const huge = resultText(convertToolResult(new vscode.LanguageModelToolResultPart("c", [new vscode.LanguageModelTextPart(report(90_000))]), "wait_subagents"));
 		assert.ok(huge.length <= WHOLE_RESULT_MAX_CHARS + 40);

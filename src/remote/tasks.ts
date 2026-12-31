@@ -5,6 +5,7 @@
  */
 import { randomUUID } from "node:crypto";
 import * as vscode from "vscode";
+import { COMMAND_REPORTS_PREFIX } from "../chat/background-commands";
 import type { RemoteSubagentHooks, RemoteSubagentRunner, RemoteSubagentView } from "../chat/chat-controller";
 import type {
 	ChatChangeSet, ChatMessage, ChatPart, ChatQuestionAnswer, ChatQuestionRequest, ChatSubagentRun, ChatSubagentStep, HostMessage,
@@ -97,8 +98,9 @@ const DEFAULT_ACCEPT_TIMEOUT_MS = 12 * 60_000;
 const DEFAULT_OFFLINE_GRACE_MS = 5 * 60_000;
 /** A turn cut short for a queued message is followed by the next one at once; without one for this long the task is over. */
 const RESUME_GRACE_MS = 30_000;
-/** How a chat hands itself the reports of its background subagents: a queued message the user did not write. */
-const BACKGROUND_REPORTS_PREFIX = "Background subagent reports:";
+/** How a chat hands itself the reports of its background subagents and commands: a queued message the user did not write. */
+const BACKGROUND_REPORTS_PREFIXES = ["Background subagent reports:", COMMAND_REPORTS_PREFIX];
+const isBackgroundReport = (text: string): boolean => BACKGROUND_REPORTS_PREFIXES.some(prefix => text.startsWith(prefix));
 /** How often the follow loop rechecks the view, the clock and the token. */
 const TICK_MS = 50;
 
@@ -819,8 +821,8 @@ export class RemoteTaskRunner implements RemoteSubagentRunner, vscode.Disposable
 				}
 				const at = index >= 0 ? index : state.messages.length - 1;
 				if (added.role === "user" && state.taskMessageId !== undefined) {
-					// The task goes on after what the user added there, or after its background subagents' reports.
-					if (added.id !== state.taskMessageId && !messageText(added).startsWith(BACKGROUND_REPORTS_PREFIX)) {
+					// The task goes on after what the user added there, or after the reports of its background work.
+					if (added.id !== state.taskMessageId && !isBackgroundReport(messageText(added))) {
 						state.interrupted = true;
 					}
 				} else if (added.role === "user") {
@@ -1220,7 +1222,7 @@ function goesOn(state: FollowState): boolean {
 		return false;
 	}
 	const answer = state.messages.findLast((message, index) => index > state.turnUser && message.role === "assistant");
-	return state.queued.some(text => text.startsWith(BACKGROUND_REPORTS_PREFIX)) || !answer || closingText(answer.parts) === "";
+	return state.queued.some(isBackgroundReport) || !answer || closingText(answer.parts) === "";
 }
 
 function seconds(ms: number): string {

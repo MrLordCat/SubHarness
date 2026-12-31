@@ -1,10 +1,10 @@
 /**
  * Per-tool limits for the text of one tool result that a provider forwards to its model.
  *
- * Providers cut long results to keep a turn small (Claude 16k characters, Codex 12k, HTTP 24k by
+ * Providers cut long results to keep a turn small (Claude 40k characters, Codex 12k, HTTP 24k by
  * default). A subagent's report cannot be fetched again, so cutting its middle loses the work the
- * report describes; those results get a higher bound that still fits Claude's MCP output limit
- * (25k tokens by default).
+ * report describes; those results get a higher bound. Claude Code takes it only because its tools
+ * announce a limit above its default of 50k characters (see createClaudeMcpTool).
  */
 
 /** Tools whose result is the only copy of the work behind it. */

@@ -500,7 +500,7 @@ export function resolveChatContextBudget(config: Pick<vscode.WorkspaceConfigurat
 	return value <= 0 ? 0 : Math.floor(Math.min(CONTEXT_CLEANING_MAX_BUDGET, Math.max(CONTEXT_CLEANING_MIN_BUDGET, value)));
 }
 
-export interface SummaryCleaningOptions extends Pick<CompactChatOptions, "summarize" | "writer" | "deepSeek" | "transcriptPath" | "token"> {
+export interface SummaryCleaningOptions extends Pick<CompactChatOptions, "summarize" | "writer" | "deepSeek" | "transcriptPath" | "workState" | "token"> {
 	fixedTokens: number;
 	/** The newest message is a running answer: the summary may also cover its earlier tool rounds. */
 	runningAnswer?: boolean;
@@ -531,6 +531,8 @@ export async function summarizeCleaning(history: readonly ChatMessage[], plan: C
 		...(options.writer ? { writer: options.writer } : {}),
 		...(options.deepSeek === false ? { deepSeek: false } : {}),
 		...(options.transcriptPath ? { transcriptPath: options.transcriptPath } : {}),
+		// The caller closes over the original history; plan.stubbed has already lost long results.
+		...(options.workState ? { workState: options.workState } : {}),
 		staleResults: plan.staleResults,
 		staleArguments: plan.staleArguments,
 	});

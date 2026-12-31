@@ -88,6 +88,8 @@ export function createChatToolSource(catalog: ChatToolCatalogLike): ChatToolSour
 				listTools: context?.listTools,
 				requestTools: context?.requestTools,
 				changesDiff: context?.changesDiff,
+				trackCommand: context?.trackCommand,
+				commandReported: context?.commandReported,
 			}).catch(error => {
 				const described = describeInvokeError(error, tool);
 				if (ignored.length > 0 && described instanceof Error) {

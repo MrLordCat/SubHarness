@@ -3,8 +3,10 @@ import { isExpired } from "./memory-entry";
 import { topicSimilarity } from "./memory-ranking";
 import type { SharedMemoryEntry } from "./types";
 
-/** Below the smallest tool result limit of the providers (16,000 characters), with room for the report's head. */
+/** Below the smallest tool result limit of the providers (Codex, 12,000 characters). */
 const PAGE_CHARS = 11_000;
+/** Largest page a provider can forward; a bigger page is not worth the risk of being cut. */
+const MAX_PAGE_CHARS = 60_000;
 /** Measured on 101 real entries: every pair above it was about one subject. */
 const RELATED_THRESHOLD = 0.28;
 const MAX_PAIRS = 12;
@@ -16,6 +18,8 @@ export interface MemoryReviewOptions {
 	offset?: number;
 	/** The size the memory should stay under, llamacpp.memoryReviewTokens. */
 	limitTokens?: number;
+	/** Characters one page may take; clamped to the default minimum and 60,000. */
+	pageChars?: number;
 }
 
 /** The tokens an entry takes when a model reads it; the same estimate Quick Access and the memory page show. */
@@ -117,26 +121,37 @@ function fullEntry(entry: SharedMemoryEntry): string {
 	return `- ${name(entry)} (${details})\n${entry.content}`;
 }
 
+function clampPageChars(value: number | undefined): number {
+	if (typeof value !== "number" || !Number.isFinite(value)) {
+		return PAGE_CHARS;
+	}
+	return Math.min(MAX_PAGE_CHARS, Math.max(PAGE_CHARS, Math.floor(value)));
+}
+
 /** One page of the review; the first one starts with the report. */
 export function renderMemoryReview(entries: readonly SharedMemoryEntry[], options: MemoryReviewOptions = {}): string {
 	if (entries.length === 0) {
 		return "Shared memory has no entries here.";
 	}
+	const pageChars = clampPageChars(options.pageChars);
 	const offset = Math.max(0, Math.floor(options.offset ?? 0));
 	const blocks = offset === 0 ? [reportHead(entries, options.limitTokens), "All entries, similar ones next to each other:"] : [];
 	const order = reviewOrder(entries);
-	let size = blocks.reduce((sum, block) => sum + block.length, 0);
+	const footer = (end: number): string => end < order.length
+		? `-- entries ${offset + 1}-${end} of ${order.length}. Read on with review: true, offset: ${end}. Read all pages before you delete or merge: changes move the pages.`
+		: `-- entries ${Math.min(offset + 1, order.length)}-${order.length} of ${order.length}; this is the last page.`;
+	let size = blocks.reduce((sum, block) => sum + block.length, 0) + Math.max(0, blocks.length - 1) * 2;
 	let index = offset;
 	for (; index < order.length; index += 1) {
 		const text = fullEntry(order[index]);
-		if (index > offset && size + text.length > PAGE_CHARS) {
+		const nextSize = size + (blocks.length > 0 ? 2 : 0) + text.length;
+		// The footer takes room on the same page; the first entry stays even when the head fills the page alone.
+		if (index > offset && nextSize + 2 + footer(index + 1).length > pageChars) {
 			break;
 		}
 		blocks.push(text);
-		size += text.length + 2;
+		size = nextSize;
 	}
-	blocks.push(index < order.length
-		? `-- entries ${offset + 1}-${index} of ${order.length}. Read on with review: true, offset: ${index}. Read all pages before you delete or merge: changes move the pages.`
-		: `-- entries ${Math.min(offset + 1, order.length)}-${order.length} of ${order.length}; this is the last page.`);
+	blocks.push(footer(index));
 	return blocks.join("\n\n");
 }

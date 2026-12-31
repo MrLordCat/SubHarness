@@ -1,6 +1,6 @@
 /**
  * How much content one tool result may carry. A provider cuts a longer result itself, dropping its middle
- * (Claude at 16k characters, Codex 12k, HTTP 24k by default), so a tool that pages its output stops early
+ * (Claude at 40k characters, Codex 12k, HTTP 24k by default), so a tool that pages its output stops early
  * instead and says how to continue.
  */
 

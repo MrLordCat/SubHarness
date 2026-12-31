@@ -10,20 +10,27 @@ export interface ChatMemoryContext {
 	revisions: Array<{ id: string; revision: string }>;
 }
 
-/** A clean-up of the memory the agent is asked for along with the user's request. */
+/** A clean-up of the memory: a chat of its own when the user asks for it, a task beside the chat when it is due. */
 export interface ChatMemoryReview {
 	/** For the model. */
 	text: string;
 	/** For the user, in the answer; absent when the user asked for the review. */
 	notice?: string;
+	/** What changed since, counted from the entries and not taken from the model's report. */
+	outcome?(): Promise<string>;
+	/**
+	 * Runs a store or delete call of the review unless one of its entries was changed by somebody else since the review
+	 * began: other chats go on saving meanwhile, and what they added is not in the backup.
+	 */
+	guard?<T extends { text: string; isError: boolean }>(input: unknown, run: () => Promise<T>): Promise<T | { text: string; isError: true }>;
 }
 
 export interface ChatMemorySource {
 	enabled(): boolean;
 	context(query: string, known: ReadonlyMap<string, string>): Promise<ChatMemoryContext | undefined>;
 	/**
-	 * Set when the memory outgrew llamacpp.memoryReviewTokens and the agent was not asked to review it in the last day,
-	 * and always when the user asks for the review (`requested`).
+	 * Set when the memory outgrew llamacpp.memoryReviewTokens and no review started in the last day, and always when
+	 * the user asks for the review (`requested`).
 	 */
 	review?(requested: boolean): Promise<ChatMemoryReview | undefined>;
 	onDidChange?: vscode.Event<void>;
@@ -53,13 +60,16 @@ export function memoryReviewRequest(tokens: number, limit?: number): string {
 		"<memory_review>",
 		limit === undefined
 			? `The user asks for a review of the shared memory (${kiloTokens(tokens)}).`
-			: `The shared memory takes ${kiloTokens(tokens)}, over the limit of ${kiloTokens(limit)} (setting llamacpp.memoryReviewTokens). Do the user's request first; then review the memory before you finish.`,
+			: `The shared memory takes ${kiloTokens(tokens)}, over the limit of ${kiloTokens(limit)} (setting llamacpp.memoryReviewTokens). Review it now; this is your whole task, and nobody answers questions meanwhile.`,
 		"Call llamacpp_search_memory with review: true and read all pages: likely duplicates, the oldest and longest entries, then every entry.",
 		"- Merge entries about the same thing: update one id with the facts of both, delete the other.",
+		"- Collect the ids to delete and pass them together: llamacpp_delete_memory takes a list (ids) per scope.",
 		"- Correct or delete what is no longer true. Check against the project what is quick to check; an entry is not wrong because it is old.",
 		"- Shorten retellings to the facts a future chat needs: commands, paths, values, decisions with their reason.",
-		"- Keep user preferences and decisions. List what you doubt but cannot check for the user instead of deleting it.",
-		...(limit === undefined ? [] : [`Aim for less than ${kiloTokens(limit * REVIEW_TARGET)}. If everything is still needed, say so; the user can raise the limit.`]),
+		limit === undefined
+			? "- Keep user preferences and decisions. List what you doubt but cannot check for the user instead of deleting it."
+			: "- Keep user preferences and decisions, and everything you doubt but cannot check.",
+		...(limit === undefined ? [] : [`Aim for less than ${kiloTokens(limit * REVIEW_TARGET)}. If everything is still needed, leave it; the user can raise the limit.`]),
 		"A backup was made (\"SubHarness: Restore Shared Memory\"). End with one line: how many entries you merged, deleted and shortened.",
 		"</memory_review>",
 	].join("\n");
@@ -78,6 +88,16 @@ function isExpired(entry: SharedMemoryEntry, now = Date.now()): boolean {
 	return entry.expiresAt !== undefined && Date.parse(entry.expiresAt) <= now;
 }
 
+function entryText(entry: SharedMemoryEntry): string {
+	return `${entry.title}\n${entry.content}`;
+}
+
+/** The entries a store or delete call names. */
+function memoryIds(input: unknown): string[] {
+	const { id, ids } = (typeof input === "object" && input !== null ? input : {}) as { id?: unknown; ids?: unknown };
+	return [id, ...(Array.isArray(ids) ? ids : [])].flatMap(value => typeof value === "string" && value.trim() ? [value.trim()] : []);
+}
+
 function indexLine(entry: SharedMemoryEntry): string {
 	return `- [${entry.id}] ${entry.title} (${entry.scope}/${entry.kind}${entry.pinned ? ", pinned" : ""})`;
 }
@@ -93,7 +113,8 @@ export function createChatMemorySource(memory: SharedMemoryService, options: Cha
 			}
 			const workspaceId = options.workspaceId();
 			await memory.refresh();
-			const tokens = estimateMemoryTokens(filterEntriesVisibleInWorkspace(memory.list(), workspaceId));
+			const before = filterEntriesVisibleInWorkspace(memory.list(), workspaceId);
+			const tokens = estimateMemoryTokens(before);
 			const project = workspaceId ?? "";
 			const last = options.reviewState?.get(project) ?? 0;
 			if (!requested && (tokens <= limit || Date.now() - last < REVIEW_INTERVAL_MS)) {
@@ -111,9 +132,35 @@ export function createChatMemorySource(memory: SharedMemoryService, options: Cha
 			if (requested) {
 				return { text: memoryReviewRequest(tokens) };
 			}
+			const known = new Map(before.map(entry => [entry.id, entryText(entry)]));
 			return {
+				async guard(input, run) {
+					await memory.refresh();
+					const earlier = new Map(memory.list().map(entry => [entry.id, entryText(entry)]));
+					const changed = memoryIds(input).filter(id => earlier.has(id) && earlier.get(id) !== known.get(id));
+					if (changed.length > 0) {
+						return { text: `Nothing was changed: ${changed.join(", ")} was saved by another chat after this review began. Leave it as it is and call the tool again without it.`, isError: true };
+					}
+					const result = await run();
+					await memory.refresh();
+					const own = new Set([...memoryIds(input), ...memoryIds({ id: /^Saved \S+ memory (\S+): /.exec(result.text)?.[1] })]);
+					for (const entry of memory.list().filter(entry => own.has(entry.id))) {
+						known.set(entry.id, entryText(entry));
+					}
+					return result;
+				},
 				text: memoryReviewRequest(tokens, limit),
-				notice: `Shared memory takes ${kiloTokens(tokens)} (limit ${kiloTokens(limit)}), so the agent was asked to review it after this request: merge duplicates, drop what is outdated. A backup was made.`,
+				notice: `Shared memory takes ${kiloTokens(tokens)} (limit ${kiloTokens(limit)}), so a separate task cleans it up: it merges duplicates and drops what is outdated. A backup was made.`,
+				outcome: async () => {
+					await memory.refresh();
+					const after = filterEntriesVisibleInWorkspace(memory.list(), workspaceId);
+					const earlier = new Map(before.map(entry => [entry.id, entryText(entry)]));
+					const left = new Set(after.map(entry => entry.id));
+					const deleted = before.filter(entry => !left.has(entry.id)).length;
+					const changed = after.filter(entry => earlier.has(entry.id) && earlier.get(entry.id) !== entryText(entry)).length;
+					const added = after.filter(entry => !earlier.has(entry.id)).length;
+					return `${deleted} of ${before.length} entries deleted, ${changed} changed${added > 0 ? `, ${added} added` : ""} (${kiloTokens(tokens)} → ${kiloTokens(estimateMemoryTokens(after))})`;
+				},
 			};
 		},
 		async context(query, known) {

@@ -10,6 +10,7 @@ import {
 } from "../memory/prompt";
 import { clipMemoryContent, createMemoryTools, MEMORY_TOOL_NAMES } from "../memory/tools";
 import { filterEntriesVisibleInWorkspace } from "../memory/scope";
+import { MAX_TITLE_CHARS } from "../memory/memory-entry";
 import { SharedMemoryService } from "../memory/shared-memory-service";
 import type { OpenAIChatMessage } from "../types";
 
@@ -410,6 +411,88 @@ suite("Shared memory", () => {
 		await assert.rejects(tools.get(MEMORY_TOOL_NAMES.store)!.invoke({ title: "x", content: "y", scope: "model" }, token), /global" or "workspace/);
 	});
 
+	test("delete_memory removes a list of ids with one change and reports the missing ones", async () => {
+		const first = await memory.upsert({ title: "First global", content: "Alpha", scope: "global" });
+		const second = await memory.upsert({ title: "Second global", content: "Beta", scope: "global" });
+		const kept = await memory.upsert({ title: "Kept global", content: "Gamma", scope: "global" });
+		const other = await memory.upsert({ title: "Other project", content: "Delta", scope: "workspace", scopeId: "file:///other" });
+		const deleteTool = createMemoryTools(memory).find(tool => tool.name === MEMORY_TOOL_NAMES.delete)!;
+		const token = new vscode.CancellationTokenSource().token;
+		let changes = 0;
+		const listener = memory.onDidChange(() => { changes += 1; });
+
+		const result = String(await deleteTool.invoke({
+			ids: [` ${first.id} `, second.id, first.id, other.id, "unknown-id"],
+			scope: "global",
+		}, token));
+		listener.dispose();
+
+		assert.strictEqual(result, [
+			"Deleted 2 of 4 global memory entries:",
+			`- ${first.id} First global`,
+			`- ${second.id} Second global`,
+			`Not found in this scope: ${other.id}, unknown-id. They may be in the other scope or already deleted.`,
+		].join("\n"));
+		assert.strictEqual(changes, 1, "the whole list is one write and one change event");
+		assert.strictEqual(memory.get(first.id), undefined);
+		assert.strictEqual(memory.get(second.id), undefined);
+		assert.strictEqual(memory.get(kept.id)?.title, "Kept global");
+		assert.strictEqual(memory.get(other.id)?.title, "Other project");
+
+		const empty = String(await deleteTool.invoke({ ids: ["missing-a", "missing-b"], scope: "global" }, token));
+		assert.strictEqual(empty, [
+			"Deleted 0 of 2 global memory entries:",
+			"Not found in this scope: missing-a, missing-b. They may be in the other scope or already deleted.",
+		].join("\n"));
+		assert.strictEqual(changes, 1, "nothing matched, so nothing was written");
+	});
+
+	test("delete_memory requires exactly one id or a list of 1 to 100 ids", async () => {
+		const entry = await memory.upsert({ title: "Kept", content: "Still here", scope: "global" });
+		const deleteTool = createMemoryTools(memory).find(tool => tool.name === MEMORY_TOOL_NAMES.delete)!;
+		const token = new vscode.CancellationTokenSource().token;
+		const schema = deleteTool.inputSchema as { required?: string[]; properties: Record<string, unknown> };
+		assert.deepStrictEqual(schema.required, ["scope"]);
+		assert.ok("ids" in schema.properties);
+
+		await assert.rejects(deleteTool.invoke({ scope: "global" }, token), /exactly one of "id" and "ids"/);
+		await assert.rejects(deleteTool.invoke({ id: entry.id, ids: [entry.id], scope: "global" }, token), /exactly one of "id" and "ids"/);
+		await assert.rejects(deleteTool.invoke({ ids: [], scope: "global" }, token), /at least one id/);
+		await assert.rejects(deleteTool.invoke({ ids: Array.from({ length: 101 }, (_, index) => `id-${index}`), scope: "global" }, token), /100/);
+		await assert.rejects(deleteTool.invoke({ ids: "not-a-list", scope: "global" }, token), /array/);
+		await assert.rejects(deleteTool.invoke({ ids: [entry.id, 42], scope: "global" }, token), /non-empty string/);
+		await assert.rejects(deleteTool.invoke({ ids: [entry.id, "  "], scope: "global" }, token), /non-empty string/);
+		assert.strictEqual(memory.get(entry.id)?.title, "Kept");
+	});
+
+	test("delete_memory keeps the single id result text", async () => {
+		const entry = await memory.upsert({ title: "Single", content: "One id", scope: "global" });
+		const deleteTool = createMemoryTools(memory).find(tool => tool.name === MEMORY_TOOL_NAMES.delete)!;
+		const token = new vscode.CancellationTokenSource().token;
+
+		assert.strictEqual(String(await deleteTool.invoke({ id: entry.id, scope: "global" }, token)), `Deleted global memory ${entry.id}.`);
+		assert.strictEqual(
+			String(await deleteTool.invoke({ id: entry.id, scope: "global" }, token)),
+			`No global memory ${entry.id} is visible in the selected scope.`
+		);
+	});
+
+	test("store_memory warns when the title was cut to the limit", async () => {
+		const store = createMemoryTools(memory).find(tool => tool.name === MEMORY_TOOL_NAMES.store)!;
+		const token = new vscode.CancellationTokenSource().token;
+
+		const stored = String(await store.invoke({ title: "x".repeat(200), content: "Long title fact", scope: "global" }, token));
+		const saved = memory.list().find(entry => entry.content === "Long title fact")!;
+		assert.strictEqual(saved.title.length, MAX_TITLE_CHARS);
+		assert.ok(stored.includes(
+			`Warning: the title is longer than ${MAX_TITLE_CHARS} characters and was cut to: "${saved.title}". ` +
+			`Save the entry again by id ${saved.id} with a shorter title if the end matters.`
+		), stored);
+
+		const exact = String(await store.invoke({ title: "y".repeat(MAX_TITLE_CHARS), content: "Exact title fact", scope: "global" }, token));
+		assert.ok(!exact.includes("Warning: the title is longer"), exact);
+	});
+
 	test("clipMemoryContent keeps the head and tail of long entries", () => {
 		const content = "a".repeat(2000);
 		const clipped = clipMemoryContent(content);
@@ -446,7 +529,8 @@ suite("Shared memory", () => {
 		const token = new vscode.CancellationTokenSource().token;
 		const pages: string[] = [];
 		for (let offset: number | undefined = 0; offset !== undefined && pages.length < 10;) {
-			const page = String(await search.invoke({ review: true, offset }, token));
+			// The smallest provider limit keeps the pages near the default size.
+			const page = String(await search.invoke({ review: true, offset }, token, { resultChars: 12_000 }));
 			pages.push(page);
 			const next = /offset: (\d+)\./.exec(page);
 			offset = next ? Number(next[1]) : undefined;
@@ -461,6 +545,43 @@ suite("Shared memory", () => {
 		assert.ok(!text.includes("Elsewhere"));
 		for (let index = 0; index < 8; index += 1) {
 			assert.strictEqual(text.split(`Topic${index} (global/other; created`).length, 2, `entry ${index} appears once`);
+		}
+	});
+
+	test("review pages grow with the provider's result size and keep every entry once", async () => {
+		for (let index = 0; index < 10; index += 1) {
+			await memory.upsert({ title: `Review topic ${index}`, content: `detail${index} `.repeat(260) });
+		}
+		const entries = memory.list();
+		const search = createMemoryTools(memory).find(tool => tool.name === MEMORY_TOOL_NAMES.search)!;
+		const token = new vscode.CancellationTokenSource().token;
+		const readPages = async (resultChars: number | undefined): Promise<string[]> => {
+			const pages: string[] = [];
+			const context = resultChars === undefined ? undefined : { resultChars };
+			for (let offset: number | undefined = 0; offset !== undefined && pages.length < 20;) {
+				const page = String(await search.invoke({ review: true, offset }, token, context));
+				pages.push(page);
+				const next = /offset: (\d+)\./.exec(page);
+				offset = next ? Number(next[1]) : undefined;
+			}
+			return pages;
+		};
+
+		const smallPages = await readPages(12_000);
+		const largePages = await readPages(100_000);
+		assert.ok(smallPages.length > largePages.length, `${smallPages.length} pages vs ${largePages.length}`);
+		assert.ok(largePages.length >= 1);
+		assert.ok(smallPages.every(page => page.length <= 11_400), "the smallest provider limit stays respected");
+		assert.ok(largePages.every(page => page.length <= 40_000), "a bigger provider page stays under the tool's cap");
+		for (const pages of [smallPages, largePages]) {
+			const text = pages.join("\n");
+			for (const entry of entries) {
+				assert.strictEqual(
+					text.split(`[${entry.id}] ${entry.title} (global/other; created`).length,
+					2,
+					`${entry.id} appears exactly once over all pages`
+				);
+			}
 		}
 	});
 

@@ -24,7 +24,7 @@
 		"type": "git",
 		"url": "https://github.com/MrLordCat/SubHarness.git"
 	},
-	"version": "2.4.1",
+	"version": "2.4.3",
 	"engines": {
 		"vscode": "^1.131.0",
 		"node": ">=20"
@@ -139,6 +139,17 @@
 					],
 					"scope": "application",
 					"markdownDescription": "Regular expressions (case-insensitive) for terminal commands that the SubHarness chat runs only after you allow them in the chat. Every other tool call runs without asking. Remove an entry to stop asking for it, or add patterns for commands you want to confirm. **Always allow** on an approval card skips one rule without removing it; see `#llamacpp.chat.alwaysAllow#`. Only your user settings count: a workspace's `.vscode/settings.json` cannot change these rules."
+				},
+				"llamacpp.chat.commandLocks": {
+					"type": "object",
+					"additionalProperties": {
+						"type": "array",
+						"items": {
+							"type": "string"
+						}
+					},
+					"default": {},
+					"markdownDescription": "Things this computer has once, such as its GPU, and the terminal commands that need them alone: a lock name with regular expressions (case-insensitive), for example `{ \"gpu\": [\"\\\\bllama-(?:server|bench|cli)\\\\b\"] }`. A matching command of the SubHarness chat or a subagent takes the lock and holds it until it ends; a second one is refused, or waits, also in another VS Code window of this computer. An agent can take a lock for any command with the `lock` argument of `run_in_terminal`."
 				},
 				"llamacpp.chat.alwaysAllow": {
 					"type": "array",
@@ -1046,7 +1057,13 @@
 					"default": 30000,
 					"minimum": 0,
 					"maximum": 1000000,
-					"description": "When a project's shared memory grows over this many estimated tokens, the agent is asked once a day to review it after the current request: merge duplicates, correct and delete outdated entries. A backup is made first. 0 turns the reviews off."
+					"description": "When a project's shared memory grows over this many estimated tokens, a separate task reviews it, at most once a day: it merges duplicates, corrects and deletes outdated entries. The chat's own request does not wait for it. A backup is made first. 0 turns the reviews off."
+				},
+				"llamacpp.memoryReviewModel": {
+					"type": "string",
+					"default": "",
+					"scope": "application",
+					"description": "Id of the model that reviews the shared memory when it outgrows llamacpp.memoryReviewTokens. Empty: the first model of the subagent list, which starts with the cheapest, or the chat's model when the list is empty."
 				},
 				"llamacpp.enableFileLogging": {
 					"type": "boolean",

@@ -379,6 +379,7 @@ suite("Chat session store", () => {
 		const compaction: ChatPart = {
 			kind: "compaction",
 			summary: "Earlier turns",
+			workState: "Collected facts",
 			keepFromMessageId: "u1",
 			summarizedMessages: 2,
 			tokensBefore: 400,
@@ -395,6 +396,18 @@ suite("Chat session store", () => {
 			user,
 			{ ...assistant, parts: [...assistant.parts, compaction] },
 		]);
+	});
+
+	test("rejects a compaction with non-string work state on replay", async () => {
+		const store = new ChatSessionStore(root);
+		const session = await store.create();
+		const assistant = chatMessage("a1", "assistant", []);
+		await store.appendMessage(session.id, assistant);
+		await store.flush();
+		const bad = { kind: "compaction", summary: "s", keepFromMessageId: "a1", summarizedMessages: 1,
+			tokensBefore: 20, tokensAfter: 10, method: "extractive", workState: 42 };
+		await fs.appendFile(path.join(root, `${session.id}.jsonl`), `${JSON.stringify({ t: "part", messageId: "a1", part: bad })}\n`, "utf8");
+		assert.deepStrictEqual(await new ChatSessionStore(root).load(session.id), [assistant]);
 	});
 
 	test("round-trips stale-only cleaning metadata", async () => {

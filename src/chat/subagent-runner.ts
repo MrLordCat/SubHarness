@@ -48,6 +48,7 @@ export interface SubagentCompaction {
 	targetRatio?: number;
 	/** The most a new native session of this model replays, in estimate units. */
 	replayTokens?: number;
+	workState?: (history: readonly ChatMessage[], part: ChatCompactionPart) => Promise<string | undefined>;
 	onCompacted?(part: ChatCompactionPart, info: { duringRun: boolean; durationMs: number }): void;
 }
 
@@ -326,6 +327,7 @@ export async function runChatSubagent(options: SubagentRunOptions): Promise<Suba
 				fixedTokens, summarize: compaction.summarize, token,
 				...(compaction.writer ? { writer: compaction.writer } : {}),
 				...(compaction.deepSeek === false ? { deepSeek: false } : {}),
+				...(compaction.workState ? { workState: (part: ChatCompactionPart) => compaction.workState!(messages, part) } : {}),
 				...(during ? { runningAnswer: true } : {}),
 				onStart: () => {
 					addStep({ kind: "notice", level: "info", text: "The context is filling up: summarizing the earlier work…" });

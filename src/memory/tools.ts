@@ -1,4 +1,6 @@
-import { CHAT_TOOL_GROUPS, type ChatTool } from "../chat/tools/types";
+import { resultBudget } from "../chat/tools/result-budget";
+import { CHAT_TOOL_GROUPS, type ChatTool, type ChatToolInvokeContext } from "../chat/tools/types";
+import { MAX_TITLE_CHARS, normalizeText } from "./memory-entry";
 import { renderMemoryReview } from "./memory-review";
 import { filterEntriesVisibleInWorkspace, getCurrentWorkspaceScopeId } from "./scope";
 import type { SharedMemoryService } from "./shared-memory-service";
@@ -32,7 +34,8 @@ interface SearchMemoryInput {
 }
 
 interface DeleteMemoryInput {
-	id: string;
+	id?: string;
+	ids?: unknown;
 	scope: AgentMemoryScope;
 }
 
@@ -44,12 +47,13 @@ export const MEMORY_TOOL_NAMES = {
 } as const;
 
 const SCOPE_ENUM = ["global", "workspace"];
+const MAX_DELETE_IDS = 100;
 
 const STORE_SCHEMA = {
 	type: "object",
 	properties: {
 		id: { type: "string", description: "Existing memory entry id to update. Omit to create a new entry." },
-		title: { type: "string", description: "Short descriptive title for the durable fact or decision." },
+		title: { type: "string", description: `Short descriptive title for the durable fact or decision, at most ${MAX_TITLE_CHARS} characters.` },
 		content: { type: "string", description: "Self-contained memory content that remains understandable in a future chat." },
 		tags: { type: "array", items: { type: "string" }, description: "Optional lowercase search tags." },
 		keywords: {
@@ -93,10 +97,17 @@ const SEARCH_SCHEMA = {
 const DELETE_SCHEMA = {
 	type: "object",
 	properties: {
-		id: { type: "string", description: "Exact id of the memory entry to delete." },
-		scope: { type: "string", enum: SCOPE_ENUM, description: "Required scope of the entry. Workspace deletion is restricted to the current project." },
+		id: { type: "string", description: "Exact id of the memory entry to delete. Give exactly one of id and ids." },
+		ids: {
+			type: "array",
+			items: { type: "string", description: "Exact id of a memory entry." },
+			minItems: 1,
+			maxItems: MAX_DELETE_IDS,
+			description: `Exact ids of several entries of the same scope to delete at once, 1 to ${MAX_DELETE_IDS}. Give exactly one of id and ids.`,
+		},
+		scope: { type: "string", enum: SCOPE_ENUM, description: "Required scope of the entries. Workspace deletion is restricted to the current project." },
 	},
-	required: ["id", "scope"],
+	required: ["scope"],
 	additionalProperties: false,
 };
 
@@ -135,6 +146,12 @@ async function storeMemory(memory: SharedMemoryService, input: StoreMemoryInput)
 		`Saved ${label}/${entry.kind} memory ${entry.id}: ${entry.title}`,
 		`Size: ${entry.content.length} chars (~${estimatedTokens} tokens).`,
 	];
+	if (entry.title !== normalizeText(input.title, Number.MAX_SAFE_INTEGER)) {
+		lines.push(
+			`Warning: the title is longer than ${MAX_TITLE_CHARS} characters and was cut to: "${entry.title}". ` +
+			`Save the entry again by id ${entry.id} with a shorter title if the end matters.`
+		);
+	}
 	if (input.id && !existing) {
 		lines.push(`Note: no entry had the id ${input.id}, so a new one was created. If you meant to update an entry, search for its current id.`);
 	}
@@ -150,14 +167,18 @@ async function storeMemory(memory: SharedMemoryService, input: StoreMemoryInput)
 	return lines.join("\n");
 }
 
-async function searchMemory(memory: SharedMemoryService, input: SearchMemoryInput): Promise<string> {
+async function searchMemory(memory: SharedMemoryService, input: SearchMemoryInput, context?: ChatToolInvokeContext): Promise<string> {
 	const selectedScope = input.scope ? resolveScope(input.scope) : undefined;
 	await memory.refresh();
 	if (input.review === true) {
 		const workspaceId = selectedScope?.scopeId ?? getCurrentWorkspaceScopeId();
 		const visible = filterEntriesVisibleInWorkspace(memory.list(), workspaceId)
 			.filter(entry => !selectedScope || entry.scope === selectedScope.scope);
-		return renderMemoryReview(visible, { offset: Number(input.offset) || 0 });
+		return renderMemoryReview(visible, {
+			offset: Number(input.offset) || 0,
+			// The review lists entries in full; a bigger page means fewer pages for models that take more text.
+			pageChars: resultBudget(40_000, context?.resultChars),
+		});
 	}
 	const entries = memory.search(input.query ?? "", input.limit ?? 12, {
 		workspaceId: selectedScope?.scopeId ?? getCurrentWorkspaceScopeId(),
@@ -180,16 +201,65 @@ async function searchMemory(memory: SharedMemoryService, input: SearchMemoryInpu
 	}).join("\n\n") + formatSearchMetrics(entries);
 }
 
+function deleteIds(input: DeleteMemoryInput): string[] | undefined {
+	// Some models fill every field of a tool, the unused one with an empty value.
+	const single = typeof input.id === "string" && input.id.trim() !== "";
+	if (single === (input.ids !== undefined && input.ids !== null)) {
+		throw new Error('Give exactly one of "id" and "ids".');
+	}
+	if (single) {
+		return undefined;
+	}
+	if (!Array.isArray(input.ids)) {
+		throw new Error('"ids" must be an array of memory entry ids.');
+	}
+	if (input.ids.length === 0) {
+		throw new Error('"ids" must contain at least one id.');
+	}
+	if (input.ids.length > MAX_DELETE_IDS) {
+		throw new Error(`At most ${MAX_DELETE_IDS} ids can be deleted at once.`);
+	}
+	const ids: string[] = [];
+	const seen = new Set<string>();
+	for (const value of input.ids) {
+		if (typeof value !== "string" || value.trim() === "") {
+			throw new Error('Every entry in "ids" must be a non-empty string.');
+		}
+		const id = value.trim();
+		if (!seen.has(id)) {
+			seen.add(id);
+			ids.push(id);
+		}
+	}
+	return ids;
+}
+
 async function deleteMemory(memory: SharedMemoryService, input: DeleteMemoryInput): Promise<string> {
+	const ids = deleteIds(input);
 	const selected = resolveScope(input.scope);
-	const removed = await memory.remove(input.id, {
+	const context = {
 		scope: selected.scope,
 		...(selected.scopeId ? { workspaceId: selected.scopeId } : {}),
-	});
+	};
 	const label = selected.scope === "global" ? "global" : "project";
-	return removed
-		? `Deleted ${label} memory ${input.id}.`
-		: `No ${label} memory ${input.id} is visible in the selected scope.`;
+	if (ids === undefined) {
+		const id = input.id ?? "";
+		const removed = await memory.remove(id, context);
+		return removed
+			? `Deleted ${label} memory ${id}.`
+			: `No ${label} memory ${id} is visible in the selected scope.`;
+	}
+	const removed = await memory.removeMany(ids, context);
+	const removedIds = new Set(removed.map(entry => entry.id));
+	const missing = ids.filter(id => !removedIds.has(id));
+	const lines = [
+		`Deleted ${removed.length} of ${ids.length} ${label} memory entries:`,
+		...removed.map(entry => `- ${entry.id} ${entry.title}`),
+	];
+	if (missing.length > 0) {
+		lines.push(`Not found in this scope: ${missing.join(", ")}. They may be in the other scope or already deleted.`);
+	}
+	return lines.join("\n");
 }
 
 /** Long entries dominate the model context; show head+tail and the omitted size. */
@@ -229,11 +299,11 @@ export function createMemoryTools(memory: SharedMemoryService): ChatTool[] {
 			inputSchema: SEARCH_SCHEMA,
 			group: CHAT_TOOL_GROUPS.bridge,
 			readOnly: true,
-			invoke: async input => searchMemory(memory, inputObject<SearchMemoryInput>(input)),
+			invoke: async (input, _token, context) => searchMemory(memory, inputObject<SearchMemoryInput>(input), context),
 		},
 		{
 			name: MEMORY_TOOL_NAMES.delete,
-			description: "Delete one durable memory entry by exact id and explicit scope when it is obsolete or incorrect. Choose global only for a global entry, or workspace for an entry belonging to the current project. Never use this tool speculatively.",
+			description: "Delete durable memory entries by exact id and explicit scope when they are obsolete or incorrect: one id, or several of the same scope at once in ids (up to 100). Choose global only for a global entry, or workspace for an entry belonging to the current project. Never use this tool speculatively.",
 			inputSchema: DELETE_SCHEMA,
 			group: CHAT_TOOL_GROUPS.bridge,
 			readOnly: true,

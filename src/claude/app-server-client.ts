@@ -33,9 +33,18 @@ import type { ClaudeSupportedModel } from "./model-catalog";
 
 export const CLAUDE_ACTIVE_TURN_TIMEOUT_MS = 300_000;
 const TOOL_CARD_SETTLE_MS = 30;
-/** Claude gets at most this much of one tool result (subagent reports excepted, see tool-result-limits). */
-export const CLAUDE_TOOL_RESULT_MAX_CHARS = 16_000;
+/**
+ * Claude gets at most this much of one tool result (subagent reports excepted, see tool-result-limits). About 10k
+ * tokens of code: most files come in one read instead of three. Checked with Claude Code 2.1.358: six results of this
+ * size in one response reach the model whole.
+ */
+export const CLAUDE_TOOL_RESULT_MAX_CHARS = 40_000;
 const MAX_TOOL_RESULT_CHARS = CLAUDE_TOOL_RESULT_MAX_CHARS;
+/**
+ * Claude Code replaces a result over 50,000 characters with the path of a file and its first 2 KB, and the model has no
+ * tool to read that file. A tool may announce a higher limit; results are cut to ours before they get there.
+ */
+const CLAUDE_CODE_RESULT_LIMIT_META = { "anthropic/maxResultSizeChars": 100_000 };
 
 const CLAUDE_VSCODE_SYSTEM_PROMPT = [
 	"You are Claude running as a language model inside the SubHarness chat in VS Code.",
@@ -1570,8 +1579,10 @@ export function createClaudeMcpTool(
 	name: string,
 	handler: (args: Record<string, unknown>) => Promise<CallToolResult>
 ) {
-	return sdk.tool(name, createToolDescription(definition), createZodShape(definition.inputSchema),
+	const tool = sdk.tool(name, createToolDescription(definition), createZodShape(definition.inputSchema),
 		async args => handler(asRecord(args)), claudeToolOptions(definition));
+	const meta: Record<string, unknown> = { ...tool._meta, ...CLAUDE_CODE_RESULT_LIMIT_META };
+	return { ...tool, _meta: meta };
 }
 
 function createToolDescription(tool: vscode.LanguageModelChatTool): string {

@@ -3,8 +3,10 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import * as vscode from "vscode";
-import { CLEAR_INPUT_SETTLE_MS, CocoTerminalManager, collapseProgress, directoryForCd, looksLikeInputPrompt, POWERSHELL_PREPARE_COMMAND, POWERSHELL_UTF8_COMMAND, shellClearInputSequence, shellPrepareCommand, TERMINAL_RG_MAX_COLUMNS, writeTerminalRipgrepConfig, type CocoTerminalHost } from "../coco/terminal-manager";
-import { formatTerminalSnapshot } from "../chat/tools/terminal-tools";
+import { CLEAR_INPUT_SETTLE_MS, CocoTerminalManager, collapseProgress, directoryForCd, looksLikeInputPrompt, POWERSHELL_PREPARE_COMMAND, POWERSHELL_UTF8_COMMAND, shellClearInputSequence, shellPrepareCommand, TERMINAL_RG_MAX_COLUMNS, writeTerminalRipgrepConfig, type CocoTerminalHost, type CocoTerminalRunInput, type CocoTerminalSnapshot } from "../coco/terminal-manager";
+import { createChatTerminalTools, formatTerminalSnapshot } from "../chat/tools/terminal-tools";
+import { compileCommandLockRules, ResourceBusyError, ResourceLocks } from "../chat/resource-lock";
+import type { ChatTrackedCommand } from "../chat/tools/types";
 import { selectCocoChatTools } from "../coco/terminal-tools";
 import { CocoTurnBridge } from "../coco/turn-bridge";
 
@@ -52,6 +54,7 @@ class TerminalHost implements CocoTerminalHost, vscode.Disposable {
 			},
 		} as vscode.TerminalShellIntegration;
 		entry.terminal = {
+			processId: Promise.resolve(4_242),
 			name: options.name, shellIntegration: this.integrationEnabled ? integration : undefined,
 			show: () => { entry.shown = true; entry.shows++; }, sendText: (text: string, newLine: boolean) => entry.input.push({ text, newLine }),
 			dispose: () => {
@@ -111,6 +114,210 @@ suite("Coco interactive terminals", () => {
 	teardown(() => {
 		manager.dispose(); host.dispose(); source.dispose();
 		for (const directory of temporaryDirectories.splice(0)) { fs.rmSync(directory, { recursive: true, force: true }); }
+	});
+
+	test("cleans a title split between output chunks", async () => {
+		const pending = manager.run({ command: "output", timeoutMs: 2_000 }, source.token);
+		await host.next(1);
+		host.commands[0].push("before\u001b]0;C:\\Program Files\\");
+		host.commands[0].push("pwsh.exe\u001b");
+		host.commands[0].push("\\after");
+		host.complete(0);
+		assert.strictEqual((await pending).output, "beforeafter");
+	});
+
+	test("drops an unfinished title when the output stream throws", async () => {
+		host.reportStart = false;
+		const pending = manager.run({ command: "work", timeoutMs: 2_000 }, source.token);
+		await host.next(1);
+		const terminal = host.commands[0].terminal;
+		const failed = {
+			commandLine: { value: "work", confidence: 2, isTrusted: true }, cwd: undefined,
+			read: async function* () { yield "visible\u001b]unfinished"; throw new Error("stream failed"); },
+		} as vscode.TerminalShellExecution;
+		host.start.fire({ terminal, shellIntegration: terminal.shellIntegration!, execution: failed });
+		host.end.fire({ terminal, shellIntegration: terminal.shellIntegration!, execution: failed, exitCode: 0 });
+		const result = await pending;
+		assert.strictEqual(result.output, "visible");
+		assert.match(result.outputError ?? "", /stopped providing terminal output/);
+	});
+
+	test("tracks a command's final output and time after terminal reuse", async () => {
+		manager.dispose();
+		let now = 1_000;
+		manager = new CocoTerminalManager(host, 20, undefined, "Chat", { now: () => now });
+		const first = await manager.run({ command: "first", timeoutMs: 0 }, source.token);
+		assert.strictEqual(first.startedAt, 1_000);
+		const finished = manager.whenFinished(first.terminalId, undefined, 4);
+		const withoutOutput = manager.whenFinished(first.terminalId, undefined, 0);
+		assert.ok(finished);
+		assert.ok(withoutOutput);
+		assert.strictEqual(manager.whenFinished("missing"), undefined);
+		now = 2_000;
+		const current = await manager.read(first.terminalId);
+		assert.strictEqual(current.durationMs, 1_000);
+		assert.match(formatTerminalSnapshot(current, 100), /running for 1.0 s/);
+		host.commands[0].push("123456");
+		now = 5_200;
+		host.complete(0, 7);
+		await manager.read(first.terminalId, 500);
+		const second = manager.run({ command: "second", terminalId: first.terminalId, timeoutMs: 0 }, source.token);
+		await host.next(2);
+		const result = await finished;
+		assert.strictEqual(result.state, "completed");
+		assert.strictEqual(result.exitCode, 7);
+		assert.strictEqual(result.startedAt, 1_000);
+		assert.strictEqual(result.durationMs, 4_200);
+		assert.strictEqual(result.output, "3456");
+		assert.strictEqual(result.truncated, true);
+		assert.strictEqual((await withoutOutput).output, "");
+		assert.strictEqual((await withoutOutput).truncated, true);
+		assert.strictEqual((await second).state, "running");
+		host.complete(1);
+	});
+
+	test("resolves tracking when a running terminal closes", async () => {
+		manager.dispose();
+		let now = 10_000;
+		manager = new CocoTerminalManager(host, 20, undefined, "Chat", { now: () => now });
+		const running = await manager.run({ command: "work", timeoutMs: 0 }, source.token);
+		host.commands[0].push("partial output");
+		await new Promise<void>(resolve => setImmediate(resolve));
+		const finished = manager.whenFinished(running.terminalId, undefined, 6);
+		assert.ok(finished);
+		now = 12_500;
+		manager.kill(running.terminalId);
+		const closed = await finished;
+		assert.strictEqual(closed.state, "closed");
+		assert.strictEqual(closed.durationMs, 2_500);
+		assert.strictEqual(closed.output, "output");
+		assert.strictEqual(closed.truncated, true);
+		assert.strictEqual(manager.whenFinished(running.terminalId), undefined);
+	});
+
+	test("finishes tracking on close even while completed output is still draining", async () => {
+		const running = await manager.run({ command: "work", timeoutMs: 0 }, source.token);
+		const finished = manager.whenFinished(running.terminalId);
+		assert.ok(finished);
+		const command = host.commands[0];
+		host.end.fire({ terminal: command.terminal, shellIntegration: command.terminal.shellIntegration!, execution: command.execution, exitCode: 0 });
+		host.closed.fire(command.terminal);
+		const result = await Promise.race([finished, new Promise<undefined>(resolve => setTimeout(resolve, 200))]);
+		assert.ok(result, "closing the terminal should release the completion promise");
+		assert.strictEqual(result.state, "completed");
+		assert.strictEqual(result.exitCode, 0);
+		command.finish();
+	});
+
+	test("tracks a sync command that asks for input", async () => {
+		manager.dispose();
+		manager = new CocoTerminalManager(host, 20, undefined, "Chat", { promptQuietMs: 25 });
+		const tracked: ChatTrackedCommand[] = [];
+		const run = createChatTerminalTools({ manager, rules: () => [], isTrusted: () => true })[0];
+		const pending = run.invoke({ command: "ask", timeoutMs: 2_000 }, source.token, { trackCommand: command => tracked.push(command) });
+		await host.next(1);
+		host.commands[0].push("Proceed [y/N] ");
+		assert.match(String(await pending), /waiting for input/);
+		assert.strictEqual(tracked.length, 1);
+		assert.strictEqual(tracked[0].hold, false);
+		host.complete(0);
+		await tracked[0].finished;
+	});
+
+	test("uses background hold defaults and caps", async () => {
+		const running = { terminalId: "term", terminalName: "Chat", state: "running" as const, startedAt: 42, durationMs: 0, output: "", truncated: false };
+		const calls: unknown[][] = [];
+		const fake = {
+			run: async () => running,
+			read: async () => running,
+			send: () => running,
+			kill: () => running,
+			whenFinished: (id: string, owner?: string, maxChars?: number) => {
+				calls.push([id, owner, maxChars]);
+				return Promise.resolve({ ...running, state: "completed" as const });
+			},
+		};
+		const tracked: ChatTrackedCommand[] = [];
+		const run = createChatTerminalTools({ manager: fake, rules: () => [], isTrusted: () => true })[0];
+		const context = { terminalOwner: { id: "owner", label: "Chat" }, trackCommand: (command: ChatTrackedCommand) => tracked.push(command) };
+		await run.invoke({ command: "first", mode: "background" }, source.token, context);
+		await run.invoke({ command: "second", mode: "background", timeoutMs: 4_000_000 }, source.token, context);
+		assert.deepStrictEqual(tracked.map(command => [command.hold, command.holdMs]), [[true, 1_800_000], [true, 3_600_000]]);
+		assert.deepStrictEqual(calls, [["term", "owner", 2_000], ["term", "owner", 2_000]]);
+	});
+
+	test("reports completed and closed results from every terminal tool", async () => {
+		const completed = { terminalId: "term", terminalName: "Chat", state: "completed" as const, output: "", truncated: false };
+		const fake = {
+			run: async () => completed,
+			read: async () => completed,
+			send: () => completed,
+			kill: () => ({ ...completed, state: "closed" as const }),
+		};
+		const reports: string[] = [];
+		const tools = new Map(createChatTerminalTools({ manager: fake, rules: () => [], isTrusted: () => true }).map(tool => [tool.name, tool]));
+		const context = { commandReported: (terminalId: string) => reports.push(terminalId) };
+		await tools.get("run_in_terminal")!.invoke({ command: "done" }, source.token, context);
+		await tools.get("read_terminal")!.invoke({ terminalId: "term" }, source.token, context);
+		await tools.get("send_to_terminal")!.invoke({ terminalId: "term", text: "y" }, source.token, context);
+		await tools.get("send_to_terminal")!.invoke({ terminalId: "term", interrupt: true }, source.token, context);
+		await tools.get("kill_terminal")!.invoke({ terminalId: "term" }, source.token, context);
+		assert.deepStrictEqual(reports, ["term", "term", "term", "term", "term"]);
+	});
+
+	test("tracks background, async and expired sync tool calls", async () => {
+		manager.dispose();
+		let now = 1_000;
+		manager = new CocoTerminalManager(host, 20, undefined, "Chat", { now: () => now });
+		const tracked: ChatTrackedCommand[] = [];
+		const reported: string[] = [];
+		const tools = new Map(createChatTerminalTools({ manager, rules: () => [], isTrusted: () => true }).map(tool => [tool.name, tool]));
+		const context = { terminalOwner: { id: "owner", label: "Chat" }, trackCommand: (command: ChatTrackedCommand) => tracked.push(command), commandReported: (id: string) => reported.push(id) };
+		const background = tools.get("run_in_terminal")!.invoke({ command: "build", mode: "background", timeoutMs: 125_000 }, source.token, context);
+		await host.next(1);
+		const text = await background;
+		assert.strictEqual(typeof text, "string");
+		assert.match(String(text), /background[\s\S]*later tool result[\s\S]*3600000[\s\S]*Do not start it again/);
+		assert.strictEqual(tracked[0].hold, true);
+		assert.strictEqual(tracked[0].holdMs, 125_000);
+		assert.strictEqual(tracked[0].command, "build");
+		assert.strictEqual(tracked[0].startedAt, 1_000);
+		host.commands[0].push("build output");
+		now = 3_000;
+		host.complete(0, 5);
+		assert.deepStrictEqual(await tracked[0].finished, { state: "completed", exitCode: 5, durationMs: 2_000, output: "build output", truncated: false });
+		const read = await tools.get("read_terminal")!.invoke({ terminalId: tracked[0].terminalId }, source.token, context);
+		assert.match(String(read), /State: completed, exit code 5\nTime: started .*, took 2.0 s/);
+		assert.deepStrictEqual(reported, [tracked[0].terminalId]);
+
+		const asyncRun = tools.get("run_in_terminal")!.invoke({ command: "watch", mode: "async" }, source.token, context);
+		await host.next(2);
+		await asyncRun;
+		assert.strictEqual(tracked[1].hold, false);
+		assert.strictEqual(tracked[1].holdMs, 1_800_000);
+		host.complete(1);
+		await tracked[1].finished;
+
+		const sync = await tools.get("run_in_terminal")!.invoke({ command: "slow", mode: "sync", timeoutMs: 0 }, source.token, context);
+		assert.match(String(sync), /still running.*600000/);
+		assert.strictEqual(tracked[2].hold, false);
+		assert.strictEqual(tracked[2].holdMs, 1_800_000);
+		host.complete(2);
+		await tracked[2].finished;
+	});
+
+	test("passes long read waits to the manager and stops waiting when the command ends", async () => {
+		const running = await manager.run({ command: "build", timeoutMs: 0 }, source.token);
+		const internals = manager as unknown as { waitForPrompt(command: unknown, ms: number, token?: vscode.CancellationToken): Promise<boolean> };
+		const original = internals.waitForPrompt.bind(manager);
+		const observedWaits: number[] = [];
+		internals.waitForPrompt = (command, ms, token) => { observedWaits.push(ms); return original(command, ms, token); };
+		const pending = manager.read(running.terminalId, 600_000);
+		const capped = manager.read(running.terminalId, 4_000_000);
+		assert.deepStrictEqual(observedWaits, [600_000, 3_600_000]);
+		host.complete(0);
+		assert.strictEqual((await pending).state, "completed");
+		assert.strictEqual((await capped).state, "completed");
 	});
 
 	test("detects a quiet prompt in sync and read waits while keeping the command busy", async () => {
@@ -805,6 +1012,122 @@ suite("Coco interactive terminals", () => {
 			assert.ok(bridge.clientTools.some(tool => String(tool.description).includes("cocoRunInTerminal")));
 			assert.ok(!bridge.clientTools.some(tool => /VS Code Chat tool powershell\./.test(String(tool.description))));
 		} finally { bridge.dispose(); }
+	});
+});
+
+suite("Terminal resource locks", function () {
+	this.timeout(10_000);
+	let dir: string;
+	let host: TerminalHost;
+	let manager: CocoTerminalManager;
+	let source: vscode.CancellationTokenSource;
+	let locks: ResourceLocks;
+
+	const request = { command: "another command", chat: "Another chat" };
+	const runner = (lockRules = compileCommandLockRules({})) => createChatTerminalTools({
+		manager, locks, lockRules: () => lockRules, rules: () => [], isTrusted: () => true,
+	})[0];
+
+	setup(() => {
+		dir = fs.mkdtempSync(path.join(os.tmpdir(), "terminal-resource-test-"));
+		host = new TerminalHost();
+		manager = new CocoTerminalManager(host, 20);
+		source = new vscode.CancellationTokenSource();
+		locks = new ResourceLocks({
+			dir, project: () => "Project Red", lookup: async () => [],
+			exists: pid => pid === process.pid, now: () => Date.now(), pollMs: 5,
+		});
+	});
+	teardown(() => {
+		manager.dispose();
+		host.dispose();
+		source.dispose();
+		fs.rmSync(dir, { recursive: true, force: true });
+	});
+
+	test("names the shell in the lock before the command is sent", async () => {
+		let recorded: unknown;
+		const listener = host.onDidStartTerminalShellExecution(() => { recorded = JSON.parse(fs.readFileSync(path.join(dir, "gpu.json"), "utf8")); });
+		await runner().invoke({ command: "server", mode: "async", lock: "gpu" }, source.token);
+		listener.dispose();
+		assert.strictEqual((recorded as { shellPid?: number }).shellPid, 4_242, "a crash right after the start leaves a lock that can be checked");
+	});
+
+	test("keeps an async command's lock until the execution ends", async () => {
+		const run = runner();
+		const result = await run.invoke({ command: "server", mode: "async", lock: "gpu" }, source.token);
+		assert.match(String(result), /State: running/);
+		assert.strictEqual(host.commands.length, 1);
+		await assert.rejects(run.invoke({ command: "second", mode: "async", lock: "gpu" }, source.token), ResourceBusyError);
+		assert.strictEqual(host.commands.length, 1, "a refused command must not be sent");
+		host.complete(0);
+		const next = await locks.acquire("gpu", request, 2_000, source.token);
+		await next.release();
+	});
+
+	test("keeps the lock when a cancelled manager call leaves its sent command pending", async () => {
+		let finish!: () => void;
+		let sent!: () => void;
+		const done = new Promise<void>(resolve => { finish = resolve; });
+		const dispatched = new Promise<void>(resolve => { sent = resolve; });
+		const fakeManager = {
+			run: async (input: CocoTerminalRunInput, token: vscode.CancellationToken): Promise<CocoTerminalSnapshot> => {
+				input.onSent?.(done);
+				sent();
+				return new Promise((_resolve, reject) => token.onCancellationRequested(() => reject(new vscode.CancellationError())));
+			},
+			read: manager.read.bind(manager), send: manager.send.bind(manager), kill: manager.kill.bind(manager),
+		};
+		const run = createChatTerminalTools({ manager: fakeManager, locks, rules: () => [], isTrusted: () => true })[0];
+		const pending = run.invoke({ command: "long build", mode: "sync", lock: "gpu" }, source.token);
+		const cancelled = assert.rejects(pending, vscode.CancellationError);
+		await dispatched;
+		source.cancel();
+		await cancelled;
+		const probe = new vscode.CancellationTokenSource();
+		try {
+			await assert.rejects(locks.acquire("gpu", request, 0, probe.token), ResourceBusyError);
+			finish();
+			const next = await locks.acquire("gpu", request, 2_000, probe.token);
+			await next.release();
+		} finally {
+			probe.dispose();
+		}
+	});
+
+	test("releases a lock when no command was sent", async () => {
+		const run = runner();
+		await assert.rejects(run.invoke({ command: "build", terminalId: "missing", lock: "gpu" }, source.token), /Unknown terminal ID/);
+		assert.strictEqual(host.commands.length, 0);
+		const next = await locks.acquire("gpu", request, 0, source.token);
+		await next.release();
+	});
+
+	test("releases earlier locks when a later required lock is busy", async () => {
+		const held = await locks.acquire("zeta", request, 0, source.token);
+		const run = runner(compileCommandLockRules({ alpha: "build" }));
+		await assert.rejects(run.invoke({ command: "build", lock: "zeta" }, source.token), ResourceBusyError);
+		assert.strictEqual(host.commands.length, 0);
+		const alpha = await locks.acquire("alpha", request, 0, source.token);
+		await Promise.all([alpha.release(), held.release()]);
+	});
+
+	test("applies a matching lock rule when the call has no lock argument", async () => {
+		const run = runner(compileCommandLockRules({ gpu: "model" }));
+		const pending = run.invoke({ command: "start MODEL server", mode: "async" }, source.token);
+		await host.next(1);
+		await assert.rejects(locks.acquire("gpu", request, 0, source.token), ResourceBusyError);
+		await pending;
+		host.complete(0);
+		const next = await locks.acquire("gpu", request, 2_000, source.token);
+		await next.release();
+	});
+
+	test("rejects a lock request when no lock service is configured", async () => {
+		const run = createChatTerminalTools({ manager, rules: () => [], isTrusted: () => true })[0];
+		await assert.rejects(run.invoke({ command: "build", lock: "gpu" }, source.token), /Locks are not available/);
+		assert.strictEqual(host.commands.length, 0);
+		assert.strictEqual(host.terminals.length, 0);
 	});
 });
 

@@ -304,14 +304,30 @@ export class SharedMemoryService implements SharedMemoryContextProvider {
 		});
 	}
 
-	async remove(id: string, context?: SharedMemoryRetrievalContext): Promise<boolean> {
+	/** Removes several entries in one write; returns the entries that were removed, in the given order. */
+	async removeMany(ids: readonly string[], context?: SharedMemoryRetrievalContext): Promise<SharedMemoryEntry[]> {
 		this.ensureInitialized();
-		const normalizedId = normalizeText(id, MAX_ID_CHARS);
+		const normalizedIds = ids.map(id => normalizeText(id, MAX_ID_CHARS));
 		return this.commit(entries => {
-			const entry = entries.get(normalizedId);
-			const removed = entry !== undefined && (!context || matchesScope(entry, context)) && entries.delete(normalizedId);
-			return { changed: removed, value: removed };
+			const removed: SharedMemoryEntry[] = [];
+			const seen = new Set<string>();
+			for (const normalizedId of normalizedIds) {
+				if (seen.has(normalizedId)) {
+					continue;
+				}
+				seen.add(normalizedId);
+				const entry = entries.get(normalizedId);
+				if (entry !== undefined && (!context || matchesScope(entry, context))) {
+					entries.delete(normalizedId);
+					removed.push(cloneEntry(entry));
+				}
+			}
+			return { changed: removed.length > 0, value: removed };
 		});
+	}
+
+	async remove(id: string, context?: SharedMemoryRetrievalContext): Promise<boolean> {
+		return (await this.removeMany([id], context)).length > 0;
 	}
 
 	async clear(): Promise<void> {

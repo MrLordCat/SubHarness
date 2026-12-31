@@ -35,6 +35,7 @@ export function selectionContent(scope: Element): SelectionContent | undefined {
 	for (const element of [...root.querySelectorAll(SKIP_SELECTOR)]) {
 		element.remove();
 	}
+	unwrapSingleCells(root);
 	if (!root.textContent?.trim()) {
 		return undefined;
 	}
@@ -49,7 +50,8 @@ function rewrap(range: Range): Node {
 	let node: Node = range.cloneContents();
 	const common = range.commonAncestorContainer;
 	let ancestor: Element | null = common instanceof Element ? common : common.parentElement;
-	while (ancestor && !ancestor.classList.contains("md") && !ancestor.classList.contains("chat-message")) {
+	// Inside one cell the selection is text: the row around it without the cell itself would be a table with no cells.
+	while (ancestor && !isCell(ancestor) && !ancestor.classList.contains("md") && !ancestor.classList.contains("chat-message")) {
 		if (KEPT_ANCESTORS.has(ancestor.tagName)) {
 			const shell = ancestor.cloneNode(false);
 			shell.appendChild(node);
@@ -58,6 +60,20 @@ function rewrap(range: Range): Node {
 		ancestor = ancestor.parentElement;
 	}
 	return node;
+}
+
+function isCell(element: Element): boolean {
+	return element.tagName === "TD" || element.tagName === "TH";
+}
+
+/** A selection that only touches the next cell, or ends in the first one, is that one cell's text and not a table. */
+function unwrapSingleCells(root: Element): void {
+	for (const table of [...root.querySelectorAll("table")]) {
+		const filled = [...table.querySelectorAll("td, th")].filter(cell => cell.textContent?.trim() || cell.querySelector("img"));
+		if (filled.length === 1) {
+			table.replaceWith(...filled[0].childNodes);
+		}
+	}
 }
 
 function childrenText(node: Node, mode: Mode, indent: string): string {
@@ -173,7 +189,7 @@ function listText(list: Element, mode: Mode, indent: string): string {
 
 function tableText(table: Element, mode: Mode): string {
 	const rows = [...table.querySelectorAll("tr")].map(row => [...row.children]
-		.filter(cell => cell.tagName === "TD" || cell.tagName === "TH")
+		.filter(isCell)
 		.map(cell => tidy(childrenText(cell, mode, "")).replace(/\s*\n\s*/g, " ")));
 	if (rows.length === 0) {
 		return "";

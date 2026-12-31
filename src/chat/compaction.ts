@@ -553,6 +553,8 @@ export interface CompactChatOptions {
 	deepSeek?: boolean;
 	/** The chat log the summary names, so the model can look up details it left out. */
 	transcriptPath?: string;
+	/** Facts about the work, collected by code once the summary is written; undefined or a failure leaves the summary without them. */
+	workState?: (part: ChatCompactionPart) => Promise<string | undefined>;
 	/** Call ids whose results stay stubbed; the active compaction's when absent. */
 	staleResults?: readonly string[];
 	/** Call ids whose long arguments stay shortened; the active compaction's when absent. */
@@ -589,6 +591,17 @@ export async function compactChatHistory(history: readonly ChatMessage[], option
 		...(plan.staleMemoryIndex?.length ? { staleMemoryIndex: [...plan.staleMemoryIndex] } : {}),
 		...(staleArguments.length > 0 ? { staleArguments } : {}),
 	};
+	try {
+		const workState = await options.workState?.(part);
+		if (workState?.trim()) {
+			part.workState = workState;
+		}
+	} catch {
+		// Facts are optional; a collection failure must not stop the summary.
+	}
+	if (options.token.isCancellationRequested) {
+		throw new vscode.CancellationError();
+	}
 	part.tokensAfter = plan.keptTokens + estimateTextTokens(compactionSummaryText(part));
 	return part;
 }

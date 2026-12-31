@@ -13,6 +13,7 @@ import type { LlamaLogSink } from "../logger";
 import type { ProviderRuntimeMetrics } from "../provider-metrics";
 import { PROVIDER_ACTIVE_SESSION_IDLE_MS, PROVIDER_DURABLE_SESSION_TTL_MS, PROVIDER_PENDING_ROLLOVER_TTL_MS } from "../session-retention";
 import { setSubagentModelProfiles } from "../subagent-guidance";
+import { toolResultCharLimit } from "../tools/tool-result-limits";
 import { clampInteger, formatShortResetTime, formatTokenCount, isCacheControlPart, normalizeTurnIndex, stableJsonStringify } from "../utils";
 import {
 	buildClaudeModelAvailability,
@@ -3185,16 +3186,25 @@ export interface ClaudeInitialConversationText {
 export function buildClaudeInitialConversationText(
 	messages: readonly vscode.LanguageModelChatRequestMessage[],
 	maxChars: number,
-	prefix = CLAUDE_INITIAL_CONVERSATION_PREFIX
+	prefix = CLAUDE_INITIAL_CONVERSATION_PREFIX,
+	/** Tool results from this message on are new to the model, so they are as long as in a running session. */
+	unreadFrom = messages.length
 ): ClaudeInitialConversationText {
 	const normalizedMaxChars = Math.max(1, Math.floor(maxChars));
+	const callNames = new Map(messages.slice(0, unreadFrom).flatMap(message => message.content.flatMap(part =>
+		part instanceof vscode.LanguageModelToolCallPart ? [[part.callId, part.name] as const] : [])));
+	// With a small input limit they share it, or cutting the whole text would take one of them out.
+	const unread = messages.slice(unreadFrom).reduce((sum, message) => sum + message.content.filter(part => part instanceof vscode.LanguageModelToolResultPart).length, 0);
+	const share = Math.max(CLAUDE_REPLAYED_RESULT_MAX_CHARS, Math.floor(normalizedMaxChars * CLAUDE_UNREAD_RESULTS_SHARE / Math.max(1, unread)));
+	const encode = (index: number): string => JSON.stringify(serializeMessage(messages[index], index < unreadFrom ? undefined
+		: callId => Math.min(share, toolResultCharLimit(callNames.get(callId), CLAUDE_TOOL_RESULT_MAX_CHARS))));
 	const separator = "\n\n";
 	const encodedMessages: string[] = [];
 	let encodedArrayChars = 2;
 	let fullHistoryFits = true;
 
-	for (const message of messages) {
-		const encoded = JSON.stringify(serializeMessage(message));
+	for (let index = 0; index < messages.length; index++) {
+		const encoded = encode(index);
 		const nextArrayChars = encodedArrayChars
 			+ (encodedMessages.length > 0 ? 1 : 0)
 			+ encoded.length;
@@ -3227,13 +3237,13 @@ export function buildClaudeInitialConversationText(
 	while (headCount < messages.length - 1 && isConversationSummaryMessage(messages[headCount])) {
 		headCount++;
 	}
-	const head = messages.slice(0, headCount).map(message => JSON.stringify(serializeMessage(message)));
+	const head = messages.slice(0, headCount).map((_message, index) => encode(index));
 	const tail: string[] = [];
 	let tailStart = messages.length;
 	let used = prefix.length + separator.length + 2
 		+ head.reduce((sum, encoded) => sum + encoded.length + 1, 0) + CLAUDE_REQUESTS_DIGEST_MAX_CHARS + 256;
 	for (let index = messages.length - 1; index >= headCount; index--) {
-		const encoded = JSON.stringify(serializeMessage(messages[index]));
+		const encoded = encode(index);
 		if (tail.length > 0 && used + encoded.length + 1 > normalizedMaxChars) {
 			break;
 		}
@@ -3302,7 +3312,7 @@ export function createInitialUserMessage(
 		resultsStart--;
 	}
 	const { text } = resultsStart < messages.length
-		? buildClaudeInitialConversationText(messages, maxChars, `${CLAUDE_INITIAL_CONVERSATION_PREFIX}\n${CLAUDE_RUNNING_ANSWER_NOTE}`)
+		? buildClaudeInitialConversationText(messages, maxChars, `${CLAUDE_INITIAL_CONVERSATION_PREFIX}\n${CLAUDE_RUNNING_ANSWER_NOTE}`, resultsStart)
 		: buildClaudeInitialConversationText(messages, maxChars);
 	const content: Record<string, unknown>[] = [{ type: "text", text }];
 	// Historical images trailing the transcript read as a fresh attachment (Claude reopened a
@@ -3506,7 +3516,12 @@ function appendImages(
 	}
 }
 
-function serializeMessage(message: vscode.LanguageModelChatRequestMessage): Record<string, unknown> {
+/** Characters of a tool result the model already worked with; a replayed session needs only its start and end. */
+const CLAUDE_REPLAYED_RESULT_MAX_CHARS = 12_000;
+/** Part of a restarted session's input that results the model has not read may take together. */
+const CLAUDE_UNREAD_RESULTS_SHARE = 0.6;
+
+function serializeMessage(message: vscode.LanguageModelChatRequestMessage, resultLimit?: (callId: string) => number): Record<string, unknown> {
 	const role = message.role === vscode.LanguageModelChatMessageRole.Assistant ? "assistant" : "user";
 	const content: Record<string, unknown>[] = [];
 	for (const part of message.content) {
@@ -3530,11 +3545,13 @@ function serializeMessage(message: vscode.LanguageModelChatRequestMessage): Reco
 				.filter(item => item instanceof vscode.LanguageModelTextPart)
 				.map(item => item.value)
 				.join("\n");
+			const limit = resultLimit?.(part.callId) ?? CLAUDE_REPLAYED_RESULT_MAX_CHARS;
+			const half = Math.floor(limit / 2);
 			content.push({
 				type: "tool_result",
 				callId: part.callId,
-				content: text.length > 12_000
-					? `${text.slice(0, 6_000)}\n...[tool result truncated]...\n${text.slice(-6_000)}`
+				content: text.length > limit
+					? `${text.slice(0, half)}\n...[tool result truncated]...\n${text.slice(-half)}`
 					: text,
 			});
 			continue;

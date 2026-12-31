@@ -605,14 +605,16 @@ suite("remote tasks sender", () => {
 		assert.ok(!report.includes("Something else") && !report.includes("The user wrote"), report);
 	});
 
-	test("reports of the task's background subagents belong to the task", async () => {
-		const { controller, tasks } = await chatWindow();
-		controller.answerText = "Waiting for a subagent.";
-		controller.userWrites = { text: "Background subagent reports:\n\nall checked", reply: "All checked.", when: "end" };
-		const report = await tasks.run(source("Fix", "Fix the parser", { project: "ai-agent-bridge", chat: CHAT }), hooks("c-w3"), token());
-		assert.match(report, /^Waiting for a subagent\.\n\nAll checked\.\n/);
-		assert.ok(!report.includes("The user wrote"), report);
-	});
+	for (const [index, kind] of ["subagent", "command"].entries()) {
+		test(`reports of the task's background ${kind}s belong to the task`, async () => {
+			const { controller, tasks } = await chatWindow();
+			controller.answerText = `Waiting for a ${kind}.`;
+			controller.userWrites = { text: `Background ${kind} reports:\n\nall checked`, reply: "All checked.", when: "end" };
+			const report = await tasks.run(source("Fix", "Fix the parser", { project: "ai-agent-bridge", chat: CHAT }), hooks(`c-w3${index}`), token());
+			assert.match(report, new RegExp(`^Waiting for a ${kind}\\.\\n\\nAll checked\\.\\n`));
+			assert.ok(!report.includes("The user wrote"), report);
+		});
+	}
 
 	test("the user's message that goes first in a busy chat is not taken for the task, also when the task was sent before", async () => {
 		const { controller, tasks } = await chatWindow();

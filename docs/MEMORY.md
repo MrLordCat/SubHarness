@@ -137,11 +137,20 @@ Both injection paths can be turned off with `llamacpp.memoryEnabled` or
 
 Similar and outdated entries pile up. When the entries of a project (with the
 global ones) take more than `llamacpp.memoryReviewTokens` estimated tokens
-(30,000 by default, 0 turns it off), the next request also asks the agent to
-review the memory after the user's task: merge entries about the same thing,
-correct or delete what is no longer true, shorten the long ones. The answer
-starts with a note about it. This happens at most once a day per project, only
+(30,000 by default, 0 turns it off), the next request starts a review beside
+it: a task of its own that merges entries about the same thing, corrects or
+deletes what is no longer true and shortens the long ones. The user's request
+does not wait for it and carries nothing about it; the answer starts with a
+note, and a notification says how many entries were deleted and changed,
+counted from the entries. This happens at most once a day per project, only
 while the three memory tools are turned on, and after a backup.
+
+The task runs on `llamacpp.memoryReviewModel`, a model id. When it is empty,
+the first model of the subagent list does it (the list starts with the
+cheapest), or the chat's model when that list is empty. It has the memory tools
+and tools that read project files, nothing that changes the project, and ends
+after 20 minutes at the latest. Entries that another chat saves while it runs
+are left as they are.
 
 **SubHarness: Review Shared Memory with the Agent** and Quick Access → Memory →
 **Review with the Agent** start the same in a new chat at any time.
@@ -154,7 +163,8 @@ while the three memory tools are turned on, and after a backup.
   entries, optionally restricted to one of those scopes. `review: true` returns
   a report instead (likely duplicates, expired, oldest and longest entries) and
   then every entry in full, similar ones next to each other, page by page.
-- `llamacpp_delete_memory`: delete one entry by exact id and mandatory scope.
+- `llamacpp_delete_memory`: delete one entry by exact `id`, or up to 100 of the
+  same scope at once with `ids`; the scope is mandatory.
   Workspace deletion is rejected if the entry belongs to another project.
 
 The chat runs these memory tools without an approval prompt. Users can inspect

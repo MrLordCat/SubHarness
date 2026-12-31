@@ -28,8 +28,10 @@ import { createChatMemorySource } from "./memory-context";
 import { chatImageFileName } from "./image-file";
 import { createChatMemoryStore } from "./memory-store";
 import { ChatPromptSource } from "./prompt/instructions";
+import { compileCommandLockRules, ResourceLocks } from "./resource-lock";
 import { ChatSessionStore } from "./session-store";
 import { createChatToolSource } from "./tool-executor";
+import { collectWorkState } from "./work-state";
 import { ChatToolCatalog } from "./tools/catalog";
 import { availableSubagentModelProfiles, blockedSubagentModel, subagentStandIn, unavailableSubagentModelProfiles, type SubagentModelProfile } from "../subagent-guidance";
 import type { SubagentModelOption, UnavailableSubagentModel } from "./tools/types";
@@ -252,6 +254,7 @@ export function registerChatWindow(context: vscode.ExtensionContext, deps: ChatW
 		clearInput: terminal => shellClearInputSequence(terminal.state?.shell ?? vscode.env.shell),
 		...(ripgrepConfig ? { env: { RIPGREP_CONFIG_PATH: ripgrepConfig } } : {}),
 	});
+	const resourceLocks = new ResourceLocks({ project: () => vscode.workspace.name ?? "no folder", log: deps.log });
 	const reportInvalidRule = (pattern: string, error: string) => deps.log?.("chat.dangerous_rule_invalid", { pattern, error });
 	const catalog = new ChatToolCatalog({
 		builtins: [
@@ -263,7 +266,13 @@ export function registerChatWindow(context: vscode.ExtensionContext, deps: ChatW
 			createAskQuestionsTool(),
 			...createToolAccessTools(),
 			...(deps.memory ? createMemoryTools(deps.memory) : []),
-			...createChatTerminalTools({ manager: terminals, rules: () => configuredDangerousCommandRules(reportInvalidRule) }),
+			...createChatTerminalTools({
+				manager: terminals,
+				rules: () => configuredDangerousCommandRules(reportInvalidRule),
+				locks: resourceLocks,
+				lockRules: () => compileCommandLockRules(vscode.workspace.getConfiguration(CONFIG_SECTION).get("chat.commandLocks"),
+					(pattern, error) => deps.log?.("chat.command_lock_invalid", { pattern, error })),
+			}),
 			createCheckTool({ logDir: path.join(storage, "chat-checks"), rules: () => configuredDangerousCommandRules(reportInvalidRule) }),
 			createSubagentTool({
 				// The bridge's subagent catalog: cheapest first, premium flagships left out; exhausted subscriptions are
@@ -309,6 +318,14 @@ export function registerChatWindow(context: vscode.ExtensionContext, deps: ChatW
 		log,
 	});
 	context.subscriptions.push(keepAwake);
+	// Asking VS Code for git may start its git extension; a summary does not wait for that.
+	const gitForWorkState = (): Promise<string | undefined> => {
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		return Promise.race([
+			findGitExecutable().catch(() => undefined),
+			new Promise<undefined>(resolve => { timer = setTimeout(resolve, 3_000, undefined); }),
+		]).finally(() => clearTimeout(timer));
+	};
 	const controller = new ChatController({
 		alwaysAllow,
 		onWorking: working => keepAwake.setBusy(working),
@@ -383,6 +400,7 @@ export function registerChatWindow(context: vscode.ExtensionContext, deps: ChatW
 			return profile ? unavailableSubagentModel(profile) : undefined;
 		},
 		subagentModels: subagentModelOptions,
+		memoryReviewModel: () => String(vscode.workspace.getConfiguration(CONFIG_SECTION).get("memoryReviewModel", "") ?? ""),
 		remote: remoteSetting,
 		// The service exists once the controller does; calls come only from chat turns, later.
 		remoteTasks: {
@@ -416,6 +434,7 @@ export function registerChatWindow(context: vscode.ExtensionContext, deps: ChatW
 			cleaningBudget: () => resolveChatContextBudget(),
 			cleaningTarget: () => resolveCleaningTarget() / 100,
 			summaryModel: () => compactionModelSetting(vscode.workspace.getConfiguration(CONFIG_SECTION)),
+			workState: async input => collectWorkState({ ...input, folders: folders(), git: await gitForWorkState() }),
 			onCleaned: event => deps.sessionQuality?.recordCleaning(event),
 			onRequestBreakdown: event => deps.sessionQuality?.recordBreakdown(event),
 		},

@@ -65,11 +65,14 @@ export function compactionSummaryText(part: ChatCompactionPart): string {
 	const log = part.transcriptPath
 		? `\n\nEvery earlier message is kept in full in the chat log ${JSON.stringify(part.transcriptPath)} (JSON Lines, one event per line). Search it when a detail is missing instead of redoing the work.`
 		: "";
+	const workState = part.workState
+		? `\n\nFacts collected by code when this summary was written, not by a model. Where the summary disagrees with them, they are right; the state may have changed since:\n${part.workState}`
+		: "";
 	const requests = part.requests?.length
 		? `\n\nThe user's requests in the summarized part, verbatim (long ones shortened), oldest first:\n${part.requests.map((request, index) => `[${index + 1}] ${request}`).join("\n")}`
 		: "";
 	// Providers recognize the summary by its opening tag and keep it when a replay drops old messages.
-	return `${CONVERSATION_SUMMARY_TAG}\nThe earlier part of this conversation (${covered}) was compacted. Summary:\n\n${part.summary}${requests}${log}\n</conversation_summary>`;
+	return `${CONVERSATION_SUMMARY_TAG}\nThe earlier part of this conversation (${covered}) was compacted. Summary:\n\n${part.summary}${workState}${requests}${log}\n</conversation_summary>`;
 }
 
 /** Tool results above this length in older kept turns reach the model as their start and end. */

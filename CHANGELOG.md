@@ -1,5 +1,41 @@
 # Changelog
 
+## 2.4.3 - 2026-12-31
+
+- Added: a compaction summary carries facts the extension collects itself:
+  `git status`, `git diff --stat`, the last commits, the files edited with
+  tools and the last commands with their exit code and the end of their output
+  (at most 8,000 characters). A summary that leaves out finished work no longer
+  hides it. Without git the summary is written as before.
+- Added: `run_in_terminal` has a `background` mode for long builds, tests and
+  measurements. The agent goes on working, and the exit code and the end of the
+  output reach it by themselves, like a background subagent's report. Servers
+  and watchers (`async`) never hold the answer open.
+- Changed: `read_terminal` waits up to an hour in one call instead of a minute.
+- Added: terminal results say when the command started and how long it took.
+- Fixed: the window title PowerShell sets stuck to terminal output as
+  `:\Program Files\…\pwsh.exe`. Control sequences are now removed as a whole,
+  also when they arrive in pieces.
+- Changed: Claude gets up to 40,000 characters of one tool result instead of
+  16,000, so most files are read in one call. The Claude CLI would have moved
+  results over 50,000 characters into a file the model cannot open; the tools
+  now announce a higher limit, so long subagent reports arrive whole too.
+- Added: locks for what a computer has once, such as its GPU: `lock: "gpu"` in
+  `run_in_terminal`, or the setting `llamacpp.chat.commandLocks`. One command
+  at a time holds a lock, across chats, subagents and VS Code windows, and a
+  crashed window leaves none behind.
+- Changed: the review of a shared memory that outgrew its limit runs as a task
+  of its own on a cheap model (`llamacpp.memoryReviewModel`) and no longer
+  inside your request.
+- Added: `llamacpp_delete_memory` deletes up to 100 entries in one call, and
+  `llamacpp_store_memory` warns when it cuts a title at 160 characters.
+
+## 2.4.2 - 2026-12-30
+
+- Fixed: text selected inside one table cell copied as nothing: Ctrl+C and the
+  buttons over the selection put an empty text on the clipboard. It now copies
+  as that text; a selection over several cells still copies as a table.
+
 ## 2.4.1 - 2026-12-30
 
 - Fixed: a Claude account whose sign-in had reached its time limit still
