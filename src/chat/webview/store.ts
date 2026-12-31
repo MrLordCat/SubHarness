@@ -12,6 +12,8 @@ import {
 	type ChatMessage,
 	type ChatModelGroup,
 	type ChatOpenSubagent,
+	type ChatPluginInfo,
+	type ChatPluginTheme,
 	type ChatProviderQuota,
 	type ChatQueuedMessage,
 	type ChatQuestionRequest,
@@ -29,6 +31,7 @@ import {
 import { latestTodoList } from "../shared/todo";
 import { postMessage } from "./api";
 import { images } from "./image-cache";
+import { PluginViews } from "./plugin-views";
 
 const HOST_MESSAGE_TYPES = new Set([
 	"init",
@@ -61,6 +64,9 @@ const HOST_MESSAGE_TYPES = new Set([
 	"subagents",
 	"activity",
 	"attachmentsAdded",
+	"plugins",
+	"pluginViews",
+	"pluginData",
 	"queued",
 	"restoreDraft",
 	"draft",
@@ -163,6 +169,11 @@ export class ChatStore {
 	unavailableFavorites: ChatUnavailableFavorite[] = [];
 	/** Subagents kept open in the shown chat; the panel above the input lists them. */
 	openSubagents: ChatOpenSubagent[] = [];
+	/** Plugins of this project; undefined when the window offers none. */
+	plugins: ChatPluginInfo[] | undefined;
+	pluginTheme: ChatPluginTheme | undefined;
+	/** What plugins show in this chat, with its live values. */
+	readonly pluginViews = new PluginViews();
 	run: ChatRunState = { running: false };
 	/** The chat is open on a phone or in a browser, away from the window's files and panels. */
 	remote = false;
@@ -379,6 +390,12 @@ export class ChatStore {
 		if (!update || typeof update !== "object" || !HOST_MESSAGE_TYPES.has((update as { type?: string }).type ?? "")) {
 			return;
 		}
+		if ((update as HostMessage).type === "pluginData") {
+			// Several times a second: only the view itself draws again, not the chat around it.
+			const { key, data } = update as Extract<HostMessage, { type: "pluginData" }>;
+			this.pluginViews.receive(key, data);
+			return;
+		}
 		this.apply(update as HostMessage);
 		this.listeners.forEach(listener => listener());
 	};
@@ -412,11 +429,23 @@ export class ChatStore {
 				this.favoriteModels = update.favoriteModels ?? [];
 				this.unavailableFavorites = update.unavailableFavorites ?? [];
 				this.openSubagents = update.subagents ?? [];
+				this.plugins = update.plugins;
+				this.pluginTheme = update.pluginTheme;
+				this.pluginViews.set(update.pluginViews ?? []);
 				this.run = update.run;
 				this.queued = update.queued ?? [];
 				this.editing = undefined;
 				this.liveSubagentRuns.clear();
 				this.rebuildIndexes();
+				return;
+			case "plugins":
+				this.plugins = update.plugins;
+				this.pluginTheme = update.theme;
+				return;
+			case "pluginViews":
+				this.pluginViews.set(update.views);
+				return;
+			case "pluginData":
 				return;
 			case "changes":
 				this.changes = update.changes;

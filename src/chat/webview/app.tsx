@@ -9,11 +9,13 @@ import { ImageViewer } from "./chat-image";
 import { Composer } from "./composer";
 import { useComposerActions } from "./composer-actions";
 import { slashCommands, type SlashCommandName } from "./composer-tokens";
-import { OPEN_MEMORY_EVENT, OPEN_MODEL_PICKER_EVENT } from "./events";
+import { OPEN_MEMORY_EVENT, OPEN_MODEL_PICKER_EVENT, OPEN_PLUGINS_EVENT } from "./events";
 import { contextFraction, contextIndicator, contextIndicatorTitle, formatCacheHit, modelCacheStats, selectedModelProvider } from "./format";
 import { MemoryPanel } from "./memory-panel";
 import { MessageList } from "./message-list";
 import { OpenSubagentsPanel } from "./open-subagents";
+import { PluginFrames } from "./plugin-frames";
+import { PluginsPanel } from "./plugins-panel";
 import { touchScreen } from "./popup";
 import { QueuedMessages } from "./queued-messages";
 import { QuestionCard } from "./question-card";
@@ -84,6 +86,7 @@ export function App({ store }: { store: ChatStore }) {
 				}
 				break;
 			case "memory": window.dispatchEvent(new CustomEvent(OPEN_MEMORY_EVENT)); break;
+			case "plugins": window.dispatchEvent(new CustomEvent(OPEN_PLUGINS_EVENT)); break;
 		}
 	}, [store, onNewChat]);
 	const onRemoveQueued = useCallback((id: string) => postMessage({ type: "removeQueued", id }), []);
@@ -114,6 +117,7 @@ export function App({ store }: { store: ChatStore }) {
 					onSetRemote={(sessionId, remote) => postMessage({ type: "setSessionRemote", sessionId, remote })}
 				/>
 				{store.session?.remote ? <span class="chat-remote-chip" title="This chat is shared with your other devices">remote</span> : null}
+				<PluginsPanel plugins={store.plugins} />
 				<MemoryPanel memory={store.memory} onList={onListMemory} />
 				<ActivityBadge activity={store.activity} onClick={onShowActivity} />
 			</header>
@@ -158,6 +162,7 @@ export function App({ store }: { store: ChatStore }) {
 						))}
 					</div>
 				) : null}
+				<PluginFrames views={store.pluginViews} place="strip" />
 				<OpenSubagentsPanel store={store} />
 				<QueuedMessages queued={store.queued} onRemove={onRemoveQueued} />
 				<Composer
@@ -195,6 +200,7 @@ export function App({ store }: { store: ChatStore }) {
 						running: store.run.running,
 						empty: store.messages.length === 0,
 						continues: store.session?.autoContinue?.enabled === true,
+						plugins: store.plugins !== undefined,
 					})}
 					onCommand={onCommand}
 					onSearchFiles={remote ? undefined : onSearchFiles}

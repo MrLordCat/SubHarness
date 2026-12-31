@@ -12,7 +12,36 @@ export interface CocoTerminalHost {
 	onDidCloseTerminal: vscode.Event<vscode.Terminal>;
 }
 
+/** Where a command came from: the chat and the tool call that started it. */
+export interface TerminalCommandOrigin {
+	chatId: string;
+	/** Absent for a subagent's command, whose call is not a row of the chat. */
+	callId?: string;
+}
+
+/** A command an agent started, for those who follow it while it runs. */
+export interface TerminalCommand {
+	readonly id: string;
+	readonly command: string;
+	readonly terminalName: string;
+	readonly startedAt: number;
+	readonly cwd?: string;
+	readonly origin?: TerminalCommandOrigin;
+	/** The end of the output so far. */
+	output(maxChars: number): string;
+	/** Ctrl+C, while the command still runs. */
+	interrupt(): void;
+}
+
+export interface TerminalCommandListener {
+	started(command: TerminalCommand): void;
+	output?(id: string, text: string): void;
+	ended(id: string, end: { exitCode?: number; durationMs: number }): void;
+}
+
 interface Command {
+	/** Set once the command was announced to the listeners. */
+	id?: string;
 	text: string;
 	mode: "sync" | "async" | "background";
 	startedAt: number;
@@ -70,6 +99,7 @@ export interface CocoTerminalRunInput {
 	mode?: "sync" | "async" | "background";
 	timeoutMs?: number;
 	maxChars?: number;
+	origin?: TerminalCommandOrigin;
 	/** Runs right before the command is sent, with the process of its shell. */
 	beforeSend?: (shellProcess: Thenable<number | undefined>) => Promise<void>;
 	/** Called once the command was sent; `done` settles when it ends or its terminal closes, also after run() was cancelled. */
@@ -229,6 +259,7 @@ export class CocoTerminalManager implements vscode.Disposable {
 	private readonly sessions = new Map<string, Session>();
 	private readonly closedIds = new Map<string, { owner?: string; reason: string }>();
 	private readonly subscriptions: vscode.Disposable[];
+	private readonly commandListeners = new Set<TerminalCommandListener>();
 	private disposed = false;
 	private sequence = 0;
 
@@ -446,6 +477,7 @@ export class CocoTerminalManager implements vscode.Disposable {
 		if (session.closed || session.busy) { throw new Error("The terminal was closed or became busy before execution. No command was sent."); }
 		const command = this.dispatch(session, integration, input.command, input.mode ?? "sync");
 		input.onSent?.(command.done);
+		this.announce(session, command, input.origin);
 		const waitMs = input.mode === "async" || input.mode === "background" ? 1_000 : bounded(input.timeoutMs, 120_000, 3_600_000);
 		let waiting = false;
 		if (input.mode === "async" || input.mode === "background") {
@@ -481,6 +513,36 @@ export class CocoTerminalManager implements vscode.Disposable {
 			terminalId: session.id, cwd, exitCode: directoryChange.exitCode, state: directoryChange.state, entered,
 		});
 		return entered && !token.isCancellationRequested;
+	}
+
+	/** Follows the commands agents run here, from the next one on. */
+	onCommand(listener: TerminalCommandListener): vscode.Disposable {
+		this.commandListeners.add(listener);
+		return { dispose: () => { this.commandListeners.delete(listener); } };
+	}
+
+	private announce(session: Session, command: Command, origin: TerminalCommandOrigin | undefined): void {
+		if (this.commandListeners.size === 0) { return; }
+		const id = randomUUID();
+		command.id = id;
+		const cwd = this.knownCwd(session);
+		this.notify(listener => listener.started({
+			id, command: command.text, terminalName: session.terminal.name, startedAt: command.startedAt, ...(cwd ? { cwd } : {}), ...(origin ? { origin } : {}),
+			output: maxChars => maxChars > 0 ? collapseProgress(command.output).slice(-maxChars) : "",
+			interrupt: () => { if (command.state === "running" && session.command === command) { this.send(session.id, "\u0003", false); } },
+		}));
+		void command.done.then(() => this.notify(listener => listener.ended(id, {
+			...(command.exitCode === undefined ? {} : { exitCode: command.exitCode }), durationMs: Math.max(0, (command.endedAt ?? this.now()) - command.startedAt),
+		})));
+	}
+
+	/** A listener's error must not reach the command it follows. */
+	private notify(tell: (listener: TerminalCommandListener) => void): void {
+		for (const listener of [...this.commandListeners]) {
+			try { tell(listener); } catch (error) {
+				this.onLog?.("coco.terminal.listener_failed", { message: error instanceof Error ? error.message : String(error) });
+			}
+		}
 	}
 
 	/** Resolves for the current command even if the terminal is reused before the promise runs. */
@@ -540,6 +602,7 @@ export class CocoTerminalManager implements vscode.Disposable {
 
 	dispose(): void {
 		this.disposed = true;
+		this.commandListeners.clear();
 		for (const session of this.sessions.values()) { this.close(session); }
 		for (const subscription of this.subscriptions) { subscription.dispose(); }
 		this.sessions.clear();
@@ -752,6 +815,8 @@ export class CocoTerminalManager implements vscode.Disposable {
 		const cleaner = new TerminalTextCleaner();
 		const append = (text: string) => {
 			command.output += text;
+			const id = command.id;
+			if (id && text) { this.notify(listener => listener.output?.(id, text)); }
 			if (command.output.length > OUTPUT_LIMIT) {
 				command.output = collapseProgress(command.output);
 				if (command.output.length > OUTPUT_LIMIT) {

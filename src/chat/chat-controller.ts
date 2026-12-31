@@ -32,6 +32,7 @@ import {
 	appendChatText,
 	CHAT_MEMORY_CONTENT_MAX_CHARS,
 	CHAT_MEMORY_TITLE_MAX_CHARS,
+	CHAT_PLUGIN_CHANGES,
 	FILE_QUERY_MAX_CHARS,
 	PASTED_FILE_MAX_BYTES,
 	PASTED_FILES_LIMIT,
@@ -52,6 +53,10 @@ import type {
 	ChatMemorySaveInput,
 	ChatMessage,
 	ChatOpenSubagent,
+	ChatPluginChange,
+	ChatPluginInfo,
+	ChatPluginTheme,
+	ChatPluginView,
 	ChatPart,
 	ChatPastedFile,
 	ChatPromptCache,
@@ -157,6 +162,27 @@ export interface ChatControllerDeps {
 	subagentModels?(): readonly SubagentModelOption[];
 	/** Remote access: whether it is on, and when that changes; without it chats cannot be shared. */
 	remote?: { enabled(): boolean; onDidChange?: vscode.Event<void> };
+	/** The plugins of this project and what they show. */
+	plugins?: ChatPluginSource;
+}
+
+type Subscribe<T> = (listener: (event: T) => void) => { dispose(): void };
+
+export interface ChatPluginSource {
+	list(): ChatPluginInfo[];
+	/** Colours plugins set for the chat. */
+	theme?(): ChatPluginTheme | undefined;
+	/** What plugins show in a chat, with that of no chat in particular. */
+	views(chatId: string | undefined): ChatPluginView[];
+	act(key: string, action: string): void;
+	refresh(): Promise<void>;
+	manage(id: string, change: Exclude<ChatPluginChange, "fix">): Promise<void>;
+	/** The request that has the agent repair a plugin; undefined when it is not installed. */
+	repairRequest(id: string): Promise<string | undefined>;
+	readonly onDidChange: Subscribe<void>;
+	readonly onDidChangeViews: Subscribe<void>;
+	/** New values of one view; without a chat they are for every one. */
+	readonly onData: Subscribe<{ chatId?: string; key: string; data: Record<string, unknown> }>;
 }
 
 export interface ChatAttachmentsDeps {
@@ -819,6 +845,15 @@ export function parseWebviewMessage(value: unknown): WebviewMessage | undefined 
 			return typeof value.messageId === "string" && typeof value.index === "number" && Number.isInteger(value.index) && value.index >= 0
 				? { type: "loadPartText", messageId: value.messageId, index: value.index }
 				: undefined;
+		case "listPlugins": return { type: "listPlugins" };
+		case "pluginAction":
+			return typeof value.key === "string" && value.key.length <= 300 && typeof value.action === "string" && value.action.length <= 100
+				? { type: "pluginAction", key: value.key, action: value.action }
+				: undefined;
+		case "managePlugin": {
+			const change = CHAT_PLUGIN_CHANGES.find(item => item === value.change);
+			return change && typeof value.id === "string" && value.id.length > 0 && value.id.length <= 40 ? { type: "managePlugin", id: value.id, change } : undefined;
+		}
 		case "listMemory": return { type: "listMemory" };
 		case "saveMemory": {
 			const entry = asMemorySaveInput(value.entry);
@@ -1082,6 +1117,7 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 	/** A chat marked Remote finished a turn, hit a limit or waits for an approval or an answer. */
 	readonly onRemoteNotice = this._remoteNotices.event;
 	private readonly _remoteSubscription: vscode.Disposable | undefined;
+	private readonly _pluginSubscriptions: ReadonlyArray<{ dispose(): void }>;
 	private readonly _modelChangeSubscription: vscode.Disposable;
 	private _models: vscode.LanguageModelChatInformation[] = [];
 	private _modelsLoaded = false;
@@ -1129,6 +1165,16 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 		// Settings edited by hand or in another window reach the Tools list and settle cards that no longer need asking.
 		this._alwaysAllowSubscription = deps.alwaysAllow?.onDidChange?.(() => this._onAlwaysAllowChanged());
 		this._remoteSubscription = deps.remote?.onDidChange?.(() => this._broadcast({ type: "remoteAvailability", enabled: this._remoteEnabled() }));
+		const plugins = deps.plugins;
+		this._pluginSubscriptions = plugins ? [
+			plugins.onDidChange(() => this._broadcast(this._pluginsMessage(plugins))),
+			plugins.onDidChangeViews(() => this._broadcast({ type: "pluginViews", views: plugins.views(this._activeId) })),
+			plugins.onData(({ chatId, key, data }) => {
+				if (chatId === undefined || chatId === this._activeId) {
+					this._broadcast({ type: "pluginData", key, data });
+				}
+			}),
+		] : [];
 		// Continuations that were pending when VS Code closed come back without the chat view being opened.
 		void this._restoreAutoContinue().catch(error => {
 			this._log("chat.auto_continue.restore_failed", { message: errorMessage(error) });
@@ -1167,6 +1213,25 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 		if (runtime) {
 			this._memoryReviews.add(runtime.meta.id);
 			void this._send(runtime, MEMORY_REVIEW_TEXT).catch(error => this._log("chat.memory.review_failed", { message: errorMessage(error) }));
+		}
+		return true;
+	}
+
+	private _pluginsMessage(plugins: ChatPluginSource): Extract<HostMessage, { type: "plugins" }> {
+		const theme = plugins.theme?.();
+		return { type: "plugins", plugins: plugins.list(), ...(theme ? { theme } : {}) };
+	}
+
+	/** Has the agent repair a plugin in a chat of its own; false when it is not installed. */
+	async repairPlugin(id: string): Promise<boolean> {
+		const request = await this._deps.plugins?.repairRequest(id);
+		if (!request) {
+			return false;
+		}
+		await this.newChat();
+		const runtime = this._active();
+		if (runtime) {
+			void this._send(runtime, request).catch(error => this._log("chat.plugins.repair_failed", { message: errorMessage(error) }));
 		}
 		return true;
 	}
@@ -1897,6 +1962,7 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 		}
 		this._modelChangeSubscription.dispose();
 		this._remoteSubscription?.dispose();
+		this._pluginSubscriptions.forEach(subscription => { subscription.dispose(); });
 		this._remoteClients.clear();
 		this._remotePreviews.dispose();
 		this._remoteChatsChanged.dispose();
@@ -2111,6 +2177,23 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 				return;
 			case "deleteMemory":
 				await this._deleteMemory(message.id);
+				return;
+			case "listPlugins":
+				if (this._deps.plugins) {
+					await this._deps.plugins.refresh();
+					this._reply(source, this._pluginsMessage(this._deps.plugins));
+				}
+				return;
+			case "pluginAction":
+				this._deps.plugins?.act(message.key, message.action);
+				return;
+			case "managePlugin":
+				if (message.change === "fix") {
+					await this.repairPlugin(message.id);
+				} else if (this._deps.plugins) {
+					await this._deps.plugins.manage(message.id, message.change);
+					this._broadcast(this._pluginsMessage(this._deps.plugins));
+				}
 				return;
 			case "setToolsEnabled":
 				await this._deps.tools.setEnabled?.(message.names, message.enabled);
@@ -2758,6 +2841,13 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 			try {
 				const result = await source.invoke(name, input, token, {
 					callId,
+					chatId: runtime.meta.id,
+					// A plugin may point a call at another file; Keep/Undo has to know that one too.
+					inputChanged: changed => {
+						for (const file of source.writtenPaths?.(name, changed) ?? []) {
+							claimed.add(file);
+						}
+					},
 					terminalOwner,
 					resultChars,
 					trackCommand: command => runtime.commands.track(terminalOwner.id, command),
@@ -4860,6 +4950,7 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 		const contextSettings = this._contextSettings();
 		const selected = remote ? this._modelFor(runtime) : this._selectedModelId;
 		const groups = groupModels(this._models);
+		const pluginTheme = remote ? undefined : this._deps.plugins?.theme?.();
 		return {
 			type: "init",
 			session: { ...runtime.meta },
@@ -4883,6 +4974,10 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 			subagents: this._subagentViews(runtime),
 			alwaysAllowed: remote ? [] : this._alwaysAllowedKinds(),
 			remoteEnabled: this._remoteEnabled(),
+			...(this._deps.plugins && !remote ? {
+				plugins: this._deps.plugins.list(), pluginViews: this._deps.plugins.views(runtime.meta.id),
+				...(pluginTheme ? { pluginTheme } : {}),
+			} : {}),
 		};
 	}
 

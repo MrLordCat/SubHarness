@@ -27,14 +27,17 @@ import { KeepAwake } from "../keep-awake";
 import { createChatMemorySource } from "./memory-context";
 import { chatImageFileName } from "./image-file";
 import { createChatMemoryStore } from "./memory-store";
+import { createChatPluginSource, pluginAgentTools } from "./plugins";
 import { ChatPromptSource } from "./prompt/instructions";
+import { PluginManager } from "../plugins/manager";
+import { PluginStore } from "../plugins/store";
 import { compileCommandLockRules, ResourceLocks } from "./resource-lock";
 import { ChatSessionStore } from "./session-store";
 import { createChatToolSource } from "./tool-executor";
 import { collectWorkState } from "./work-state";
 import { ChatToolCatalog } from "./tools/catalog";
 import { availableSubagentModelProfiles, blockedSubagentModel, subagentStandIn, unavailableSubagentModelProfiles, type SubagentModelProfile } from "../subagent-guidance";
-import type { SubagentModelOption, UnavailableSubagentModel } from "./tools/types";
+import type { ChatTool, SubagentModelOption, UnavailableSubagentModel } from "./tools/types";
 
 function subagentModelOptions(): SubagentModelOption[] {
 	return availableSubagentModelProfiles().map(profile => ({ id: profile.id, label: profile.label, useWhen: profile.useWhen }));
@@ -69,6 +72,7 @@ import { createSymbolTools } from "./tools/symbol-tools";
 import { configuredDangerousCommandRules } from "./tools/danger";
 import { createChatTerminalTools } from "./tools/terminal-tools";
 import { createCheckTool } from "./tools/check-tools";
+import { createPluginTool } from "./tools/plugin-tool";
 import { createToolAccessTools } from "./tools/tool-access-tools";
 import { createWebTools } from "./tools/web-tools";
 
@@ -254,10 +258,19 @@ export function registerChatWindow(context: vscode.ExtensionContext, deps: ChatW
 		clearInput: terminal => shellClearInputSequence(terminal.state?.shell ?? vscode.env.shell),
 		...(ripgrepConfig ? { env: { RIPGREP_CONFIG_PATH: ripgrepConfig } } : {}),
 	});
+	const pluginStore = new PluginStore();
+	const plugins = new PluginManager({
+		store: pluginStore,
+		runner: vscode.Uri.joinPath(context.extensionUri, "out", "plugins", "runner.js").fsPath,
+		version: String(context.extension.packageJSON.version),
+		folders,
+		log: deps.log,
+		toolNames: () => builtinNames,
+	});
+	context.subscriptions.push(terminals.onCommand(plugins.terminals), { dispose: () => { void plugins.dispose(); } });
 	const resourceLocks = new ResourceLocks({ project: () => vscode.workspace.name ?? "no folder", log: deps.log });
 	const reportInvalidRule = (pattern: string, error: string) => deps.log?.("chat.dangerous_rule_invalid", { pattern, error });
-	const catalog = new ChatToolCatalog({
-		builtins: [
+	const builtins: ChatTool[] = [
 			...createCoreTools(),
 			...createWebTools(),
 			...createSymbolTools(),
@@ -282,10 +295,15 @@ export function registerChatWindow(context: vscode.ExtensionContext, deps: ChatW
 			}),
 			createWaitSubagentsTool({ models: subagentModelOptions }),
 			createCloseSubagentTool({ models: subagentModelOptions }),
+			createPluginTool({
+				manager: plugins,
+				guide: async () => new TextDecoder().decode(await vscode.workspace.fs.readFile(vscode.Uri.joinPath(context.extensionUri, "docs", "PLUGINS.md"))),
+				projectFolder: () => folders()[0]?.fsPath,
+			}),
 			createRemoteProjectsTool({ enabled: () => remoteSetting.enabled(), describe: (project, options): Promise<string> => remote.describeProjects(project, options) }),
-		],
-		state: context.globalState,
-	});
+	];
+	const builtinNames: ReadonlySet<string> = new Set(builtins.map(tool => tool.name));
+	const catalog = new ChatToolCatalog({ builtins, extra: () => pluginAgentTools(plugins), state: context.globalState });
 	const attachments = new ChatAttachmentSource({ log: deps.log, pasteDir: vscode.Uri.file(path.join(storage, "chat-attachments")) });
 	const contextSettings = createChatContextSettingsSource();
 	const alwaysAllow = createAlwaysAllowStore();
@@ -339,7 +357,7 @@ export function registerChatWindow(context: vscode.ExtensionContext, deps: ChatW
 		backend: deps.composite,
 		onDidChangeModels: deps.composite.onDidChangeLanguageModelChatInformation ?? NEVER_FIRES,
 		store: sessionStore,
-		tools: createChatToolSource(catalog),
+		tools: createChatToolSource(catalog, plugins),
 		state: context.workspaceState,
 		globalState: context.globalState,
 		log,
@@ -390,7 +408,7 @@ export function registerChatWindow(context: vscode.ExtensionContext, deps: ChatW
 			await vscode.workspace.fs.writeFile(target, new TextEncoder().encode(content));
 			return target.fsPath;
 		},
-		prompt: new ChatPromptSource({ folders, memoryEnabled }),
+		prompt: new ChatPromptSource({ folders, memoryEnabled, plugins: () => plugins.instructions() }),
 		attachments,
 		memory,
 		memoryStore,
@@ -402,6 +420,16 @@ export function registerChatWindow(context: vscode.ExtensionContext, deps: ChatW
 		subagentModels: subagentModelOptions,
 		memoryReviewModel: () => String(vscode.workspace.getConfiguration(CONFIG_SECTION).get("memoryReviewModel", "") ?? ""),
 		remote: remoteSetting,
+		plugins: createChatPluginSource(plugins, async id => {
+			const record = (await pluginStore.read()).get(id);
+			return record ? pluginStore.folderOf(id, record) : undefined;
+		}, {
+			openLog: async id => {
+				const text = await plugins.readLog(id, 200_000);
+				await vscode.window.showTextDocument(await vscode.workspace.openTextDocument({ content: text || "The plugin has printed nothing.", language: "log" }), { preview: true });
+			},
+			showError: message => { void vscode.window.showErrorMessage(`SubHarness plugin ${message}`); },
+		}),
 		// The service exists once the controller does; calls come only from chat turns, later.
 		remoteTasks: {
 			run: (request, hooks, token): Promise<string> => remote.tasks.run(request, hooks, token),
@@ -445,6 +473,16 @@ export function registerChatWindow(context: vscode.ExtensionContext, deps: ChatW
 		await Promise.resolve(vscode.commands.executeCommand("llamacpp.chat.focus")).catch(() => undefined);
 	};
 	void revealChatOnce(context.globalState);
+	context.subscriptions.push(plugins.onFault(({ id, name, message }) => {
+		const fix = "Fix with the Agent";
+		void vscode.window.showWarningMessage(`The SubHarness plugin "${name}" was turned off after an error; the chat works without it. ${message.split("\n", 1)[0].slice(0, 200)}`, fix).then(async choice => {
+			if (choice === fix) {
+				await focusChat();
+				await controller.repairPlugin(id);
+			}
+		});
+	}));
+	void plugins.start().catch(error => log("plugins.start_failed", { message: error instanceof Error ? error.message : String(error) }));
 	// The project's chat and all models are ready before the chat view is opened for the first time.
 	const preload = setTimeout(() => {
 		const started = Date.now();

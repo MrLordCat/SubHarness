@@ -94,6 +94,8 @@ export interface ChatTrackedCommand {
 export interface ChatToolInvokeContext {
 	/** Whose terminals the terminal tools use: the chat or one subagent run. */
 	terminalOwner?: { id: string; label: string };
+	/** The chat the call belongs to, also for a subagent's call. */
+	chatId?: string;
 	callId?: string;
 	/**
 	 * Characters of one result the model's provider forwards uncut (Claude 16k, Codex 12k, HTTP 24k by default).
@@ -168,4 +170,5 @@ export const CHAT_TOOL_GROUPS = {
 	planning: "planning",
 	agents: "agents",
 	bridge: "bridge",
+	plugins: "plugins",
 } as const;

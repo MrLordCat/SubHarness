@@ -35,6 +35,13 @@ if (widths?.some(width => !Number.isInteger(width) || width <= 0)) {
  * with it Edge may repeat parts of a wide clip.
  */
 const SCENARIOS = [
+	{ name: "plugins-dark", width: 420, height: 900, params: { count: "8" }, actions: [{ click: ".plugins-trigger" }, { wait: 200 }, { click: '.plugins-entry[data-state="failed"] .plugins-row-button' }, { wait: 300 }] },
+	{ name: "plugins-320", width: 320, height: 800, params: { count: "8" }, actions: [{ click: ".plugins-trigger" }, { wait: 300 }] },
+	{ name: "plugins-light", width: 420, height: 900, params: { count: "8", theme: "light" }, actions: [{ click: ".plugins-trigger" }, { wait: 200 }, { click: '.plugins-entry[data-state="running"] .plugins-row-button' }, { wait: 300 }] },
+	{ name: "plugin-theme-dark", width: 420, height: 900, params: { plugins: "1", plugintheme: "1", count: "8" }, actions: [{ scrollTop: 100000 }, { wait: 300 }] },
+	{ name: "plugin-theme-light", width: 420, height: 900, params: { theme: "light", plugins: "1", plugintheme: "1", count: "8" }, actions: [{ click: ".plugins-trigger" }, { wait: 200 }, { click: '.plugins-entry[data-state="running"] .plugins-row-button' }, { wait: 300 }] },
+	{ name: "plugin-view-dark", width: 420, height: 900, params: { plugins: "1", count: "8" }, actions: [{ scrollTop: 100000 }, { wait: 300 }] },
+
 	{ name: "subagents-panel-dark", width: 420, height: 900, params: { count: "8", subagents: "1" } },
 	{ name: "subagents-panel-320", width: 320, height: 800, params: { count: "8", subagents: "1" } },
 	{ name: "subagents-panel-light", width: 420, height: 900, params: { theme: "light", count: "8", subagents: "1" } },

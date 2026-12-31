@@ -275,6 +275,35 @@ suite("chat tool policy", () => {
 		assert.deepStrictEqual(owners, ["owner-a", "owner-a", "owner-a", "owner-a"]);
 	});
 
+	test("run_in_terminal passes chatId and callId as origin for the main agent only", async () => {
+		const runs: CocoTerminalRunInput[] = [];
+		const snapshot: CocoTerminalSnapshot = { terminalId: "term", terminalName: "Chat", state: "completed", output: "", truncated: false };
+		const run = createChatTerminalTools({
+			manager: {
+				run: async input => { runs.push(input); return snapshot; },
+				read: async () => snapshot,
+				send: () => snapshot,
+				kill: () => snapshot,
+			},
+			rules: () => RULES, isTrusted: () => true,
+		}).find(tool => tool.name === "run_in_terminal");
+		assert.ok(run);
+		const main = { chatId: "chat-1", callId: "call-1", runSubagent: async () => "" };
+		await run.invoke({ command: "main" }, token(), main);
+		await run.invoke({ command: "subagent" }, token(), { chatId: "chat-1", callId: "call-2" });
+		await run.invoke({ command: "no chat" }, token(), { callId: "call-3", runSubagent: async () => "" });
+		await run.invoke({ command: "no context" }, token());
+		assert.deepStrictEqual(runs.map(item => item.origin), [
+			{ chatId: "chat-1", callId: "call-1" },
+			{ chatId: "chat-1" },
+			undefined,
+			undefined,
+		]);
+		assert.strictEqual("callId" in runs[1].origin!, false);
+		assert.strictEqual("origin" in runs[2], false);
+		assert.strictEqual("origin" in runs[3], false);
+	});
+
 	test("terminal results mark truncated and empty output and name the limit used", async () => {
 		const calls: TerminalCall[] = [];
 		const truncated: CocoTerminalSnapshot = {

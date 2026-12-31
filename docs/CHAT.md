@@ -736,6 +736,46 @@ note that the answer was interrupted, and **Retry**, which continues it the
 same way. Files changed by an interrupted turn are not listed for Keep/Undo;
 the changes panel says so.
 
+## Plugins
+
+A plugin shows something live in the chat: the speed and context of a model
+server the agent started, the progress of a long job, the state of a terminal.
+Ask the agent for one, in any project: "show the metrics of my llama.cpp server
+in the chat". It reads the [plugin guide](PLUGINS.md) with the `plugins` tool,
+writes the files, tests them and installs the plugin. Nothing is reloaded, and
+a command that already runs is picked up.
+
+A plugin can also change how the chat works. It can repair a command before it
+runs, change a result, give the agent a tool or instructions, or set the chat's
+colours. The row of the plugin in the list says which of these it does, and a
+call or result it changed names it. A changed command is checked by the rules
+for dangerous commands after the change, so the approval card shows what will
+really run.
+
+What a plugin shows stands at the end of the newest answer, under the row of
+its command, or above the input; the plugin decides which. When the command
+ends, a line such as "stopped after 12 min, fastest 41.8 tok/s" can stay under
+its row until the window is reloaded.
+
+The plug button at the top of the chat, or `/plugins`, opens the list: active
+plugins, inactive ones, and those found in `.subharness/plugins` of the project
+but not installed on this computer. A row opens to its description, its log,
+an update from the project folder, the version before, and **Remove**. A plugin
+is installed for one project or for all projects on this computer, in
+`~/.subharness/plugins`; every VS Code window follows a change within seconds.
+
+SubHarness watches its plugins. The first error nobody caught, a hang or a
+plugin that does not start turns it off in every window; its view goes, the chat
+works as without it, and a warning says so. **Fix with the agent** opens a new
+chat that gets the error and the files. An update that does not start is not
+installed, and the version before stays active.
+
+A plugin's layout has no script and loads nothing, so it cannot reach the chat,
+an approval or the keys of a device. Its code, though, runs as a Node process
+with your rights, like a command the agent runs, and the agent installs plugins
+without asking. A plugin that only came with a repository never runs: someone
+has to install it here.
+
 ## Commands
 
 | Command | Where |
@@ -794,4 +834,7 @@ If the harness is missing, it prints the build command and exits with code 1.
 `node src/test/chat-selection-browser.mjs` selects text in a rendered answer
 with the mouse, presses Ctrl+C in headless Edge or Chrome and checks what is
 copied. Run it after a change to tables or to copying; `npm test` has no
-browser page and does not cover it.
+browser page and does not cover it. `node src/test/plugin-view-browser.mjs`
+draws plugin layouts under the content policies of the chat and of the Remote
+page, among them a hostile one; run it after a change to
+`plugin-template.ts`, `layout-rules.ts` or one of the policies.

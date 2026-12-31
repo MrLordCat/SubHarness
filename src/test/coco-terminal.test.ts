@@ -3,7 +3,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import * as vscode from "vscode";
-import { CLEAR_INPUT_SETTLE_MS, CocoTerminalManager, collapseProgress, directoryForCd, looksLikeInputPrompt, POWERSHELL_PREPARE_COMMAND, POWERSHELL_UTF8_COMMAND, shellClearInputSequence, shellPrepareCommand, TERMINAL_RG_MAX_COLUMNS, writeTerminalRipgrepConfig, type CocoTerminalHost, type CocoTerminalRunInput, type CocoTerminalSnapshot } from "../coco/terminal-manager";
+import { CLEAR_INPUT_SETTLE_MS, CocoTerminalManager, collapseProgress, directoryForCd, looksLikeInputPrompt, POWERSHELL_PREPARE_COMMAND, POWERSHELL_UTF8_COMMAND, shellClearInputSequence, shellPrepareCommand, TERMINAL_RG_MAX_COLUMNS, writeTerminalRipgrepConfig, type CocoTerminalHost, type CocoTerminalRunInput, type CocoTerminalSnapshot, type TerminalCommand } from "../coco/terminal-manager";
 import { createChatTerminalTools, formatTerminalSnapshot } from "../chat/tools/terminal-tools";
 import { compileCommandLockRules, ResourceBusyError, ResourceLocks } from "../chat/resource-lock";
 import type { ChatTrackedCommand } from "../chat/tools/types";
@@ -101,6 +101,32 @@ suite("Terminal output helpers", () => {
 		assert.strictEqual(collapseProgress("a\na\na\nb\nb\n"), "a\n… (repeated 3 times)\nb\nb\n");
 	});
 });
+
+async function waitUntil(condition: () => boolean, message: string): Promise<void> {
+	for (let attempt = 0; attempt < 300 && !condition(); attempt++) {
+		await new Promise<void>(resolve => setTimeout(resolve, 10));
+	}
+	assert.ok(condition(), message);
+}
+
+interface RecordedCommands {
+	started: TerminalCommand[];
+	outputs: Array<{ id: string; text: string }>;
+	ended: Array<{ id: string; end: { exitCode?: number; durationMs: number } }>;
+	subscription: vscode.Disposable;
+}
+
+function recordCommands(manager: CocoTerminalManager): RecordedCommands {
+	const started: TerminalCommand[] = [];
+	const outputs: Array<{ id: string; text: string }> = [];
+	const ended: Array<{ id: string; end: { exitCode?: number; durationMs: number } }> = [];
+	const subscription = manager.onCommand({
+		started: command => { started.push(command); },
+		output: (id, text) => { outputs.push({ id, text }); },
+		ended: (id, end) => { ended.push({ id, end }); },
+	});
+	return { started, outputs, ended, subscription };
+}
 
 suite("Coco interactive terminals", () => {
 	let host: TerminalHost, manager: CocoTerminalManager, source: vscode.CancellationTokenSource;
@@ -1012,6 +1038,254 @@ suite("Coco interactive terminals", () => {
 			assert.ok(bridge.clientTools.some(tool => String(tool.description).includes("cocoRunInTerminal")));
 			assert.ok(!bridge.clientTools.some(tool => /VS Code Chat tool powershell\./.test(String(tool.description))));
 		} finally { bridge.dispose(); }
+	});
+
+	test("onCommand announces each command once with its origin, output and end", async () => {
+		manager.dispose();
+		let now = 1_000;
+		manager = new CocoTerminalManager(host, 20, undefined, "Chat", { now: () => now });
+		const events = recordCommands(manager);
+		try {
+			const running = await manager.run({ command: "echo hi", origin: { chatId: "chat-1", callId: "call-2" }, timeoutMs: 0 }, source.token);
+			await host.next(1);
+			assert.strictEqual(events.started.length, 1);
+			const started = events.started[0];
+			assert.ok(started.id.length > 0);
+			assert.strictEqual(started.command, "echo hi");
+			assert.strictEqual(started.terminalName, running.terminalName);
+			assert.match(started.terminalName, /^Chat \d+$/);
+			assert.strictEqual(started.startedAt, 1_000);
+			assert.deepStrictEqual(started.origin, { chatId: "chat-1", callId: "call-2" });
+			host.commands[0].push("0123456789");
+			await waitUntil(() => events.outputs.length === 1, "output event");
+			assert.deepStrictEqual(events.outputs, [{ id: started.id, text: "0123456789" }]);
+			assert.strictEqual(started.output(4), "6789");
+			assert.strictEqual(started.output(50), "0123456789");
+			now = 1_750;
+			host.complete(0, 3);
+			await manager.read(running.terminalId, 500);
+			await waitUntil(() => events.ended.length === 1, "ended event");
+			assert.deepStrictEqual(events.ended, [{ id: started.id, end: { exitCode: 3, durationMs: 750 } }]);
+			const second = await manager.run({ command: "second", terminalId: running.terminalId, timeoutMs: 0 }, source.token);
+			await host.next(2);
+			assert.strictEqual(events.started.length, 2);
+			assert.strictEqual(events.started[1].command, "second");
+			assert.notStrictEqual(events.started[1].id, started.id);
+			assert.strictEqual(events.started[1].origin, undefined);
+			host.complete(1, 0);
+			await manager.read(second.terminalId, 500);
+			await waitUntil(() => events.ended.length === 2, "second ended event");
+			assert.deepStrictEqual(events.ended[1], { id: events.started[1].id, end: { exitCode: 0, durationMs: 0 } });
+		} finally {
+			events.subscription.dispose();
+		}
+	});
+
+	test("onCommand does not announce the preparation command or the cd before a command", async () => {
+		const firstDir = temporaryDirectory("coco-events-a-"), secondDir = temporaryDirectory("coco-events-b-");
+		manager.dispose();
+		manager = new CocoTerminalManager(host, 20, undefined, "Chat", { prepareCommand: () => "prepare" });
+		const events = recordCommands(manager);
+		try {
+			const first = manager.run({ command: "first", cwd: firstDir, timeoutMs: 0 }, source.token);
+			await host.next(1);
+			host.commands[0].push("prepare output");
+			await new Promise<void>(resolve => setImmediate(resolve));
+			assert.strictEqual(events.started.length, 0, "the preparation command was announced");
+			assert.strictEqual(events.outputs.length, 0, "preparation output reached the listeners");
+			host.complete(0);
+			await host.next(2);
+			const firstSnapshot = await first;
+			assert.strictEqual(events.started.length, 1);
+			assert.strictEqual(events.started[0].command, "first");
+			host.commands[1].push("first output");
+			await waitUntil(() => events.outputs.length === 1, "first output");
+			assert.deepStrictEqual(events.outputs[0], { id: events.started[0].id, text: "first output" });
+			host.complete(1, 0);
+			await waitUntil(() => events.ended.length === 1, "first ended");
+			const second = manager.run({ command: "second", cwd: secondDir, timeoutMs: 0 }, source.token);
+			await host.next(3);
+			assert.deepStrictEqual(host.terminals[0].calls, ["prepare", "first", `cd "${secondDir}"`]);
+			assert.strictEqual(events.started.length, 1, "the cd was announced");
+			host.complete(2);
+			await host.next(4);
+			const secondSnapshot = await second;
+			await waitUntil(() => events.started.length === 2, "second command announced");
+			assert.strictEqual(events.started[1].command, "second");
+			assert.strictEqual(secondSnapshot.terminalId, firstSnapshot.terminalId, "the command reused the terminal");
+			host.commands[3].push("second output");
+			await waitUntil(() => events.outputs.length === 2, "second output");
+			assert.deepStrictEqual(events.outputs[1], { id: events.started[1].id, text: "second output" });
+			host.complete(3, 0);
+			await waitUntil(() => events.ended.length === 2, "second ended");
+			assert.deepStrictEqual(events.started.map(command => command.command), ["first", "second"]);
+			assert.deepStrictEqual(host.terminals[0].calls, ["prepare", "first", `cd "${secondDir}"`, "second"]);
+		} finally {
+			events.subscription.dispose();
+		}
+	});
+
+	test("onCommand output chunks are cleaned of control sequences and split escapes", async () => {
+		const events = recordCommands(manager);
+		try {
+			const running = await manager.run({ command: "colored", timeoutMs: 0 }, source.token);
+			await host.next(1);
+			assert.strictEqual(events.started.length, 1);
+			host.commands[0].push("\u001b[31mred\u001b[0m ");
+			await waitUntil(() => events.outputs.length === 1, "first chunk");
+			assert.deepStrictEqual(events.outputs[0], { id: events.started[0].id, text: "red " });
+			host.commands[0].push("\u001b[3");
+			await new Promise<void>(resolve => setTimeout(resolve, 20));
+			assert.strictEqual(events.outputs.length, 1, "an unfinished escape was reported as output");
+			host.commands[0].push("2mgreen");
+			await waitUntil(() => events.outputs.length === 2, "second chunk");
+			assert.deepStrictEqual(events.outputs[1], { id: events.started[0].id, text: "green" });
+			assert.strictEqual(events.started[0].output(4), "reen");
+			assert.strictEqual(events.started[0].output(100), "red green");
+			host.complete(0, 0);
+			await manager.read(running.terminalId, 500);
+			await waitUntil(() => events.ended.length === 1, "ended");
+		} finally {
+			events.subscription.dispose();
+		}
+	});
+
+	test("interrupt sends Ctrl+C while the command runs and nothing after its end", async () => {
+		const events = recordCommands(manager);
+		try {
+			const first = await manager.run({ command: "first", timeoutMs: 0 }, source.token);
+			await host.next(1);
+			events.started[0].interrupt();
+			assert.deepStrictEqual(host.terminals[0].input, [{ text: "\u0003", newLine: false }]);
+			host.complete(0, 0);
+			await manager.read(first.terminalId, 500);
+			await waitUntil(() => events.ended.length === 1, "first ended");
+			events.started[0].interrupt();
+			assert.strictEqual(host.terminals[0].input.length, 1, "Ctrl+C was sent after the command ended");
+			const second = await manager.run({ command: "second", terminalId: first.terminalId, timeoutMs: 0 }, source.token);
+			await host.next(2);
+			assert.strictEqual(events.started.length, 2);
+			events.started[0].interrupt();
+			assert.strictEqual(host.terminals[0].input.length, 1, "the old command interrupted its replacement");
+			events.started[1].interrupt();
+			assert.deepStrictEqual(host.terminals[0].input, [
+				{ text: "\u0003", newLine: false },
+				{ text: "\u0003", newLine: false },
+			]);
+			host.complete(1, 0);
+			await manager.read(second.terminalId, 500);
+			await waitUntil(() => events.ended.length === 2, "second ended");
+		} finally {
+			events.subscription.dispose();
+		}
+	});
+
+	test("ended carries exitCode and durationMs and closes without an exitCode", async () => {
+		manager.dispose();
+		let now = 1_000;
+		manager = new CocoTerminalManager(host, 20, undefined, "Chat", { now: () => now });
+		const events = recordCommands(manager);
+		try {
+			const first = await manager.run({ command: "first", timeoutMs: 0 }, source.token);
+			await host.next(1);
+			now = 2_400;
+			host.complete(0, 5);
+			await manager.read(first.terminalId, 500);
+			await waitUntil(() => events.ended.length === 1, "first ended");
+			assert.deepStrictEqual(events.ended[0], { id: events.started[0].id, end: { exitCode: 5, durationMs: 1_400 } });
+			const second = await manager.run({ command: "closing", newTerminal: true, timeoutMs: 0 }, source.token);
+			await host.next(2);
+			assert.strictEqual(events.started.length, 2);
+			now = 3_000;
+			host.terminals[1].terminal.dispose();
+			await waitUntil(() => events.ended.length === 2, "closed ended");
+			assert.strictEqual(events.ended[1].id, events.started[1].id);
+			assert.deepStrictEqual(events.ended[1].end, { durationMs: 600 });
+			assert.strictEqual("exitCode" in events.ended[1].end, false);
+			const closed = await manager.read(second.terminalId, 500);
+			assert.strictEqual(closed.state, "closed");
+			assert.strictEqual(closed.exitCode, undefined);
+			assert.strictEqual(closed.durationMs, 600);
+		} finally {
+			events.subscription.dispose();
+		}
+	});
+
+	test("a listener that throws does not break the run", async () => {
+		manager.dispose();
+		const now = 1_000;
+		const logs: Array<{ event: string; data: Record<string, unknown> }> = [];
+		manager = new CocoTerminalManager(host, 20, (event, data) => logs.push({ event, data }), "Chat", { now: () => now });
+		const bad = manager.onCommand({
+			started: () => { throw new Error("started boom"); },
+			output: () => { throw new Error("output boom"); },
+			ended: () => { throw new Error("ended boom"); },
+		});
+		const events = recordCommands(manager);
+		try {
+			const pending = manager.run({ command: "work", timeoutMs: 0 }, source.token);
+			await host.next(1);
+			host.commands[0].push("ok");
+			await waitUntil(() => events.outputs.length === 1, "good output");
+			host.complete(0, 0);
+			const running = await pending;
+			await manager.read(running.terminalId, 500);
+			await waitUntil(() => events.ended.length === 1, "good ended");
+			assert.strictEqual(events.started.length, 1);
+			assert.deepStrictEqual(events.outputs, [{ id: events.started[0].id, text: "ok" }]);
+			assert.deepStrictEqual(events.ended, [{ id: events.started[0].id, end: { exitCode: 0, durationMs: 0 } }]);
+			for (const message of ["started boom", "output boom", "ended boom"]) {
+				assert.ok(logs.some(entry => entry.event === "coco.terminal.listener_failed" && String(entry.data.message).includes(message)), message);
+			}
+		} finally {
+			events.subscription.dispose();
+			bad.dispose();
+		}
+	});
+
+	test("a disposed onCommand subscription hears nothing", async () => {
+		const events = recordCommands(manager);
+		events.subscription.dispose();
+		const running = await manager.run({ command: "quiet", timeoutMs: 0 }, source.token);
+		await host.next(1);
+		host.commands[0].push("out");
+		await new Promise<void>(resolve => setImmediate(resolve));
+		host.complete(0, 0);
+		await manager.read(running.terminalId, 500);
+		await new Promise<void>(resolve => setTimeout(resolve, 20));
+		assert.deepStrictEqual(events.started, []);
+		assert.deepStrictEqual(events.outputs, []);
+		assert.deepStrictEqual(events.ended, []);
+	});
+
+	test("dispose stops command events", async () => {
+		const events = recordCommands(manager);
+		const running = await manager.run({ command: "work", timeoutMs: 0 }, source.token);
+		await host.next(1);
+		assert.strictEqual(events.started.length, 1);
+		host.commands[0].push("partial");
+		await waitUntil(() => events.outputs.length === 1, "output before dispose");
+		manager.dispose();
+		await new Promise<void>(resolve => setTimeout(resolve, 20));
+		assert.deepStrictEqual(events.ended, [], "a listener heard the end after dispose");
+		assert.strictEqual(manager.whenFinished(running.terminalId), undefined);
+	});
+
+	test("command.output(0) returns no characters", async () => {
+		const events = recordCommands(manager);
+		try {
+			const running = await manager.run({ command: "work", timeoutMs: 0 }, source.token);
+			await host.next(1);
+			host.commands[0].push("abcdef");
+			await waitUntil(() => events.outputs.length === 1, "output");
+			assert.strictEqual(events.started[0].output(3), "def");
+			assert.strictEqual(events.started[0].output(0), "");
+			host.complete(0, 0);
+			await manager.read(running.terminalId, 500);
+			await waitUntil(() => events.ended.length === 1, "ended");
+		} finally {
+			events.subscription.dispose();
+		}
 	});
 });
 

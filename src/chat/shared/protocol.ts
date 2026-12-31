@@ -547,6 +547,50 @@ export interface ChatApprovalRequest {
 /** Composer that requested an attachment; omitted for host-initiated additions. */
 export type ChatAttachmentTarget = "draft" | "edit";
 
+/**
+ * running: its process works now; ready: it is on and waits for a command it knows; off: turned off by the user;
+ * failed: SubHarness turned it off after an error; available: found in the project folder, not installed.
+ */
+export type ChatPluginState = "running" | "ready" | "off" | "failed" | "available";
+
+export interface ChatPluginInfo {
+	id: string;
+	name: string;
+	version: string;
+	description?: string;
+	state: ChatPluginState;
+	/** Installed for every project on this computer, or for this one. */
+	scope: "all" | "project";
+	/** Why it was turned off, or cannot be installed. */
+	problem?: string;
+	problemAt?: number;
+	/** The version before, kept for a way back. */
+	previous?: string;
+	/** A newer version in the project folder. */
+	update?: string;
+	/** What it changes in the chat, such as "changes calls of run_in_terminal". */
+	effects?: string[];
+}
+
+/** CSS variables plugins set for the chat; "dark" and "light" win over "all". */
+export type ChatPluginTheme = Partial<Record<"all" | "dark" | "light", Record<string, string>>>;
+
+/** Something a plugin shows. Its layout is drawn by plugin-template.ts, which runs and loads nothing of it. */
+export interface ChatPluginView {
+	key: string;
+	pluginId: string;
+	name: string;
+	/** "answer": at the end of the newest answer; "command": under its command's row; "strip": above the input. */
+	place: "answer" | "command" | "strip";
+	/** The call that started its command, when that is a row of this chat. */
+	callId?: string;
+	layout: { html: string; css?: string };
+	/** Absent until the plugin sent its first values. */
+	data?: Record<string, unknown>;
+	/** The view was closed with this line, which stays under the command's row. */
+	summary?: string;
+}
+
 /** Host → webview. */
 export type HostMessage =
 	| {
@@ -571,7 +615,16 @@ export type HostMessage =
 		alwaysAllowed?: ChatApprovalKind[];
 		/** Remote access is on, so chats can be shared with other devices. */
 		remoteEnabled?: boolean;
+		/** Absent when the window offers no plugins. */
+		plugins?: ChatPluginInfo[];
+		pluginViews?: ChatPluginView[];
+		pluginTheme?: ChatPluginTheme;
 	}
+	| { type: "plugins"; plugins: ChatPluginInfo[]; theme?: ChatPluginTheme }
+	/** Everything plugins show in the open chat; sent when a view opens or closes. */
+	| { type: "pluginViews"; views: ChatPluginView[] }
+	/** New values of one view, a few times a second at most. */
+	| { type: "pluginData"; key: string; data: Record<string, unknown> }
 	| { type: "changes"; changes: ChatChangeSet }
 	/** Remote access was turned on or off. */
 	| { type: "remoteAvailability"; enabled: boolean }
@@ -698,7 +751,16 @@ export type WebviewMessage =
 	/** Asks for the shared memory visible in this project, e.g. when the panel opens. */
 	| { type: "listMemory" }
 	| { type: "saveMemory"; entry: ChatMemorySaveInput }
-	| { type: "deleteMemory"; id: string };
+	| { type: "deleteMemory"; id: string }
+	/** Asks for a fresh plugin list, e.g. when the panel opens. */
+	| { type: "listPlugins" }
+	/** A button of a plugin's layout was pressed. */
+	| { type: "pluginAction"; key: string; action: string }
+	| { type: "managePlugin"; id: string; change: ChatPluginChange };
+
+/** install takes the version in the project folder; fix hands the plugin's error to the agent. */
+export type ChatPluginChange = "enable" | "disable" | "install" | "rollback" | "remove" | "log" | "fix";
+export const CHAT_PLUGIN_CHANGES: readonly ChatPluginChange[] = ["enable", "disable", "install", "rollback", "remove", "log", "fix"];
 
 /** Tool results longer than this reach the webview as a preview; the full text is loaded on request. */
 export const WEBVIEW_TOOL_RESULT_PREVIEW_CHARS = 600;

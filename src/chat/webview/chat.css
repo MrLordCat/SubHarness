@@ -940,6 +940,44 @@ button.chat-image:focus-visible,
 	padding: 2px 4px 4px 18px;
 }
 
+.plugin-views {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+	min-width: 0;
+}
+
+.plugin-views-command {
+	margin: 4px 0 4px 11px;
+}
+
+.plugin-views-answer {
+	margin: 8px 0 4px;
+}
+
+.plugin-view-failure,
+.plugin-summary {
+	color: var(--vscode-descriptionForeground);
+	font-size: 11px;
+}
+
+.plugin-summary-name {
+	margin-right: 6px;
+	color: var(--vscode-foreground);
+}
+
+/*
+ * What a plugin draws stays inside this box: layout containment makes it the origin of fixed positions, paint
+ * containment clips the rest, so a plugin cannot cover an approval or the input.
+ */
+.plugin-frame {
+	contain: layout paint style;
+	min-width: 0;
+	max-height: 420px;
+	overflow: hidden auto;
+	font-size: 12px;
+}
+
 .tool-row-label {
 	margin-top: 2px;
 	color: var(--vscode-descriptionForeground);
@@ -4150,6 +4188,252 @@ button.chat-image:focus-visible,
 .memory-save:disabled {
 	opacity: 0.5;
 	cursor: default;
+}
+
+
+.plugins {
+	position: relative;
+	display: flex;
+	flex: 0 0 auto;
+	margin-left: auto;
+}
+
+.chat-header > .plugins + .memory {
+	margin-left: 0;
+}
+
+.plugins-trigger {
+	position: relative;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	width: 24px;
+	height: 24px;
+	padding: 0;
+	border: none;
+	border-radius: var(--aab-radius-m);
+	background: transparent;
+	color: var(--vscode-descriptionForeground);
+	cursor: pointer;
+}
+
+.plugins-trigger:hover {
+	background: var(--vscode-toolbar-hoverBackground, rgba(128, 128, 128, 0.2));
+	color: var(--vscode-foreground);
+}
+
+.plugins-error-dot {
+	position: absolute;
+	top: 2px;
+	right: 1px;
+	width: 6px;
+	height: 6px;
+	border-radius: 50%;
+	background: var(--aab-error-text);
+}
+
+.plugins-popup {
+	top: 100%;
+	bottom: auto;
+	left: auto;
+	right: 0;
+	width: min(420px, 100vw - 16px);
+	min-width: 0;
+	max-width: none;
+	max-height: 70vh;
+	margin-top: 4px;
+	margin-bottom: 0;
+	overflow-y: auto;
+	background: var(--vscode-editorWidget-background, var(--vscode-quickInput-background));
+}
+
+.plugins-group + .plugins-group {
+	margin-top: 6px;
+}
+
+.plugins-group-title {
+	margin: 2px 6px 4px;
+	color: var(--vscode-descriptionForeground);
+	font-size: 11px;
+	font-weight: 600;
+}
+
+.plugins-list {
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+	margin: 0;
+	padding: 0;
+	list-style: none;
+}
+
+.plugins-entry {
+	min-width: 0;
+	border-radius: var(--aab-radius-s);
+}
+
+.plugins-entry:hover {
+	background: var(--vscode-list-hoverBackground, #2a2d2e);
+}
+
+.plugins-row {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	min-width: 0;
+	padding-right: 6px;
+}
+
+.plugins-row-button {
+	display: flex;
+	flex: 1 1 auto;
+	flex-direction: column;
+	gap: 2px;
+	min-width: 0;
+	padding: 5px 6px;
+	border: none;
+	background: transparent;
+	color: inherit;
+	font: inherit;
+	text-align: left;
+	cursor: pointer;
+}
+
+.plugins-heading-line {
+	display: flex;
+	align-items: baseline;
+	gap: 6px;
+	width: 100%;
+	min-width: 0;
+}
+
+.plugins-name {
+	min-width: 0;
+	overflow: hidden;
+	font-weight: 500;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.plugins-version {
+	flex: 0 0 auto;
+	max-width: 35%;
+	min-width: 0;
+	overflow: hidden;
+	color: var(--vscode-descriptionForeground);
+	font-size: 11px;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.plugins-meta {
+	overflow: hidden;
+	color: var(--vscode-descriptionForeground);
+	font-size: 11px;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.plugins-meta-failed {
+	color: var(--aab-error-text);
+}
+
+.plugins-switch {
+	display: inline-flex;
+	align-items: center;
+	flex: 0 0 auto;
+	width: 30px;
+	height: 17px;
+	padding: 2px;
+	border: 1px solid var(--vscode-input-border, var(--vscode-descriptionForeground));
+	border-radius: 999px;
+	background: var(--vscode-input-background);
+	cursor: pointer;
+}
+
+.plugins-switch span {
+	width: 11px;
+	height: 11px;
+	border-radius: 50%;
+	background: var(--vscode-descriptionForeground);
+}
+
+.plugins-switch[aria-checked="true"] {
+	border-color: var(--vscode-button-background);
+	background: var(--vscode-button-background);
+}
+
+.plugins-switch[aria-checked="true"] span {
+	margin-left: auto;
+	background: var(--vscode-button-foreground);
+}
+
+.plugins-body {
+	padding: 0 6px 7px;
+}
+
+.plugins-description {
+	margin: 2px 0 7px;
+	color: var(--vscode-descriptionForeground);
+	font-size: 12px;
+	overflow-wrap: anywhere;
+}
+
+.plugins-problem {
+	max-height: 160px;
+	margin: 2px 0 7px;
+	padding: 6px;
+	overflow: auto;
+	border: 1px solid var(--vscode-input-border, var(--vscode-widget-border));
+	border-radius: var(--aab-radius-s);
+	background: var(--vscode-textCodeBlock-background, var(--vscode-editor-background));
+	font-family: var(--vscode-editor-font-family);
+	font-size: 11px;
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+}
+
+.plugins-actions {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: 6px;
+}
+
+.plugins-actions button {
+	max-width: 100%;
+	overflow-wrap: anywhere;
+}
+
+.plugins-primary {
+	padding: 3px 10px;
+	border: none;
+	border-radius: var(--aab-radius-s);
+	background: var(--vscode-button-background);
+	color: var(--vscode-button-foreground);
+	font-family: inherit;
+	font-size: 12px;
+	cursor: pointer;
+}
+
+.plugins-primary:hover:not(:disabled) {
+	background: var(--vscode-button-hoverBackground);
+}
+
+.plugins-row-button:disabled,
+.plugins-switch:disabled,
+.plugins-actions button:disabled {
+	opacity: 0.5;
+	cursor: default;
+}
+
+.plugins-trigger:focus-visible,
+.plugins-row-button:focus-visible,
+.plugins-switch:focus-visible,
+.plugins-actions button:focus-visible,
+.plugins-problem:focus-visible {
+	outline: 1px solid var(--vscode-focusBorder);
+	outline-offset: 1px;
 }
 
 .md-copy:focus-visible,

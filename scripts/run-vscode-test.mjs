@@ -8,7 +8,8 @@
 //   node scripts/run-vscode-test.mjs [vscode-test args...]   e.g. --grep "quick access"
 //   node scripts/run-vscode-test.mjs --restore-only          repairs the handler, runs nothing
 import { execFileSync } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -74,6 +75,8 @@ if (windows) {
 // The VS Code Electron binary can stand in for Node; without the flag the test instances it
 // starts open as VS Code instead of Node. The runner reads its arguments from process.argv.
 delete process.env.ELECTRON_RUN_AS_NODE;
+// The user's own plugins must not run in the test window.
+process.env.SUBHARNESS_PLUGINS_DIR ??= mkdtempSync(path.join(tmpdir(), "subharness-plugins-"));
 // The package exports no package.json, so its bin is taken from node_modules beside this script.
 const cli = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "node_modules", "@vscode", "test-cli", "out", "bin.mjs");
 await import(pathToFileURL(cli).href);

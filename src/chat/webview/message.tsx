@@ -11,6 +11,7 @@ import { Chevron, Icon, type IconName } from "./icons";
 import { Markdown } from "./markdown";
 import { useCopyFeedback } from "./clipboard";
 import { markdownToHtml, markdownToPlain } from "./markdown-lex";
+import { PluginFrames } from "./plugin-frames";
 import type { ChatStore } from "./store";
 import { chainSummary, foldedItems, groupParts, type ChainItem } from "./tool-chain";
 
@@ -177,6 +178,7 @@ function MessageView({ message, running, runDetail, modelLabel, editing, compact
 						) : null}
 					</div>
 				</div>
+				{isLast ? <PluginFrames views={store.pluginViews} place="answer" /> : null}
 				{running && isLast ? <WorkingRow detail={runDetail} since={message.createdAt} /> : null}
 			</>
 		);
@@ -288,6 +290,7 @@ function MessageView({ message, running, runDetail, modelLabel, editing, compact
 							return null;
 					}
 				})}
+				{isLast ? <PluginFrames views={store.pluginViews} place="answer" /> : null}
 				{running && isLast ? <WorkingRow detail={runDetail} since={message.createdAt} /> : null}
 				{!(running && isLast) && message.parts.some(part => part.kind === "text") ? (
 					<div class="message-actions">
@@ -411,6 +414,7 @@ function ToolChain({ items, active, running, results, messageId, store }: ToolCh
 						))}
 				</div>
 			) : null}
+			<PluginFrames views={store.pluginViews} place="command" callIds={items.flatMap(item => item.part.kind === "toolCall" ? [item.part.callId] : [])} />
 		</div>
 	);
 }

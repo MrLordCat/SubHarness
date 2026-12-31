@@ -1,5 +1,26 @@
 # Changelog
 
+## 2.4.4 - 2026-12-31
+
+- Added: plugins. An agent in any project can write one and install it at once,
+  without a reload, to show something live in the chat: the metrics of a model
+  server it started, the progress of a long job, the state of a terminal. The
+  new `plugins` tool gives it the [guide](docs/PLUGINS.md), tests a plugin on
+  the side and installs it; the guide has a complete llama.cpp example.
+- Added: a plugin list at the top of the chat, and `/plugins`: what is active
+  and what is not, with a switch, the log, an update, the version before and
+  removal.
+- A plugin runs in a process of its own. One that fails, hangs or stops working
+  after an update is turned off at once in every window, and the chat goes on
+  without it; **Fix with the agent** hands the error to the agent.
+- Plugins can also change how the chat works: change, answer or stop tool calls
+  before they run, change results, give the agent tools and instructions, and set
+  the chat's colours. A changed command still goes through your rules for
+  dangerous commands, and the result names the plugin that changed it. Three
+  changed calls in a row that fail turn the plugin off.
+- Not yet: plugin views on phones and in the browser, and sharing plugins with
+  other windows.
+
 ## 2.4.3 - 2026-12-31
 
 - Added: a compaction summary carries facts the extension collects itself:

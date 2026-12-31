@@ -184,6 +184,7 @@ export function createChatTerminalTools(options: ChatTerminalToolsOptions): Chat
 				const run: CocoTerminalRunInput = {
 					owner: context?.terminalOwner?.id,
 					ownerLabel: context?.terminalOwner?.label,
+					...(context?.chatId ? { origin: { chatId: context.chatId, ...(context.runSubagent && context.callId ? { callId: context.callId } : {}) } } : {}),
 					command: requireString(value, "command"),
 					cwd: optionalString(value.cwd),
 					mode: value.mode === "async" || value.mode === "background" ? value.mode : "sync",

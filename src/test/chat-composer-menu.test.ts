@@ -35,6 +35,14 @@ suite("chat composer menu", () => {
 		assert.deepStrictEqual(slashCommands({ ...state, remote: true }).map(command => command.name), ["model", "compact"]);
 	});
 
+	test("the plugins command is offered only when available locally", () => {
+		const state = { remote: false, running: false, empty: false, continues: false };
+		assert.strictEqual(slashCommands(state).some(command => command.name === "plugins"), false);
+		assert.strictEqual(slashCommands({ ...state, plugins: false }).some(command => command.name === "plugins"), false);
+		assert.deepStrictEqual(slashCommands({ ...state, plugins: true }).find(command => command.name === "plugins"), { name: "plugins", description: "Show the plugins" });
+		assert.strictEqual(slashCommands({ ...state, remote: true, plugins: true }).some(command => command.name === "plugins"), false);
+	});
+
 	test("files are ranked by name, then open files, then short paths", () => {
 		const file = (path: string) => ({ path, uri: `file:///${path}` });
 		const files = ["docs/app/notes.md", "src/deep/app.ts", "src/app.ts", "src/my-app.ts", "src/application.ts", "a/p/x/p.md", "README.md"].map(file);

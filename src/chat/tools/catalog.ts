@@ -49,6 +49,7 @@ const BUILTIN_GROUP_LABELS: Record<string, string> = {
 	[CHAT_TOOL_GROUPS.planning]: "Planning and questions",
 	[CHAT_TOOL_GROUPS.agents]: "Subagents",
 	[CHAT_TOOL_GROUPS.bridge]: "SubHarness",
+	[CHAT_TOOL_GROUPS.plugins]: "Plugins",
 };
 const GROUP_ORDER: readonly string[] = Object.keys(BUILTIN_GROUP_LABELS);
 // VS Code skips its saved tool approvals for calls without a chat session of its own, which is how this chat calls them.
@@ -81,6 +82,8 @@ export const vscodeToolRegistry: ToolRegistry = {
 
 export interface ChatToolCatalogOptions {
 	builtins: readonly ChatTool[];
+	/** Tools that come and go while the window is open: those of plugins. */
+	extra?: () => readonly ChatTool[];
 	state: vscode.Memento;
 	registry?: ToolRegistry;
 }
@@ -131,11 +134,13 @@ function externalGroup(name: string): { id: string; label: string } {
 /** All tools the chat can offer, with the user's on/off choices; builtins and bridge tools start enabled. */
 export class ChatToolCatalog {
 	private readonly _builtins: readonly ChatTool[];
+	private readonly _extra: () => readonly ChatTool[];
 	private readonly _state: vscode.Memento;
 	private readonly _registry: ToolRegistry;
 
 	constructor(options: ChatToolCatalogOptions) {
 		this._builtins = options.builtins;
+		this._extra = options.extra ?? (() => []);
 		this._state = options.state;
 		this._registry = options.registry ?? vscodeToolRegistry;
 	}
@@ -206,6 +211,12 @@ export class ChatToolCatalog {
 			external: false,
 		}));
 		const taken = new Set(this._builtins.map(tool => tool.name));
+		for (const tool of this._extra()) {
+			if (!taken.has(tool.name)) {
+				taken.add(tool.name);
+				entries.push({ tool, groupLabel: BUILTIN_GROUP_LABELS[tool.group] ?? tool.group, defaultEnabled: true, external: false });
+			}
+		}
 		const copilotNames = this._registry.copilotToolNames?.() ?? [];
 		for (const info of this._registry.tools()) {
 			if (taken.has(info.name) || CHAT_SESSION_TOOLS.has(info.name) || isCopilotOnlyTool(info.name, copilotNames)) {

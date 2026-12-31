@@ -7,7 +7,7 @@ import type { AlwaysAllowStore } from "../chat/approvals";
 import { renderAttachments, type AttachmentContent } from "../chat/attachments";
 import type { ChatChangeDiffOptions, ChatChangeTrackerLike, TurnSnapshot } from "../chat/changes/change-tracker";
 import { CHANGES_DIFF_TOOL_NAME, createChangesDiffTool } from "../chat/tools/changes-tools";
-import { ChatController, continuationRequest, type ChatAccountSource, type ChatAttachmentsDeps, type ChatControllerDeps, type ChatQuotaSource, type RemoteChatViewer, type RemoteSubagentHooks, type RemoteSubagentRunner } from "../chat/chat-controller";
+import { ChatController, continuationRequest, type ChatAccountSource, type ChatAttachmentsDeps, type ChatControllerDeps, type ChatPluginSource, type ChatQuotaSource, type RemoteChatViewer, type RemoteSubagentHooks, type RemoteSubagentRunner } from "../chat/chat-controller";
 import { interruptedAnswerDigest } from "../chat/retry-digest";
 import { createChatSummarizer, type ChatCompactionPlan } from "../chat/compaction";
 import { compactionSummaryText } from "../chat/lm-messages";
@@ -29,6 +29,9 @@ import {
 	type ChatMemorySaveInput,
 	type ChatMessage,
 	type ChatPastedFile,
+	type ChatPluginChange,
+	type ChatPluginInfo,
+	type ChatPluginView,
 	type ChatProviderQuota,
 	type ChatSignInOffer,
 	type ChatToolGroup,
@@ -581,7 +584,7 @@ function createHarness(
 	backend: FakeBackend,
 	tools?: ChatToolSource,
 	changes?: ChatChangeTrackerLike,
-	extra?: Pick<ChatControllerDeps, "prompt" | "compaction" | "abandonConversation" | "quota" | "accounts" | "log" | "confirm" | "notify" | "osNotify" | "alwaysAllow" | "attachments" | "memory" | "memoryStore" | "contextSettings" | "globalState" | "saveExport" | "openImage" | "readImage" | "openFileReference" | "terminals" | "now" | "setTimer" | "maxRequests" | "remoteInitBytes" | "subagentStandIn" | "subagentBlocked" | "subagentModels" | "remote" | "remoteTasks">,
+	extra?: Pick<ChatControllerDeps, "prompt" | "compaction" | "abandonConversation" | "quota" | "accounts" | "log" | "confirm" | "notify" | "osNotify" | "alwaysAllow" | "attachments" | "memory" | "memoryStore" | "contextSettings" | "globalState" | "saveExport" | "openImage" | "readImage" | "openFileReference" | "terminals" | "now" | "setTimer" | "maxRequests" | "remoteInitBytes" | "subagentStandIn" | "subagentBlocked" | "subagentModels" | "remote" | "remoteTasks" | "plugins">,
 ): Harness {
 	const store = new ChatSessionStore(root);
 	const state = new FakeMemento();
@@ -6742,6 +6745,288 @@ suite("chat controller remote viewers", () => {
 			assert.strictEqual(await connection.handle({ type: "saveDraft", sessionId: "chat", text: "ab", attachments: [] }), false);
 			assert.strictEqual(await connection.handle({ type: "deleteSession", sessionId: "chat" }), false);
 			assert.deepStrictEqual(refused, ["saveDraft", "deleteSession"]);
+		} finally {
+			connection.dispose();
+		}
+	});
+});
+
+interface FakePluginSource extends ChatPluginSource {
+	infos: ChatPluginInfo[];
+	viewsFor: (chatId: string | undefined) => ChatPluginView[];
+	viewRequests: Array<string | undefined>;
+	acts: Array<{ key: string; action: string }>;
+	managed: Array<{ id: string; change: Exclude<ChatPluginChange, "fix"> }>;
+	refreshes: number;
+	repairRequests: string[];
+	repair: string | undefined;
+	fireChange(): void;
+	fireViews(): void;
+	fireData(data: { chatId?: string; key: string; data: Record<string, unknown> }): void;
+	dispose(): void;
+}
+
+function fakePluginSource(infos: ChatPluginInfo[] = [], views: ChatPluginView[] = []): FakePluginSource {
+	const changed = new vscode.EventEmitter<void>();
+	const viewsChanged = new vscode.EventEmitter<void>();
+	const data = new vscode.EventEmitter<{ chatId?: string; key: string; data: Record<string, unknown> }>();
+	const fake: FakePluginSource = {
+		infos,
+		viewsFor: () => views,
+		viewRequests: [],
+		acts: [],
+		managed: [],
+		refreshes: 0,
+		repairRequests: [],
+		repair: "Repair the demo plugin.",
+		fireChange: () => changed.fire(),
+		fireViews: () => viewsChanged.fire(),
+		fireData: event => data.fire(event),
+		dispose: () => {
+			changed.dispose();
+			viewsChanged.dispose();
+			data.dispose();
+		},
+		list: () => fake.infos,
+		views: chatId => {
+			fake.viewRequests.push(chatId);
+			return fake.viewsFor(chatId);
+		},
+		act: (key, action) => { fake.acts.push({ key, action }); },
+		refresh: async () => { fake.refreshes += 1; },
+		manage: async (id, change) => { fake.managed.push({ id, change }); },
+		repairRequest: async id => {
+			fake.repairRequests.push(id);
+			return fake.repair;
+		},
+		onDidChange: changed.event,
+		onDidChangeViews: viewsChanged.event,
+		onData: data.event,
+	};
+	return fake;
+}
+
+suite("chat controller plugins", () => {
+	let root = "";
+	let harness: Harness | undefined;
+	let plugins: FakePluginSource | undefined;
+	let remote: ReturnType<typeof remoteSwitch> | undefined;
+
+	setup(async () => {
+		root = await fs.mkdtemp(path.join(os.tmpdir(), "chat-plugins-"));
+	});
+
+	teardown(async () => {
+		harness?.controller.dispose();
+		harness?.webview.dispose();
+		await harness?.store.flush();
+		harness = undefined;
+		plugins?.dispose();
+		plugins = undefined;
+		remote?.dispose();
+		remote = undefined;
+		await fs.rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+	});
+
+	function start(backend: FakeBackend, source?: FakePluginSource, extra?: Parameters<typeof createHarness>[4]): Harness {
+		plugins = source;
+		harness = createHarness(root, backend, undefined, undefined, { ...(source ? { plugins: source } : {}), ...extra });
+		return harness;
+	}
+
+	async function opened(current: Harness): Promise<Extract<HostMessage, { type: "init" }>> {
+		current.webview.receive({ type: "ready" });
+		await waitFor(() => current.webview.ofType("init").length > 0, "init");
+		return current.webview.ofType("init").at(-1)!;
+	}
+
+	const info = (extra: Partial<ChatPluginInfo> & Pick<ChatPluginInfo, "id">): ChatPluginInfo => ({
+		name: extra.id, version: "1.0.0", state: "ready", scope: "project", ...extra,
+	});
+
+	const view = (key: string, extra: Partial<ChatPluginView> = {}): ChatPluginView => ({
+		key, pluginId: "demo", name: "Demo", place: "strip", layout: { html: "<p>{{x}}</p>" }, ...extra,
+	});
+
+	test("init carries plugins and the plugin views of the open chat", async () => {
+		const infos = [info({ id: "demo", name: "Demo" })];
+		const views = [view("view-1", { data: { x: 1 } })];
+		const source = fakePluginSource(infos, views);
+		const current = start(new FakeBackend(), source);
+		const init = await opened(current);
+		assert.deepStrictEqual(init.plugins, infos);
+		assert.deepStrictEqual(init.pluginViews, views);
+		assert.ok(source.viewRequests.includes(init.session.id), "views were asked for the open chat");
+	});
+
+	test("without a plugin source init has neither field and plugin messages are ignored", async () => {
+		const current = start(new FakeBackend());
+		const init = await opened(current);
+		assert.strictEqual("plugins" in init, false);
+		assert.strictEqual("pluginViews" in init, false);
+		for (const change of ["enable", "disable", "install", "rollback", "remove", "log", "fix"]) {
+			current.webview.receive({ type: "managePlugin", id: "demo", change });
+		}
+		current.webview.receive({ type: "pluginAction", key: "view-1", action: "stop" });
+		current.webview.receive({ type: "listPlugins" });
+		await new Promise<void>(resolve => setTimeout(resolve, 50));
+		assert.strictEqual(current.webview.ofType("init").length, 1, "fix did not open a chat");
+		assert.strictEqual(current.webview.ofType("plugins").length, 0);
+		assert.strictEqual(current.webview.ofType("pluginViews").length, 0);
+		assert.strictEqual(current.webview.ofType("pluginData").length, 0);
+	});
+
+	test("onDidChange broadcasts the current plugins", async () => {
+		const source = fakePluginSource([info({ id: "demo" })]);
+		const current = start(new FakeBackend(), source);
+		await opened(current);
+		const next = [info({ id: "demo", state: "running" }), info({ id: "other", state: "off" })];
+		source.infos = next;
+		source.fireChange();
+		await waitFor(() => current.webview.ofType("plugins").length === 1, "plugins message");
+		assert.deepStrictEqual(current.webview.ofType("plugins")[0].plugins, next);
+		source.infos = [];
+		source.fireChange();
+		await waitFor(() => current.webview.ofType("plugins").length === 2, "second plugins message");
+		assert.deepStrictEqual(current.webview.ofType("plugins")[1].plugins, []);
+	});
+
+	test("onDidChangeViews broadcasts the views of the open chat", async () => {
+		const source = fakePluginSource([info({ id: "demo" })]);
+		const current = start(new FakeBackend(), source);
+		const init = await opened(current);
+		const views = [view("view-1", { callId: "call-1" })];
+		source.viewsFor = chatId => chatId === init.session.id ? views : [];
+		const before = source.viewRequests.length;
+		source.fireViews();
+		await waitFor(() => current.webview.ofType("pluginViews").length === 1, "pluginViews message");
+		assert.deepStrictEqual(current.webview.ofType("pluginViews")[0].views, views);
+		assert.deepStrictEqual(source.viewRequests.slice(before), [init.session.id]);
+	});
+
+	test("onData reaches the webview for the open chat and for data without a chat, not for another chat", async () => {
+		const source = fakePluginSource([info({ id: "demo" })]);
+		const current = start(new FakeBackend(), source);
+		const init = await opened(current);
+		source.fireData({ chatId: init.session.id, key: "view-1", data: { x: 1 } });
+		source.fireData({ key: "view-2", data: { y: 2 } });
+		await waitFor(() => current.webview.ofType("pluginData").length === 2, "pluginData messages");
+		assert.deepStrictEqual(current.webview.ofType("pluginData").map(message => ({ key: message.key, data: message.data })), [
+			{ key: "view-1", data: { x: 1 } },
+			{ key: "view-2", data: { y: 2 } },
+		]);
+		source.fireData({ chatId: "another-chat", key: "view-3", data: { z: 3 } });
+		await new Promise<void>(resolve => setTimeout(resolve, 50));
+		assert.strictEqual(current.webview.ofType("pluginData").length, 2);
+		assert.ok(!current.webview.ofType("pluginData").some(message => message.key === "view-3"));
+	});
+
+	test("pluginAction, managePlugin and listPlugins reach the source", async () => {
+		const source = fakePluginSource([info({ id: "demo" })]);
+		const current = start(new FakeBackend(), source);
+		await opened(current);
+		const key = "k".repeat(300), action = "a".repeat(100);
+		current.webview.receive({ type: "pluginAction", key, action });
+		await waitFor(() => source.acts.length === 1, "plugin action");
+		assert.deepStrictEqual(source.acts, [{ key, action }]);
+		const changes: Array<Exclude<ChatPluginChange, "fix">> = ["enable", "disable", "install", "rollback", "remove", "log"];
+		for (const [index, change] of changes.entries()) {
+			current.webview.receive({ type: "managePlugin", id: "demo", change });
+			await waitFor(() => source.managed.length === index + 1, `manage ${change}`);
+			await waitFor(() => current.webview.ofType("plugins").length === index + 1, `plugins after ${change}`);
+		}
+		assert.deepStrictEqual(source.managed, changes.map(change => ({ id: "demo", change })));
+		assert.deepStrictEqual(current.webview.ofType("plugins").map(message => message.plugins), changes.map(() => source.infos));
+		current.webview.receive({ type: "listPlugins" });
+		await waitFor(() => source.refreshes === 1, "refresh");
+		await waitFor(() => current.webview.ofType("plugins").length === changes.length + 1, "plugins reply");
+		assert.deepStrictEqual(current.webview.ofType("plugins").at(-1)?.plugins, source.infos);
+	});
+
+	test("malformed plugin messages are dropped", async () => {
+		const source = fakePluginSource([info({ id: "demo" })]);
+		const current = start(new FakeBackend(), source);
+		await opened(current);
+		const malformed: unknown[] = [
+			{ type: "managePlugin", id: "demo", change: "explode" },
+			{ type: "managePlugin", id: "a".repeat(41), change: "enable" },
+			{ type: "managePlugin", id: "", change: "enable" },
+			{ type: "managePlugin", id: 42, change: "enable" },
+			{ type: "managePlugin", id: "demo", change: 1 },
+			{ type: "managePlugin", id: "demo" },
+			{ type: "managePlugin", id: "a".repeat(41), change: "fix" },
+			{ type: "pluginAction", key: "k", action: "a".repeat(101) },
+			{ type: "pluginAction", key: "k".repeat(301), action: "stop" },
+			{ type: "pluginAction", key: 7, action: "stop" },
+			{ type: "pluginAction", key: "k", action: null },
+			{ type: "pluginAction", key: "k" },
+			{ type: "pluginAction" },
+		];
+		for (const message of malformed) {
+			current.webview.receive(message);
+		}
+		await new Promise<void>(resolve => setTimeout(resolve, 60));
+		assert.deepStrictEqual(source.acts, []);
+		assert.deepStrictEqual(source.managed, []);
+		assert.deepStrictEqual(source.repairRequests, []);
+		assert.strictEqual(source.refreshes, 0);
+		assert.strictEqual(current.webview.ofType("init").length, 1);
+		assert.strictEqual(current.webview.ofType("plugins").length, 0);
+	});
+
+	test("fix opens a new chat and sends the repair request as a user message", async () => {
+		const source = fakePluginSource([info({ id: "demo" })]);
+		source.repair = "Repair the demo plugin: it printed a ReferenceError.";
+		const backend = new FakeBackend([textRound("Fixed.")]);
+		const current = start(backend, source);
+		const first = await opened(current);
+		current.webview.receive({ type: "managePlugin", id: "demo", change: "fix" });
+		await waitFor(() => current.webview.ofType("init").length === 2, "new chat");
+		const second = current.webview.ofType("init")[1];
+		assert.notStrictEqual(second.session.id, first.session.id);
+		assert.deepStrictEqual(source.repairRequests, ["demo"]);
+		await waitFor(() => backend.requests.length === 1, "repair request");
+		assert.strictEqual(messageText(backend.requests[0].messages.at(-1)!), "Repair the demo plugin: it printed a ReferenceError.");
+		await waitFor(() => current.webview.ofType("run").some(message => !message.run.running), "repair turn finished");
+		const stored = await current.store.load(second.session.id);
+		const userTexts = stored
+			.filter(message => message.role === "user")
+			.map(message => message.parts.filter(part => part.kind === "text").map(part => part.kind === "text" ? part.text : "").join(""));
+		assert.deepStrictEqual(userTexts, ["Repair the demo plugin: it printed a ReferenceError."]);
+		const inits = current.webview.ofType("init").length;
+		source.repair = undefined;
+		current.webview.receive({ type: "managePlugin", id: "demo", change: "fix" });
+		await new Promise<void>(resolve => setTimeout(resolve, 50));
+		assert.strictEqual(current.webview.ofType("init").length, inits, "no repair request opened another chat");
+		assert.deepStrictEqual(source.repairRequests, ["demo", "demo"]);
+	});
+
+	test("a remote viewer gets no plugin fields in init and its plugin messages are refused", async () => {
+		remote = remoteSwitch(true);
+		const source = fakePluginSource([info({ id: "demo" })], [view("view-1")]);
+		const current = start(new FakeBackend(), source, { remote: remote.deps });
+		const init = await opened(current);
+		assert.deepStrictEqual(init.plugins, [info({ id: "demo" })]);
+		assert.strictEqual(init.pluginViews?.length, 1);
+		current.webview.receive({ type: "setSessionRemote", sessionId: init.session.id, remote: true });
+		await waitForAsync(async () => (await current.store.get(init.session.id))?.remote === true, "chat shared");
+		const viewer = new FakeRemoteViewer();
+		const connection = current.controller.connectRemote(viewer);
+		try {
+			assert.strictEqual(await connection.subscribe(init.session.id), true);
+			const remoteInit = viewer.ofType("init")[0];
+			assert.strictEqual("plugins" in remoteInit, false);
+			assert.strictEqual("pluginViews" in remoteInit, false);
+			assert.strictEqual(await connection.handle({ type: "pluginAction", key: "view-1", action: "stop" }), false);
+			assert.strictEqual(await connection.handle({ type: "managePlugin", id: "demo", change: "enable" }), false);
+			assert.strictEqual(await connection.handle({ type: "managePlugin", id: "demo", change: "fix" }), false);
+			assert.strictEqual(await connection.handle({ type: "listPlugins" }), false);
+			await new Promise<void>(resolve => setTimeout(resolve, 50));
+			assert.deepStrictEqual(source.acts, []);
+			assert.deepStrictEqual(source.managed, []);
+			assert.deepStrictEqual(source.repairRequests, []);
+			assert.strictEqual(source.refreshes, 0);
+			assert.strictEqual(current.webview.ofType("init").length, 1);
 		} finally {
 			connection.dispose();
 		}

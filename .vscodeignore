@@ -18,8 +18,12 @@ src/**
 # tsc output is inlined in the bundle.
 out/**
 !out/extension.js
+# Runs a plugin in a process of its own; it needs nothing but Node.
+!out/plugins/runner.js
 !out/webview/**
 docs/**
+# The plugins tool hands this guide to agents in any project.
+!docs/PLUGINS.md
 subprojects/**
 scripts/**
 # README images load from GitHub (vsce rewrites their links); only the extension icon ships.

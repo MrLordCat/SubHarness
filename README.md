@@ -83,8 +83,8 @@ Open Chat in Editor** opens the same chat as an editor tab.
 ### Writing and reading
 
 - **`@` attaches a file, `/` runs a command.** `@` finds workspace files by
-  name or path. `/new`, `/model`, `/compact`, `/export` and `/memory` act on
-  the chat and are never sent to the model.
+  name or path. `/new`, `/model`, `/compact`, `/export`, `/memory` and
+  `/plugins` act on the chat and are never sent to the model.
 - **Images both ways.** Paste or attach pictures, and see the ones the agent
   puts in its answer or gets from a tool; a click enlarges them.
 - **A readable history.** Finished tool calls fold into one line, answers name
@@ -106,6 +106,10 @@ Open Chat in Editor** opens the same chat as an editor tab.
   questions. Chats are end-to-end encrypted between your devices, and Remote
   is off until you turn it on. The agent of one project can also hand a task
   to another project open in another VS Code window. See [Remote](docs/REMOTE.md).
+- **Plugins.** Ask the agent for a live panel in the chat, such as the speed of
+  a llama.cpp server it started, for a repair of a command that keeps failing,
+  or for other colours; it writes and installs the plugin itself, without a
+  reload. A plugin that fails is turned off and the chat goes on. See [Plugins](docs/PLUGINS.md).
 - **Live Report.** Usage, cache, context and slow steps in a live page, with a
   Health tab for provider checks and the use of each subscription window.
 
@@ -236,7 +240,7 @@ The extension sends network requests only to:
   not chat content. See [Remote](docs/REMOTE.md).
 
 Agent tools such as `fetch_webpage` can access the network when the model asks
-them to.
+them to, and so can the code of plugins you or the agent installed.
 
 Data stays local. API keys, tokens and Remote device keys are stored in VS Code
 SecretStorage. Chats, Keep/Undo snapshots, attachments and chat history are
@@ -252,7 +256,7 @@ stores or sends Codex or Claude tokens.
 ## Documentation
 
 - Chat: [the chat guide](docs/CHAT.md), [agent instructions](docs/AGENT-INSTRUCTIONS.md),
-  [Remote](docs/REMOTE.md).
+  [plugins](docs/PLUGINS.md), [Remote](docs/REMOTE.md).
 - Providers: [APIs](docs/API_PROVIDERS.md), [Codex](docs/CODEX_SUBSCRIPTION.md),
   [Claude](docs/CLAUDE_SUBSCRIPTION.md), [Cursor](docs/CURSOR.md), [Coco](docs/COCO.md),
   [nodividin](docs/NODIVIDIN.md).
@@ -270,16 +274,16 @@ See [development and release workflow](docs/DEVELOPMENT_WORKFLOW.md) and
 [provider contracts](docs/ARCHITECTURE.md#provider-contracts) for the current
 maintenance contracts.
 
-**Latest release: 2.4.3. Current build: 2.4.3.**
+**Latest release: 2.4.4. Current build: 2.4.4.**
 
 ```sh
 npm ci
 npm run compile
 npm run check:metadata
 npm run lint
-npm test              # 2276 extension-host tests passed on VS Code 1.143.1 in the 2.4.3 build
+npm test              # 2397 extension-host tests passed on VS Code 1.143.1 in the 2.4.4 build
 npm run package       # builds the local VSIX
-code --install-extension ./llama-vscode-chat-2.4.3.vsix --force
+code --install-extension ./llama-vscode-chat-2.4.4.vsix --force
 ```
 
 The extension ID is `mrlordcat.llama-vscode-chat`; settings and commands retain

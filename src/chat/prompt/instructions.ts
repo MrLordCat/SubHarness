@@ -27,6 +27,8 @@ export interface ChatPromptSourceOptions {
 	now?: () => Date;
 	/** Adds the shared-memory guide; the section itself never changes, so it stays cacheable. */
 	memoryEnabled?: () => boolean;
+	/** Texts of the plugins the user has active. */
+	plugins?: () => ReadonlyArray<{ name: string; text: string }>;
 }
 
 export const BASE_CHAT_INSTRUCTIONS = `You are an expert AI programming assistant working in the user's workspace in Visual Studio Code through the SubHarness chat.
@@ -95,6 +97,13 @@ export class ChatPromptSource {
 		const instructions = await this.instructionsBlock(folders);
 		if (instructions !== undefined) {
 			blocks.push(instructions);
+		}
+		const plugins = this.options.plugins?.() ?? [];
+		if (plugins.length > 0) {
+			blocks.push([
+				"<plugin_instructions>", "Instructions of the chat plugins that are active in this window:",
+				...plugins.map(plugin => `<plugin name=${JSON.stringify(plugin.name)}>\n${plugin.text}\n</plugin>`), "</plugin_instructions>",
+			].join("\n"));
 		}
 		return blocks.join("\n\n");
 	}

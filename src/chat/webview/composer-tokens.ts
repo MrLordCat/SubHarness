@@ -1,4 +1,4 @@
-export type SlashCommandName = "new" | "model" | "compact" | "export" | "memory";
+export type SlashCommandName = "new" | "model" | "compact" | "export" | "memory" | "plugins";
 
 export interface SlashCommand {
 	name: SlashCommandName;
@@ -8,7 +8,7 @@ export interface SlashCommand {
 }
 
 /** What `/` offers. `remote`: a phone or browser, which has no memory panel, export or new chat of its own here. */
-export function slashCommands(state: { remote: boolean; running: boolean; empty: boolean; continues: boolean }): SlashCommand[] {
+export function slashCommands(state: { remote: boolean; running: boolean; empty: boolean; continues: boolean; plugins?: boolean }): SlashCommand[] {
 	const empty = state.empty ? { unavailable: "The chat is empty" } : {};
 	const compact = state.running ? { unavailable: "Available when the answer ends" }
 		: state.continues ? { unavailable: "The chat is waiting to continue after a limit" }
@@ -20,6 +20,9 @@ export function slashCommands(state: { remote: boolean; running: boolean; empty:
 		{ name: "export", description: "Save the chat as Markdown", ...empty },
 		{ name: "memory", description: "Open the shared memory" },
 	];
+	if (state.plugins) {
+		commands.push({ name: "plugins", description: "Show the plugins" });
+	}
 	return state.remote ? commands.filter(command => command.name === "model" || command.name === "compact") : commands;
 }
 

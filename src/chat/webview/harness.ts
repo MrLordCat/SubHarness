@@ -11,6 +11,8 @@ import {
 	type ChatModelGroup,
 	type ChatOpenSubagent,
 	type ChatPart,
+	type ChatPluginInfo,
+	type ChatPluginView,
 	type ChatProviderQuota,
 	type ChatSessionActivity,
 	type ChatSessionMeta,
@@ -306,6 +308,66 @@ let currentChanges: ChatChangeSet = demo?.changes ?? {
 	],
 };
 
+let samplePlugins: ChatPluginInfo[] = [
+	{ id: "llama-server", name: "llama.cpp server", version: "1.4.0", description: "See server speed, memory use and active slots in the chat.", effects: ["shows a view", "changes calls of run_in_terminal"], state: "running", scope: "all", update: "1.5.0", previous: "1.3.2" },
+	{ id: "shortcuts", name: "Project shortcuts", version: "0.8.1", description: "Run common project commands from the chat.", state: "ready", scope: "project" },
+	{ id: "notes", name: "Project notes and diagnostics", version: "2.0.1", description: "Keeps project notes and checks their links.", state: "failed", scope: "project",
+		problem: ["Error: Could not read the project notes", "  at loadNotes (plugins/notes/index.js:42:11)", "  at async start (plugins/notes/index.js:18:5)", "", "The notes folder was moved while the plugin was running.", "Expected: .subharness/notes", "Check that the folder exists and that this project can read it.", "The plugin was turned off to keep the chat working.", "", "Additional details:", "ENOENT: no such file or directory", "  open '.subharness/notes/index.json'"].join("\n") },
+	{ id: "terminal-summary", name: "Terminal summary", version: "0.5.0", description: "Summarizes long terminal output.", state: "off", scope: "all" },
+	{ id: "build-status", name: "Build status", version: "1.0.0", description: "Show the latest build beside the answer.", state: "available", scope: "project" },
+	{ id: "review", name: "Code review helpers with a very long plugin name", version: "0.2.0", description: "Adds project review tools.", state: "available", scope: "project", problem: "This plugin needs a newer version of SubHarness." },
+];
+
+const HARNESS_PLUGIN_LAYOUT = {
+	html: `<div class="card">
+	<header><span class="dot"></span><b>{{model}}</b><span class="muted">{{uptime|duration}}</span><span class="push"></span><button data-action="stop">Stop</button></header>
+	<div class="grid">
+		<section class="speed"><div class="big">{{tps|1}}<small>tok/s</small></div><sh-spark values="history"></sh-spark></section>
+		<section><div class="row"><span>Context</span><span class="num">{{context|percent}}</span></div><sh-bar value="context"></sh-bar>
+			<div class="row"><span>VRAM</span><span class="num">{{vram|bytes}} / {{vramTotal|bytes}}</span></div><sh-bar class="warm" value="vramShare"></sh-bar></section>
+	</div>
+	<div class="slots"><span class="slot {{item.state}}" data-each="slots">{{item.name}}<i data-if="item.tokens">{{item.tokens|0}}</i></span></div>
+</div>`,
+	css: `
+.card { padding: 10px 12px; border-radius: 8px; border: 1px solid var(--vscode-widget-border, #8884); background: linear-gradient(135deg, color-mix(in srgb, var(--vscode-charts-green) 9%, transparent), transparent 60%); }
+header { display: flex; align-items: center; gap: 8px; }
+.push { flex: 1; }
+.muted, .row { color: var(--vscode-descriptionForeground); font-size: 0.9em; }
+.dot { width: 8px; height: 8px; border-radius: 50%; background: var(--vscode-charts-green); animation: pulse 1.6s ease-in-out infinite; }
+@keyframes pulse { 50% { box-shadow: 0 0 0 5px color-mix(in srgb, var(--vscode-charts-green) 25%, transparent); } }
+.grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 14px; margin: 8px 0; }
+.big { font-size: 1.9em; font-weight: 600; font-variant-numeric: tabular-nums; line-height: 1.1; }
+.big small { font-size: 0.45em; font-weight: 400; margin-left: 5px; color: var(--vscode-descriptionForeground); }
+.row { display: flex; justify-content: space-between; margin: 4px 0 3px; }
+.num { font-variant-numeric: tabular-nums; }
+.warm { color: var(--vscode-charts-orange, #d18616); }
+.slots { display: flex; gap: 6px; flex-wrap: wrap; }
+.slot { font-size: 0.85em; padding: 1px 8px; border-radius: 10px; border: 1px solid var(--vscode-widget-border, #8884); }
+.slot.busy { border-color: var(--vscode-charts-green); }
+.slot i { margin-left: 5px; opacity: 0.7; }`,
+};
+const harnessPluginData = (step = 0) => ({
+	model: "qwen3-32b-q4_k_m", uptime: 754 + step, tps: 41.83 + step, context: 0.62, vram: 15_139_995_648, vramTotal: 17_179_869_184, vramShare: 0.88,
+	history: Array.from({ length: 60 }, (_, index) => 30 + 9 * Math.sin((index + step) / 5) + 4 * Math.sin(index * 1.7)),
+	slots: [{ name: "slot 0", state: "busy", tokens: 1204 + step }, { name: "slot 1", state: "idle", tokens: 0 }],
+});
+
+/** ?plugintheme=1: the colours of a theme plugin. */
+const HARNESS_PLUGIN_THEME = harnessParams.get("plugintheme") === "1" ? {
+	all: { "--vscode-button-background": "#b4557a", "--vscode-button-secondaryBackground": "#6b3a55", "--aab-accent-text": "#d0628f" },
+	dark: { "--vscode-sideBar-background": "#1d1524", "--vscode-editor-background": "#1d1524", "--vscode-input-background": "#2a1f33", "--vscode-foreground": "#f3e9f7" },
+	light: { "--vscode-sideBar-background": "#fdf3f7", "--vscode-editor-background": "#fdf3f7" },
+} : undefined;
+
+const HARNESS_PLUGIN_VIEW: ChatPluginView = {
+	key: "demo/1",
+	pluginId: "llama-server",
+	name: "llama.cpp server",
+	place: "answer",
+	layout: HARNESS_PLUGIN_LAYOUT,
+	data: harnessPluginData(),
+};
+
 window.__harness = {
 	get messageCount(): number {
 		return messages.length;
@@ -340,6 +402,47 @@ function handleWebviewMessage(message: WebviewMessage): void {
 		case "ready":
 			emitInit();
 			break;
+		case "listPlugins":
+			emit({ type: "plugins", plugins: samplePlugins.map(plugin => ({ ...plugin })), theme: HARNESS_PLUGIN_THEME });
+			break;
+		case "managePlugin": {
+			const selected = samplePlugins.find(plugin => plugin.id === message.id);
+			if (selected) {
+				switch (message.change) {
+					case "enable":
+						selected.state = "ready";
+						selected.problem = undefined;
+						break;
+					case "disable":
+						selected.state = "off";
+						break;
+					case "install":
+						if (selected.state === "available" && !selected.problem) {
+							selected.state = "ready";
+						} else if (selected.update) {
+							selected.previous = selected.version;
+							selected.version = selected.update;
+							selected.update = undefined;
+						}
+						break;
+					case "rollback":
+						if (selected.previous) {
+							const version = selected.version;
+							selected.version = selected.previous;
+							selected.previous = version;
+						}
+						break;
+					case "remove":
+						samplePlugins = samplePlugins.filter(plugin => plugin.id !== selected.id);
+						break;
+					case "log":
+					case "fix":
+						break;
+				}
+			}
+			emit({ type: "plugins", plugins: samplePlugins.map(plugin => ({ ...plugin })) });
+			break;
+		}
 		case "closeSubagent":
 			if (message.sessionId === activeSessionId) {
 				openSubagents = openSubagents.filter(agent => agent.id !== message.subagentId);
@@ -586,6 +689,9 @@ function emitInit(): void {
 		approvals: [],
 		alwaysAllowed,
 		subagents: openSubagents,
+		plugins: samplePlugins.map(plugin => ({ ...plugin })),
+		pluginTheme: HARNESS_PLUGIN_THEME,
+		...(harnessParams.get("plugins") === "1" ? { pluginViews: [HARNESS_PLUGIN_VIEW] } : {}),
 		changes: currentChanges,
 		// ?queued=1 shows messages that wait for the running tool call.
 		queued: harnessParams.get("queued") === "1" ? [{ id: "queued-1", text: "Then update the changelog" }, { id: "queued-2", text: "And check that the health route answers without a key, also when the bucket of the client is empty" }] : [],

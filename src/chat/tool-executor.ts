@@ -1,4 +1,5 @@
 import type * as vscode from "vscode";
+import type { HookedToolCall, HookedToolOutcome, HookedToolResult } from "../plugins/manager";
 import type { ChatToolGroup, ChatToolImage } from "./shared/protocol";
 import { PARALLEL_BUILTIN_TOOLS, TOOL_INPUT_NOT_OBJECT, type ChatTool, type ChatToolConfirmation, type ChatToolInvokeContext, type ParallelToolDefinition } from "./tools/types";
 import { describeSchemaFields, ignoredArgumentsNote, splitUnknownArguments, strictToolSchema } from "./tools/unknown-arguments";
@@ -6,6 +7,14 @@ import { describeSchemaFields, ignoredArgumentsNote, splitUnknownArguments, stri
 export interface ChatToolCallContext extends ChatToolInvokeContext {
 	/** Resolves true when the user allows the call; a cancelled turn resolves false. */
 	approve(confirmation: ChatToolConfirmation): Promise<boolean>;
+	/** A plugin gave the call another input. */
+	inputChanged?(input: unknown): void;
+}
+
+/** Plugins that change calls and results; see PluginManager. */
+export interface ChatToolHooks {
+	beforeTool(call: HookedToolCall, signal?: AbortSignal): Promise<HookedToolOutcome>;
+	afterTool(call: HookedToolCall, result: HookedToolResult, signal?: AbortSignal): Promise<HookedToolResult | undefined>;
 }
 
 /** What the chat controller needs from the tool layer; groups and setEnabled feed the tool picker. */
@@ -58,7 +67,54 @@ function describeInvokeError(error: unknown, tool: ChatTool): unknown {
 }
 
 /** Offers the enabled catalog tools to the agent loop and holds calls that need the user's approval. */
-export function createChatToolSource(catalog: ChatToolCatalogLike): ChatToolSource {
+export function createChatToolSource(catalog: ChatToolCatalogLike, hooks?: ChatToolHooks): ChatToolSource {
+	const source = createToolSource(catalog);
+	return hooks ? withHooks(source, hooks) : source;
+}
+
+/** Plugins change a call before it is checked, so the user approves what really runs. */
+function withHooks(source: ChatToolSource, hooks: ChatToolHooks): ChatToolSource {
+	return {
+		get tools() { return source.tools; },
+		groups: source.groups,
+		setEnabled: source.setEnabled,
+		isReadOnly: source.isReadOnly,
+		writtenPaths: source.writtenPaths,
+		async invoke(name, input, token, context) {
+			const abort = new AbortController();
+			const cancelled = token.onCancellationRequested(() => abort.abort());
+			try {
+				const call: HookedToolCall = { tool: name, input, subagent: context !== undefined && !context.runSubagent, ...(context?.chatId ? { chatId: context.chatId } : {}) };
+				const before = await hooks.beforeTool(call, abort.signal);
+				if (before.answer) {
+					return before.answer;
+				}
+				if (before.changed) {
+					context?.inputChanged?.(before.input);
+				}
+				let result: Awaited<ReturnType<ChatToolSource["invoke"]>>;
+				try {
+					result = await source.invoke(name, before.input, token, context);
+				} catch (error) {
+					if (token.isCancellationRequested) {
+						throw error;
+					}
+					result = { text: error instanceof Error ? error.message : String(error), isError: true };
+				}
+				// The user's no says nothing about the plugin.
+				if (result.text !== DENIED_TOOL_RESULT) {
+					before.settled(result.isError);
+				}
+				const after = await hooks.afterTool({ ...call, input: before.input }, { text: result.text, isError: result.isError }, abort.signal);
+				return { ...result, ...after, text: [after?.text ?? result.text, ...(before.notes.length > 0 ? [before.notes.join("\n")] : [])].join("\n\n") };
+			} finally {
+				cancelled.dispose();
+			}
+		},
+	};
+}
+
+function createToolSource(catalog: ChatToolCatalogLike): ChatToolSource {
 	return {
 		get tools(): readonly vscode.LanguageModelChatTool[] {
 			return catalog.enabledTools().map((tool): ParallelToolDefinition => ({
@@ -79,6 +135,7 @@ export function createChatToolSource(catalog: ChatToolCatalogLike): ChatToolSour
 			}
 			const output = await tool.invoke(input, token, {
 				terminalOwner: context?.terminalOwner,
+				chatId: context?.chatId,
 				callId: context?.callId,
 				resultChars: context?.resultChars,
 				runSubagent: context?.runSubagent,
