@@ -164,13 +164,19 @@ waited for). `llamacpp.chat.diagnosticsAfterEdit` turns this off.
 `run_checks` runs the project's checks without a terminal and returns each
 check's status and duration, the mocha, TypeScript and ESLint failures, and
 the path of the full log. By default the checks are the package scripts
-`compile` (or `build`), `lint` and `test`; `.subharness/checks.json` replaces
-them. A check whose command matches a dangerous-command rule asks for
-approval first.
+`compile` (or `build`), `typecheck`, `lint` and `test`. Without a
+`package.json` they come from `Cargo.toml`, `go.mod`, a Python project that
+sets up ruff or pytest, or a CMake project whose `build` folder is configured.
+`.subharness/checks.json` replaces them. A check whose command matches a
+dangerous-command rule asks for approval first.
 
 ```json
-{ "checks": [ { "name": "compile", "command": "npm run compile", "timeoutMs": 300000 } ] }
+{ "checks": [ { "name": "compile", "command": "npm run compile", "timeoutMs": 300000, "auto": true } ] }
 ```
+
+Checks marked `auto` also run by themselves after a subagent's last edit; see
+[Subagents](#subagents). Without the mark these are `compile`, `typecheck` and
+`lint`, but not a `build` script or a CMake build, which may take long.
 
 Each chat and each subagent has its own terminals, and reuses an idle one.
 Agent terminals open in the terminal list without being brought forward; open
@@ -234,6 +240,15 @@ followed through the execution that started in its terminal. A command the
 shell has not started after five seconds, usually a `>>` prompt after
 unbalanced quotes, is reported as such; `send_to_terminal` with `interrupt`
 then frees the terminal.
+
+Most such commands no longer get that far: one with a quote or bracket
+PowerShell would wait for is refused at once, with the place and how to write
+it. When a command fails for a reason of the shell, such as `*.ts` in a path
+for `rg`, a missing `head` or `&&` in Windows PowerShell, the result says what
+to use instead. It also says when Windows PowerShell 5.1 took the double quotes
+out of a program's argument, which changes a search without any error, and a last `rg` without matches is shown as "nothing found"
+rather than as a failure. Agent terminals find the `rg` that comes with VS Code
+when none is installed.
 
 The same first command binds Ctrl+Shift+F12 to clear PowerShell's prompt line,
 and the tool presses it before every command, so text left at the prompt
@@ -431,6 +446,16 @@ only reads the snapshots and starts none.
   also colors the Subagents, Shared Memory, Providers Manager, Provider Context
   and Live Report pages.
 
+Click a tool call to see its details. A command stands on one line per
+statement and is copied as it was sent; the exit code, start time and terminal
+are under its output. A long output shows its end, **Show all** opens the rest,
+and tables scroll sideways. An edit shows the lines it changed, a search links
+each hit to its file and line, and other tools show named values. **Raw input**
+has the JSON of the call. The model still gets the same text as before.
+
+A command that runs longer than a moment shows its newest lines under its row,
+with **Stop** (Ctrl+C); the agent goes on with what the command returned.
+
 ## Editing a sent message
 
 Click a sent message, or press **↑** in the empty input, to edit it (↑ opens
@@ -480,6 +505,32 @@ foreground subagent calls in parallel. The model receives their results before
 its next response. The subagent card shows the model, the task and the current
 step. Expand it for the prompt, steps and report. Reports include a **Files
 changed by this subagent** block when tracked files changed.
+
+`files` names what the task is about, as paths or ranges such as
+`src/a.ts:120-260`. Their text goes into the task, up to 80,000 characters or a
+fifth of the subagent's context, so it starts with the code instead of a search.
+
+After the subagent's last edit SubHarness runs the quick checks of the project
+it changed (`compile`, `typecheck`, `lint`, or those marked `auto` in
+`.subharness/checks.json`; see [Tools](#tools-and-approvals)). Errors go back to
+it, at most twice and not when they are the same again, and its report ends with
+the result. The project is the nearest folder above the changed file with checks
+of its own. Text files start no checks, and neither do commands that match a
+dangerous-command rule or repair files themselves (`--fix`, `--write`). Tests
+are left to the main agent. `llamacpp.chat.subagentChecks` turns this off.
+
+A subagent gets short instructions of its own and no tools for the shared
+memory, plugins or other projects, which are the main agent's to decide on.
+Memory entries that match its task still come with it. It reads the
+repository's `AGENTS.md` except for the sections that only concern the main
+agent, such as delegation or releases, when you mark them:
+
+```md
+<!-- subharness:main -->
+## Releases
+…
+<!-- /subharness:main -->
+```
 
 With `background: true`, `subagent` returns an id immediately so the main
 agent can continue; at most three background runs can work at once. Use
@@ -732,8 +783,9 @@ understands a date (`resets Nov 28, 4pm`, `try again at Nov 28th, 2026 4:12
 PM`).
 
 If VS Code closes or reloads while an answer runs, the chat reopens with a
-note that the answer was interrupted, and **Retry**, which continues it the
-same way. Files changed by an interrupted turn are not listed for Keep/Undo;
+note that the answer was interrupted, and **Continue**, which goes on with it
+like Retry. A notice after the start offers the same for up to three chats, also
+ones that are not open; nothing runs again until you choose Continue. Files changed by an interrupted turn are not listed for Keep/Undo;
 the changes panel says so.
 
 ## Plugins

@@ -8,11 +8,41 @@ import { runLink, type LinkResult } from "../remote/linking";
 import { openPushPayload, type PushPayload } from "../remote/push";
 import { REMOTE_PROTOCOL_VERSION, type DeviceIdentity } from "../remote/protocol";
 import { DEFAULT_RELAY_URL, type SubHarnessHost } from "./host";
-import { deviceKind, loadKeys } from "./keys";
+import { deviceKind, listCache, loadKeys } from "./keys";
 
 /** Version of the client bundle, set by the build. */
 declare const SUBHARNESS_REMOTE_VERSION: string;
 export const CLIENT_VERSION = typeof SUBHARNESS_REMOTE_VERSION === "string" ? SUBHARNESS_REMOTE_VERSION : "dev";
+
+/** How long a credential fetched ahead may wait for its connection; a ticket lives 45 s. */
+const AHEAD_MS = 25_000;
+/** A person waits in front of this page, so the first attempts follow faster than those of a VS Code window. */
+const RETRY_DELAYS_MS = [500, 1_500, 4_000, 10_000, 30_000, 60_000];
+
+type Credential = Awaited<ReturnType<SubHarnessHost["getCredential"]>>;
+
+/** Credentials of the host, one of them fetched before the connection asks for it. */
+class Credentials {
+	private ahead: { at: number; value: Promise<Credential> } | undefined;
+
+	constructor(private readonly host: SubHarnessHost) {}
+
+	fetchAhead(): void {
+		if (this.ahead && Date.now() - this.ahead.at < AHEAD_MS) {
+			return;
+		}
+		const value = (async () => this.host.getCredential())();
+		// take() reports the failure; one nobody takes does not matter.
+		value.catch(() => undefined);
+		this.ahead = { at: Date.now(), value };
+	}
+
+	take(): Promise<Credential> {
+		const ahead = this.ahead;
+		this.ahead = undefined;
+		return ahead && Date.now() - ahead.at < AHEAD_MS ? ahead.value : this.host.getCredential();
+	}
+}
 
 export class RemoteClient {
 	private readonly listeners = new Set<() => void>();
@@ -43,9 +73,8 @@ export class RemoteClient {
 		connection.onState(() => void this.registerPush());
 		directory.onDidChange(() => void this.registerPush());
 		host.onEvent?.(event => {
-			// A phone wakes up: reconnect at once instead of waiting for the next retry.
-			if (event.type === "resume" && !connection.online) {
-				connection.reconnectNow();
+			if (event.type === "resume") {
+				connection.wake();
 			}
 			if (event.type === "push" && event.data) {
 				void this.openPush(event.data);
@@ -133,6 +162,7 @@ export class RemoteClient {
 	/**
 	 * A page that goes away closes its channels, so the window drops its viewers. A page back from the
 	 * back/forward cache has closed channels and restarts instead of showing a chat that no longer answers.
+	 * A page that comes to the front, or whose network changed, checks its connection at once.
 	 */
 	private watchPage(): void {
 		if (typeof window === "undefined" || typeof window.addEventListener !== "function") {
@@ -144,16 +174,35 @@ export class RemoteClient {
 				location.reload();
 			}
 		});
+		const wake = (moved = false): void => {
+			if (document.visibilityState === "visible") {
+				this.connection.wake(moved);
+			}
+		};
+		document.addEventListener("visibilitychange", () => wake());
+		window.addEventListener("online", () => wake(true));
+		// Wi-Fi to mobile data and back leaves a socket that only looks open. The event also fires when only the
+		// estimated speed changed; a busy slow connection must not be taken for a dead one then.
+		const network = (navigator as { connection?: EventTarget & { type?: string } }).connection;
+		let type = network?.type;
+		network?.addEventListener?.("change", () => {
+			const moved = network.type !== type;
+			type = network.type;
+			wake(moved);
+		});
 	}
 
 	static async start(host: SubHarnessHost): Promise<RemoteClient> {
+		// The credential takes a round trip or more and needs nothing from the keys: ask for it meanwhile.
+		const credentials = new Credentials(host);
+		credentials.fetchAhead();
 		const keys = await loadKeys(host);
 		const app = `${deviceKind(host)}/${CLIENT_VERSION}`;
 		// Called before every connection attempt and on every 4401: the host hands out a fresh credential each time.
 		// `client` is assigned before start(), and every call here happens after that.
 		const credential = async (): Promise<string | undefined> => {
 			try {
-				const value = await host.getCredential();
+				const value = await credentials.take();
 				client.setCredentialError(undefined);
 				return `${value.kind}.${value.value}`;
 			} catch (error) {
@@ -162,14 +211,16 @@ export class RemoteClient {
 			}
 		};
 		const connection = new RemoteConnection({
-			url: host.relayUrl ?? DEFAULT_RELAY_URL, keys, app,
-			credentials: { credential, refresh: credential },
+			url: host.relayUrl ?? DEFAULT_RELAY_URL, keys, app, retryDelaysMs: RETRY_DELAYS_MS,
+			credentials: { credential, refresh: credential, prepare: () => credentials.fetchAhead() },
 		});
 		const directory = new DeviceDirectory(connection, keys);
 		const endpoint = new ChannelEndpoint({ connection, keys, meta: { protocol: REMOTE_PROTOCOL_VERSION, app }, trusts: identity => directory.trusts(identity) });
-		const account = new RemoteAccountView({ connection, directory, endpoint, keys });
+		const cache = listCache(host);
+		const account = new RemoteAccountView({ connection, directory, endpoint, keys, ...(cache ? { cache } : {}) });
 		const client = new RemoteClient(host, keys, connection, directory, endpoint, account);
 		client.watchPage();
+		void account.restore();
 		connection.start();
 		return client;
 	}

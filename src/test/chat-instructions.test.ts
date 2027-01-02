@@ -10,6 +10,7 @@ import {
 	type PromptEnvironmentInfo,
 	type PromptFolder,
 } from "../chat/prompt/instructions";
+import { shellNotes } from "../chat/tools/shell-hints";
 
 suite("Chat prompt instructions", () => {
 	let tmpRoot: string;
@@ -50,6 +51,7 @@ suite("Chat prompt instructions", () => {
 			"<environment_info>",
 			`The user's current OS is: ${environment.os} (${environment.platform})`,
 			`The user's default shell is: "${environment.shell}"`,
+			shellNotes(environment.shell),
 			`The editor is: ${environment.appName}`,
 			"</environment_info>",
 		].join("\n");

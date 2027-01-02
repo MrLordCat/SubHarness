@@ -31,6 +31,7 @@ import {
 import { latestTodoList } from "../shared/todo";
 import { postMessage } from "./api";
 import { images } from "./image-cache";
+import { LiveCommandViews } from "./live-command-views";
 import { PluginViews } from "./plugin-views";
 
 const HOST_MESSAGE_TYPES = new Set([
@@ -67,6 +68,7 @@ const HOST_MESSAGE_TYPES = new Set([
 	"plugins",
 	"pluginViews",
 	"pluginData",
+	"liveCommand",
 	"queued",
 	"restoreDraft",
 	"draft",
@@ -176,6 +178,8 @@ export class ChatStore {
 	pluginTheme: ChatPluginTheme | undefined;
 	/** What plugins show in this chat, with its live values. */
 	readonly pluginViews = new PluginViews();
+	/** Commands of this chat that run for a while, with their output so far. */
+	readonly liveCommands = new LiveCommandViews();
 	run: ChatRunState = { running: false };
 	/** The chat is open on a phone or in a browser, away from the window's files and panels. */
 	remote = false;
@@ -398,6 +402,10 @@ export class ChatStore {
 			this.pluginViews.receive(key, data);
 			return;
 		}
+		if ((update as HostMessage).type === "liveCommand") {
+			this.liveCommands.receive((update as Extract<HostMessage, { type: "liveCommand" }>).command);
+			return;
+		}
 		this.apply(update as HostMessage);
 		this.listeners.forEach(listener => listener());
 	};
@@ -434,6 +442,7 @@ export class ChatStore {
 				this.plugins = update.plugins;
 				this.pluginTheme = update.pluginTheme;
 				this.pluginViews.set(update.pluginViews ?? []);
+				this.liveCommands.set(update.liveCommands ?? []);
 				this.run = update.run;
 				this.queued = update.queued ?? [];
 				this.editing = undefined;
@@ -449,6 +458,7 @@ export class ChatStore {
 				this.pluginViews.set(update.views);
 				return;
 			case "pluginData":
+			case "liveCommand":
 				return;
 			case "changes":
 				this.changes = update.changes;

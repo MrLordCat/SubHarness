@@ -1,5 +1,58 @@
 # Changelog
 
+## 2.5.0 - 2027-01-02
+
+Stable release. Plugins came with 2.4.4 and 2.4.5; new since 2.4.5:
+
+### Remote on phones and in browsers
+
+- Changed: it connects faster. The sign-in ticket, the devices and the lists are
+  asked for together instead of one after another, and each connect loads them
+  once. When the page's host names the account, the last known list shows before
+  the connection is up, in the order it will keep, and its chats open already.
+- Changed: after the phone slept or changed networks, a dead connection is
+  noticed within about 1.5 seconds, and an open chat goes on where it was
+  instead of loading again. It stays on the screen meanwhile.
+- Changed: long chats cross the relay compressed when both sides run 2.5.0;
+  older windows and clients keep working uncompressed.
+- Changed: the phone page draws from edge to edge. The header and the input
+  reach under the system bars, and the host page learns their colours so that
+  Android's bars can match the theme. nodividin.ee needs this client for it.
+
+### Chat
+
+- Changed: the details of a tool call are made for reading. A command stands on
+  one line per statement instead of inside JSON, with the exit code, time and
+  terminal under its output; an edit shows its changed lines, a search links
+  to files and lines, other tools show named values. Long output shows its end
+  first, tables scroll sideways. **Raw input** keeps the JSON.
+- Added: a running command shows its newest output under its row, with **Stop**,
+  also on phones and in the browser.
+- Added: after a start, a notice offers to continue answers that were cut off
+  when VS Code closed or reloaded, also in chats that are not open. The button
+  in such an answer is now called **Continue**.
+
+### Agents and subagents
+
+- Added: after a subagent's last edit SubHarness runs the quick checks of the
+  project it changed (compile, type check, lint) and sends errors back to it, at
+  most twice. Its report ends with the result. `llamacpp.chat.subagentChecks`
+  turns this off, `"auto"` in `.subharness/checks.json` chooses the checks.
+- Added: `run_checks` finds the checks of Cargo, Go, Python (ruff, pytest) and
+  configured CMake projects.
+- Added: `files` of the `subagent` tool puts files or line ranges into the task,
+  so the subagent does not search for them first.
+- Changed: subagents get short instructions of their own, without the memory
+  guide and the tools only the main agent decides on. Sections of `AGENTS.md`
+  between `<!-- subharness:main -->` and `<!-- /subharness:main -->` are left
+  out for them.
+- Changed: a command PowerShell would wait for because of an open quote is
+  refused at once instead of blocking a terminal. Failures caused by the shell
+  come with what to write instead, and `rg` without matches counts as "nothing
+  found".
+- Fixed: files a subagent changed with a command are named in its report when it
+  had read them before.
+
 ## 2.4.5 - 2026-12-31
 
 - Added: phones and browsers show plugins: their views with live values (once a

@@ -1,12 +1,28 @@
 /* The client's own screens; the chat screen is the chat UI's chat.css. */
 
+/*
+ * The parts of the screen under the phone's system bars. env() is 0 in the host's iframe, so the host sets the
+ * --remote-safe-* variables. The header and the input take the space as padding: their colours reach the edges.
+ */
+:root {
+	--remote-top: max(env(safe-area-inset-top, 0px), var(--remote-safe-top, 0px));
+	--remote-right: max(env(safe-area-inset-right, 0px), var(--remote-safe-right, 0px));
+	--remote-bottom: max(env(safe-area-inset-bottom, 0px), var(--remote-safe-bottom, 0px));
+	--remote-left: max(env(safe-area-inset-left, 0px), var(--remote-safe-left, 0px));
+}
+
 .remote-root {
 	display: flex;
 	flex-direction: column;
 	height: 100%;
 	box-sizing: border-box;
-	padding-top: env(safe-area-inset-top);
-	padding-bottom: env(safe-area-inset-bottom);
+	padding-right: var(--remote-right);
+	padding-left: var(--remote-left);
+}
+
+.remote-root .remote-root {
+	padding-right: 0;
+	padding-left: 0;
 }
 
 .remote-root * {
@@ -17,8 +33,8 @@
 	display: flex;
 	align-items: center;
 	gap: 8px;
-	min-height: 44px;
-	padding: 6px 12px;
+	min-height: calc(44px + var(--remote-top));
+	padding: calc(6px + var(--remote-top)) 12px 6px;
 	border-bottom: 1px solid var(--vscode-widget-border, transparent);
 	background: var(--vscode-sideBar-background);
 }
@@ -98,7 +114,7 @@
 	flex: 1;
 	overflow-y: auto;
 	-webkit-overflow-scrolling: touch;
-	padding: 12px;
+	padding: 12px 12px calc(12px + var(--remote-bottom));
 }
 
 .remote-note {
@@ -572,8 +588,8 @@
 	z-index: 20;
 	display: flex;
 	flex-direction: column;
-	padding-top: env(safe-area-inset-top);
-	padding-bottom: env(safe-area-inset-bottom);
+	padding-right: var(--remote-right);
+	padding-left: var(--remote-left);
 	background: var(--vscode-editor-background, var(--vscode-sideBar-background));
 	color: var(--vscode-foreground);
 }
@@ -583,7 +599,7 @@
 	min-height: 0;
 	overflow-y: auto;
 	-webkit-overflow-scrolling: touch;
-	padding: 12px 16px;
+	padding: 12px 16px calc(12px + var(--remote-bottom));
 }
 
 .remote-file-markdown {
@@ -645,8 +661,10 @@
 	width: 100%;
 	min-width: 0;
 	min-height: 0;
-	padding-top: 0;
-	padding-bottom: 0;
+}
+
+.remote-root .remote-split-chat .chat-dock > .composer {
+	padding-bottom: calc(10px + var(--remote-bottom));
 }
 
 .remote-root .remote-split-list > .remote-header {
@@ -952,10 +970,10 @@
 	}
 
 	.remote-root .remote-split-chat > .remote-root > .remote-header {
-		flex: 0 0 56px;
+		flex: 0 0 calc(56px + var(--remote-top));
 		gap: 4px;
-		min-height: 56px;
-		padding: 0 8px;
+		min-height: calc(56px + var(--remote-top));
+		padding: var(--remote-top) 8px 0;
 	}
 
 	.remote-root .remote-split-chat > .remote-root > .remote-header > .remote-back {
@@ -978,7 +996,7 @@
 	.remote-root .remote-split-chat .remote-chat-host .chat-header {
 		position: absolute;
 		z-index: 3;
-		top: calc(env(safe-area-inset-top) + 28px);
+		top: calc(var(--remote-top) + 28px);
 		right: 8px;
 		width: max-content;
 		padding: 0;
@@ -1106,7 +1124,7 @@
 	}
 
 	.remote-root .remote-split-chat .chat-dock > .composer {
-		padding: 0;
+		padding: 0 0 var(--remote-bottom);
 	}
 
 	.remote-root .remote-split-chat .chat-dock > .composer .composer-box {
@@ -1195,7 +1213,7 @@
 		max-width: none;
 		max-height: min(75vh, 75dvh);
 		margin: 0;
-		padding: 6px 14px 14px;
+		padding: 6px 14px calc(14px + var(--remote-bottom));
 		border-width: 1px 0 0;
 		border-radius: 16px 16px 0 0;
 		box-shadow: 0 0 0 100vmax rgba(0, 0, 0, 0.45);

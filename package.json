@@ -24,7 +24,7 @@
 		"type": "git",
 		"url": "https://github.com/MrLordCat/SubHarness.git"
 	},
-	"version": "2.4.5",
+	"version": "2.5.0",
 	"engines": {
 		"vscode": "^1.131.0",
 		"node": ">=20"
@@ -93,6 +93,11 @@
 					"type": "boolean",
 					"default": true,
 					"description": "After the chat's edit tools change a file, wait briefly for diagnostics and report new errors in the result."
+				},
+				"llamacpp.chat.subagentChecks": {
+					"type": "boolean",
+					"default": true,
+					"markdownDescription": "After a subagent's last edit, run the quick checks of the project it changed (`compile`, `typecheck` and `lint`, or those marked `\"auto\": true` in `.subharness/checks.json`). Errors go back to the subagent, at most twice, and its report ends with the result. Checks that match a dangerous-command rule or repair files themselves are left out."
 				},
 				"llamacpp.keepAwake": {
 					"type": "boolean",

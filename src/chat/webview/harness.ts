@@ -202,7 +202,9 @@ let liveSubagentMessageId: string | undefined;
 let liveSubagentStarted = false;
 let liveSubagentTimer: number | undefined;
 
-let messages = demo?.messages ?? createMessages(initialCount);
+// ?details=1 shows what opened tool calls look like, one of them still running.
+const showDetails = harnessParams.get("details") === "1";
+let messages = showDetails ? createDetailsMessages() : demo?.messages ?? createMessages(initialCount);
 const limitLast = harnessParams.get("limitLast") === "1";
 const limitLastMessageId = "harness-limit-last";
 if (limitLast) {
@@ -693,6 +695,7 @@ function emitInit(): void {
 		plugins: samplePlugins.map(plugin => ({ ...plugin })),
 		pluginTheme: HARNESS_PLUGIN_THEME,
 		...(harnessParams.get("plugins") === "1" ? { pluginViews: [HARNESS_PLUGIN_VIEW] } : {}),
+		...(showDetails ? { liveCommands: [{ callId: "details-live", startedAt: Date.now() - 83_000, output: Array.from({ length: 12 }, (_, index) => `  ✔ case ${index + 1} (${index * 3 + 2}ms)`).join("\n") }] } : {}),
 		changes: currentChanges,
 		// ?queued=1 shows messages that wait for the running tool call.
 		queued: harnessParams.get("queued") === "1" ? [{ id: "queued-1", text: "Then update the changelog" }, { id: "queued-2", text: "And check that the health route answers without a key, also when the bucket of the client is empty" }] : [],
@@ -1451,6 +1454,26 @@ function assistantParts(index: number, random: () => number): ChatPart[] {
 		parts.push({ kind: "toolResult", callId: `orphan-${index}`, text: "Compiled with 0 errors.", isError: false, images: [{ mimeType: "image/png", byteLength: 48_213, name: "screenshot.png" }] });
 	}
 	return parts;
+}
+
+function createDetailsMessages(): ChatMessage[] {
+	const terminal = (code: number, output: string): string => `Terminal: Chat 1 (terminalId: bca314b2)\nState: completed, exit code ${code}\nTime: started 2026-12-31 20:51:53, took 3.9 s\nOutput:\n${output}`;
+	const calls: Array<[string, string, unknown, string | undefined]> = [
+		["details-run", "run_in_terminal", { command: "git -c core.fsmonitor=false status --short; git log --oneline -2; git fetch -q; gh run list --limit 4 --json databaseId,name | ConvertFrom-Json | Format-Table | Out-String", cwd: "d:\\GitHub\\llama-vscode-chat", timeoutMs: 60000 },
+			terminal(1, "1b3f513 (HEAD -> main, tag: v2.4.5) SubHarness 2.4.5: phones and browsers show plugins\n\nconclusion  databaseId headBranch name    status\n----------  ---------- ---------- ----    ------\n           53020210539 v2.4.5     Release in_progress\nsuccess    53016200020 v2.4.4     Release completed\n\nsrc/chat/index.ts(3,7): error TS2304: Cannot find name 'x'.")],
+		["details-edit", "replace_string_in_file", { filePath: "src/chat/webview/message.tsx", oldString: "const a = 1;\nconst old = 2;\nreturn a;", newString: "const a = 1;\nconst next = 3;\nconst more = 4;\nreturn a;" }, "Edited src/chat/webview/message.tsx: replaced 1 occurrence (lines 411-413)."],
+		["details-grep", "grep_search", { query: "tool-row", includePattern: "src/**/*.css", isRegexp: false }, "src/chat/webview/chat.css:860: .tool-row {\nsrc/chat/webview/chat.css:864: .tool-row-toggle {"],
+		["details-live", "run_in_terminal", { command: "npm test" }, undefined],
+	];
+	return [
+		{ id: "details-user", role: "user", turn: 1, createdAt: Date.now(), parts: [{ kind: "text", text: "Check the release" }] },
+		{
+			id: "details-answer", role: "assistant", turn: 1, createdAt: Date.now(),
+			parts: calls.flatMap(([callId, name, input, text]): ChatPart[] => [
+				{ kind: "toolCall", callId, name, input }, ...(text === undefined ? [] : [{ kind: "toolResult" as const, callId, text }]), { kind: "text", text: "Next step." },
+			]),
+		},
+	];
 }
 
 /** Four consecutive calls: a read with lines, a grep, a failing command and an edit. */

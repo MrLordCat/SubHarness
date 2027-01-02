@@ -369,10 +369,12 @@ suite("Remote chat channel", () => {
 		for (let x = 1; x <= 5; x++) {
 			viewer.post({ type: "pluginData", key: "a", data: { x } });
 			viewer.post({ type: "pluginData", key: "b", data: { x: -x } });
+			viewer.post({ type: "liveCommand", command: { callId: "c", startedAt: 1, output: `${x}` } });
 		}
-		await until(() => received.length >= 3, "the views and one value of each");
+		await until(() => received.length >= 4, "the views and one value of each");
 		assert.deepStrictEqual(received, [
 			{ type: "pluginViews", views: [] }, { type: "pluginData", key: "a", data: { x: 5 } }, { type: "pluginData", key: "b", data: { x: -5 } },
+			{ type: "liveCommand", command: { callId: "c", startedAt: 1, output: "5" } },
 		]);
 	});
 
@@ -483,5 +485,41 @@ suite("Remote chat channel", () => {
 		await until(() => received.includes("while away"), "missed message");
 		viewer.post({ type: "questionsResolved", id: "q" });
 		await until(() => received.at(-1) === "questionsResolved", "the window follows the new endpoint");
+	});
+
+	test("a long chat crosses the relay compressed, and plain when a side cannot unpack it", async () => {
+		const { window, phone, windowEndpoint } = await pair();
+		const controller = new FakeController();
+		controller.initExtra = "The build passed, the tests as well. ".repeat(20_000);
+		host(window, controller);
+		let sent = 0;
+		const send = window.connection.send.bind(window.connection);
+		window.connection.send = frame => {
+			sent += JSON.stringify(frame).length;
+			return send(frame);
+		};
+		const open = async (): Promise<unknown> => {
+			const client = await RemoteChatClient.connect(phone.endpoint, windowEndpoint);
+			let message: unknown;
+			client.onHost(value => { message = value; });
+			sent = 0;
+			assert.ok(await client.subscribe("chat-1"));
+			client.close();
+			return message;
+		};
+		const packed = await open();
+		const packedSize = sent;
+		const scope = globalThis as { CompressionStream?: unknown };
+		const original = scope.CompressionStream;
+		let plain: unknown;
+		try {
+			// Neither side announces compression, as builds before 2.5.0.
+			scope.CompressionStream = undefined;
+			plain = await open();
+		} finally {
+			scope.CompressionStream = original;
+		}
+		assert.deepStrictEqual(packed, plain);
+		assert.ok(sent > controller.initExtra.length && packedSize * 20 < sent, `${packedSize} of ${sent}`);
 	});
 });

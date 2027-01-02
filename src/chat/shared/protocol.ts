@@ -595,6 +595,15 @@ export interface ChatPluginView {
 	summary?: string;
 }
 
+/** A command of the chat while it runs, and how it ended; shown under the row of its call. */
+export interface ChatLiveCommand {
+	callId: string;
+	startedAt: number;
+	/** The end of the output so far. */
+	output: string;
+	ended?: { exitCode?: number; durationMs: number };
+}
+
 /** Host → webview. */
 export type HostMessage =
 	| {
@@ -623,6 +632,8 @@ export type HostMessage =
 		plugins?: ChatPluginInfo[];
 		pluginViews?: ChatPluginView[];
 		pluginTheme?: ChatPluginTheme;
+		/** Commands of the chat that run for a while, and the last that did. */
+		liveCommands?: ChatLiveCommand[];
 	}
 	/** `error`: why the change a remote viewer asked for did not work; the window itself shows a message. */
 	| { type: "plugins"; plugins: ChatPluginInfo[]; theme?: ChatPluginTheme; error?: string }
@@ -630,6 +641,8 @@ export type HostMessage =
 	| { type: "pluginViews"; views: ChatPluginView[] }
 	/** New values of one view, a few times a second at most. */
 	| { type: "pluginData"; key: string; data: Record<string, unknown> }
+	/** New output of a running command of the open chat, or its end. */
+	| { type: "liveCommand"; command: ChatLiveCommand }
 	| { type: "changes"; changes: ChatChangeSet }
 	/** Remote access was turned on or off. */
 	| { type: "remoteAvailability"; enabled: boolean }
@@ -757,6 +770,8 @@ export type WebviewMessage =
 	| { type: "listMemory" }
 	| { type: "saveMemory"; entry: ChatMemorySaveInput }
 	| { type: "deleteMemory"; id: string }
+	/** Ctrl+C for the running command of this call. */
+	| { type: "stopCommand"; callId: string }
 	/** Asks for a fresh plugin list, e.g. when the panel opens. */
 	| { type: "listPlugins" }
 	/** A button of a plugin's layout was pressed. */

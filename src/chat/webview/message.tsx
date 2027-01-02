@@ -1,6 +1,6 @@
 import { Component, type ComponentChildren } from "preact";
-import { useEffect, useState } from "preact/hooks";
-import type { ChatLimitInfo, ChatMessage, ChatPart, ChatSessionMeta, ChatSubagentRun, ChatSubagentStep } from "../shared/protocol";
+import { useEffect, useMemo, useState } from "preact/hooks";
+import type { ChatLimitInfo, ChatLiveCommand, ChatMessage, ChatPart, ChatSessionMeta, ChatSubagentRun, ChatSubagentStep } from "../shared/protocol";
 import { postMessage } from "./api";
 import { AttachmentChip } from "./attachment-chip";
 import { ChatImage } from "./chat-image";
@@ -13,6 +13,8 @@ import { useCopyFeedback } from "./clipboard";
 import { markdownToHtml, markdownToPlain } from "./markdown-lex";
 import { PluginFrames } from "./plugin-frames";
 import type { ChatStore } from "./store";
+import { LiveCommand, ToolDetails, useLiveCommand } from "./tool-details-view";
+import { parseTerminalResult, terminalRowDetail } from "./tool-details";
 import { chainSummary, foldedItems, groupParts, type ChainItem } from "./tool-chain";
 
 type ToolResultPart = Extract<ChatPart, { kind: "toolResult" }>;
@@ -279,7 +281,7 @@ function MessageView({ message, running, runDetail, modelLabel, editing, compact
 											class="msg-notice-retry"
 											onClick={() => postMessage({ type: "retryTurn", messageId: message.id })}
 										>
-											Retry
+											{part.level === "warning" ? "Continue" : "Retry"}
 										</button>
 									) : null}
 								</div>
@@ -404,6 +406,7 @@ function ToolChain({ items, active, running, results, messageId, store }: ToolCh
 						: (
 							<ToolCallCard
 								key={part.callId}
+								callId={part.callId}
 								name={part.name}
 								input={part.input}
 								result={results.get(part.callId)}
@@ -623,6 +626,7 @@ function LimitCard({ level, text, limit, messageId, sessionId, autoContinue, alt
 }
 
 interface ToolCallProps {
+	callId: string;
 	name: string;
 	input: unknown;
 	result: ToolResultPart | undefined;
@@ -643,10 +647,12 @@ interface ToolRowProps {
 	title: ComponentChildren;
 	detail?: string;
 	summary: string;
+	/** Stays in view under a closed row too. */
+	live?: ComponentChildren;
 	children: ComponentChildren;
 }
 
-function ToolRow({ state, running, title, detail, summary, children }: ToolRowProps) {
+function ToolRow({ state, running, title, detail, summary, live, children }: ToolRowProps) {
 	const [open, setOpen] = useState(false);
 	return (
 		<div class={`tool-row tool-row-${state}`}>
@@ -663,6 +669,7 @@ function ToolRow({ state, running, title, detail, summary, children }: ToolRowPr
 				<Chevron open={open} class="tool-row-chevron" />
 			</button>
 			{open ? <div class="tool-row-body">{children}</div> : null}
+			{live ? <div class="tool-row-body">{live}</div> : null}
 		</div>
 	);
 }
@@ -677,27 +684,52 @@ function toolGlyph(state: ToolRowState, running: boolean): ComponentChildren {
 	return running ? <span class="tool-spinner" /> : <Icon name="minus" size={12} />;
 }
 
-function prettyInput(input: unknown): string {
-	try {
-		return typeof input === "string" ? input : JSON.stringify(input, null, 2) ?? String(input);
-	} catch {
-		return String(input);
-	}
+/** Asks for the whole text once its row is open; true while only the preview is there. */
+function useFullResult(part: ToolResultPart | undefined, messageId: string, store: ChatStore): boolean {
+	const callId = part?.callId;
+	const preview = part?.preview === true;
+	useEffect(() => {
+		if (preview && callId !== undefined) {
+			store.loadToolResult(messageId, callId);
+		}
+	}, [preview, callId, messageId, store]);
+	return preview;
 }
 
-function ToolCallCard({ name, input, result, running, messageId, store }: ToolCallProps) {
+function ToolCallBody({ name, input, result, live, messageId, store }: Omit<ToolCallProps, "running" | "callId"> & { live: ChatLiveCommand | undefined }) {
+	const loading = useFullResult(result, messageId, store);
+	return (
+		<>
+			<ToolDetails name={name} input={input} output={result?.text} isError={result?.isError} live={live} />
+			{result ? <ToolResultImages part={result} messageId={messageId} /> : null}
+			{loading ? <div class="part-loading">Loading full output…</div> : null}
+		</>
+	);
+}
+
+function ToolCallCard({ callId, name, input, result, running, messageId, store }: ToolCallProps) {
 	const described = describeToolCall(name, input);
-	const state: ToolRowState = result ? (result.isError ? "error" : "ok") : "pending";
-	const detail = state === "error" ? firstTextLine(result?.text ?? "") : described.detail;
+	const live = useLiveCommand(store.liveCommands, callId);
+	const working = live !== undefined && !live.ended;
+	const state: ToolRowState = result && !working ? (result.isError ? "error" : "ok") : "pending";
 	const command = name === "run_in_terminal" ? toolCommand(input) : undefined;
+	const text = command === undefined ? undefined : result?.text;
+	const terminal = useMemo(() => text === undefined ? undefined : parseTerminalResult(text), [text]);
+	const detail = state === "error" ? firstTextLine(result?.text ?? "")
+		: terminal && !working ? terminalRowDetail(terminal, live?.ended) : described.detail;
 	const title = command === undefined
 		? described.title
-		: <span>Ran <span class="tool-row-command">{command}</span></span>;
+		: <span>{working ? "Running" : "Ran"} <span class="tool-row-command">{command}</span></span>;
 	return (
-		<ToolRow state={state} running={running} title={title} detail={detail || undefined} summary={summarizeInput(input)}>
-			<div class="tool-row-label">Input</div>
-			<pre class="tool-input">{prettyInput(input)}</pre>
-			{result ? <ToolResultDetails part={result} messageId={messageId} store={store} openByDefault /> : null}
+		<ToolRow
+			state={state}
+			running={running || working}
+			title={title}
+			detail={detail || undefined}
+			summary={summarizeInput(input)}
+			live={working ? <LiveCommand command={live} /> : undefined}
+		>
+			<ToolCallBody name={name} input={input} result={result} live={live} messageId={messageId} store={store} />
 		</ToolRow>
 	);
 }
@@ -714,6 +746,21 @@ function ToolResultCard({ part, messageId, store }: ToolResultProps) {
 		>
 			<ToolResultDetails part={part} messageId={messageId} store={store} openByDefault />
 		</ToolRow>
+	);
+}
+
+function ToolResultImages({ part, messageId }: { part: ToolResultPart; messageId: string }) {
+	return (
+		<>
+			{part.images?.map((image, index) => (
+				<ChatImage
+					key={`${index}-${image.name ?? image.mimeType}`}
+					source={{ kind: "tool", messageId, callId: part.callId, index }}
+					label={image.name ?? "Image from the tool"}
+					title={`${image.name ?? image.mimeType} · ${formatBytes(image.byteLength)}`}
+				/>
+			))}
+		</>
 	);
 }
 
@@ -748,14 +795,7 @@ function ToolResultDetails({ part, messageId, store, report, openByDefault }: To
 		>
 			<summary><Chevron />{toolResultLabel(part, markdown)}</summary>
 			{markdown ? <div class="tool-report"><Markdown text={part.text} /></div> : <pre class="tool-output">{part.text}</pre>}
-			{open ? part.images?.map((image, index) => (
-				<ChatImage
-					key={`${index}-${image.name ?? image.mimeType}`}
-					source={{ kind: "tool", messageId, callId: part.callId, index }}
-					label={image.name ?? "Image from the tool"}
-					title={`${image.name ?? image.mimeType} · ${formatBytes(image.byteLength)}`}
-				/>
-			)) : null}
+			{open ? <ToolResultImages part={part} messageId={messageId} /> : null}
 			{loading && part.preview ? <div class="part-loading">Loading full output…</div> : null}
 		</details>
 	);
@@ -878,12 +918,9 @@ function SubagentToolStep({ step }: { step: Extract<ChatSubagentStep, { kind: "t
 			)}
 			{expandable && open ? (
 				<div class="subagent-step-body">
-					<div class="tool-row-label">Input</div>
-					<pre class="tool-input">{step.input ?? step.summary}</pre>
+					<ToolDetails name={step.name} input={input ?? step.input ?? step.summary} output={step.output} isError={step.isError} />
 					{step.output !== undefined ? (
 						<>
-							<div class="tool-row-label">Output</div>
-							<pre class="tool-output">{step.output}</pre>
 							{step.outputChars !== undefined && step.outputChars > step.output.length ? (
 								<div class="subagent-step-note">
 									First {step.output.length.toLocaleString("en-US")} of {step.outputChars.toLocaleString("en-US")} characters.

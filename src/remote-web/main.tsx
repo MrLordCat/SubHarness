@@ -4,6 +4,7 @@ import "./vscode-shim";
 import { render } from "preact";
 
 import "../chat/webview/chat.css";
+import { watchBarColors } from "./bar-colors";
 import { RemoteClient } from "./client";
 import { ExternalListBridge } from "./external-list";
 import { resolveHost } from "./host";
@@ -49,16 +50,17 @@ async function main(): Promise<void> {
 		root.innerHTML = "<p class=\"remote-note\">This browser has no WebCrypto; SubHarness Remote needs a secure (https) page.</p>";
 		return;
 	}
-	if (!await supportsKeys()) {
-		external?.failStartup();
-		root.innerHTML = "<p class=\"remote-note\">This browser lacks the encryption SubHarness Remote needs (X25519 and Ed25519 in WebCrypto). Update the browser or the system WebView.</p>";
-		return;
-	}
 	try {
 		const client = await RemoteClient.start(host);
 		render(<Shell client={client} external={external} />, root);
+		watchBarColors(host);
 	} catch (error) {
 		external?.failStartup();
+		// Asked only now: a browser that has this device's keys supports them, and the start does not wait for the answer.
+		if (!await supportsKeys()) {
+			root.innerHTML = "<p class=\"remote-note\">This browser lacks the encryption SubHarness Remote needs (X25519 and Ed25519 in WebCrypto). Update the browser or the system WebView.</p>";
+			return;
+		}
 		const note = document.createElement("p");
 		note.className = "remote-note";
 		note.textContent = `SubHarness Remote could not start: ${error instanceof Error ? error.message : String(error)}`;

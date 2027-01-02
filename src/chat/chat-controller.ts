@@ -16,6 +16,7 @@ import { chatRequestBreakdown, type ChatRequestBreakdownEvent } from "./request-
 import { activeCompaction, systemMessage, type ChatCompactionPart } from "./lm-messages";
 import { MEMORY_INDEX_ID, type ChatMemoryContext, type ChatMemoryReview, type ChatMemorySource } from "./memory-context";
 import { MEMORY_TOOL_NAMES } from "../memory/tools";
+import { resolveToolPath } from "./tools/workspace-paths";
 import type { ChatMemoryStore } from "./memory-store";
 import { CHAT_MAX_REQUESTS, DEFAULT_CHAT_TITLE, titleFromParts, type ChatSessionStore, type StoredSubagent } from "./session-store";
 import { chatExportFileName, renderChatMarkdown } from "./chat-export";
@@ -56,6 +57,7 @@ import type {
 	ChatPluginChange,
 	ChatPluginInfo,
 	ChatPluginTheme,
+	ChatLiveCommand,
 	ChatPluginView,
 	ChatPart,
 	ChatPastedFile,
@@ -164,9 +166,20 @@ export interface ChatControllerDeps {
 	remote?: { enabled(): boolean; onDidChange?: vscode.Event<void> };
 	/** The plugins of this project and what they show. */
 	plugins?: ChatPluginSource;
+	/** Commands that run for a while, with their output so far. */
+	liveCommands?: ChatLiveCommandSource;
+	/** Runs a project's quick checks on files a subagent changed; undefined when there are none or they are off. */
+	autoChecks?(files: readonly string[], token: vscode.CancellationToken, onStart: (names: string[]) => void): Promise<{ summary: string; failures?: string } | undefined>;
 }
 
 type Subscribe<T> = (listener: (event: T) => void) => { dispose(): void };
+
+export interface ChatLiveCommandSource {
+	list(chatId: string): ChatLiveCommand[];
+	/** Ctrl+C for the command of a call; false when none runs under it. */
+	stop(chatId: string, callId: string): boolean;
+	readonly onChange: Subscribe<{ chatId: string; command: ChatLiveCommand }>;
+}
 
 export interface ChatPluginSource {
 	list(): ChatPluginInfo[];
@@ -217,7 +230,7 @@ export interface ChatQuotaSource {
 }
 
 export interface ChatPromptProvider {
-	systemPrompt(options?: { subagents?: boolean }): Promise<string>;
+	systemPrompt(options?: { subagents?: boolean; forSubagent?: boolean }): Promise<string>;
 	turnContext(): string;
 }
 
@@ -240,6 +253,13 @@ export interface ChatCompactionDeps {
 
 const ACTIVE_SESSION_KEY = "llamacpp.chat.activeSession";
 const LAST_MODEL_KEY = "llamacpp.chat.lastModel";
+/** Answers being written, chat id to message id; what a start finds here was cut off. */
+const RUNNING_ANSWERS_KEY = "llamacpp.chat.runningAnswers";
+/** Notices at one start; the other chats keep their Continue button. */
+const MAX_INTERRUPTED_OFFERS = 3;
+const STOPPED_NOTICE = "Stopped.";
+/** Tools whose use is the main agent's decision; their descriptions would only lengthen a subagent's prompt. */
+const MAIN_AGENT_TOOLS: ReadonlySet<string> = new Set([...Object.values(MEMORY_TOOL_NAMES), "plugins", "remote_projects"]);
 /** The models of the last start, in the global state. The chat shows them until the providers have answered. */
 const MODEL_CACHE_KEY = "llamacpp.chat.modelCache";
 const MODEL_CACHE_MAX_CHARS = 400_000;
@@ -845,6 +865,8 @@ export function parseWebviewMessage(value: unknown): WebviewMessage | undefined 
 			return typeof value.messageId === "string" && typeof value.index === "number" && Number.isInteger(value.index) && value.index >= 0
 				? { type: "loadPartText", messageId: value.messageId, index: value.index }
 				: undefined;
+		case "stopCommand":
+			return typeof value.callId === "string" && value.callId.length > 0 && value.callId.length <= 512 ? { type: "stopCommand", callId: value.callId } : undefined;
 		case "listPlugins": return { type: "listPlugins" };
 		case "pluginAction":
 			return typeof value.key === "string" && value.key.length <= 300 && typeof value.action === "string" && value.action.length <= 100
@@ -1093,6 +1115,33 @@ function chatState(runtime: SessionRuntime | undefined): RemoteChatSummary["stat
 				: runtime.running || runtime.preparing || runtime.busy ? "running" : "idle";
 }
 
+/** Text of the files named for a subagent's task, at most; the rest it reads itself. */
+const TASK_FILES_MAX_CHARS = 80_000;
+/** And at most this share of its window, counted with three characters a token. */
+const TASK_FILES_WINDOW_SHARE = 0.2;
+
+/** Absolute paths a read_file call names. */
+function readPaths(input: unknown): string[] {
+	const value = isRecord(input) ? input : {};
+	const roots = vscode.workspace.workspaceFolders?.map(folder => folder.uri.fsPath) ?? [];
+	return [value, ...(Array.isArray(value.files) ? value.files.filter(isRecord) : [])].flatMap(item => {
+		try {
+			return typeof item.filePath === "string" ? [resolveToolPath(item.filePath, roots)] : [];
+		} catch {
+			return [];
+		}
+	});
+}
+
+function checkFeedback(failures: string, others: boolean): string {
+	return [
+		"The host ran the project's checks after your last edit, and they failed:", failures,
+		"Repair what your changes broke, then give your complete final report again. "
+			+ "Leave errors that have nothing to do with your changes, and name them in the report."
+			+ (others ? " Other agents work in this project now, so errors in files you did not touch may be theirs." : ""),
+	].join("\n\n");
+}
+
 interface RemoteClient {
 	viewer: RemoteChatViewer;
 	sessionId?: string;
@@ -1118,6 +1167,9 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 	readonly onRemoteNotice = this._remoteNotices.event;
 	private readonly _remoteSubscription: vscode.Disposable | undefined;
 	private readonly _pluginSubscriptions: ReadonlyArray<{ dispose(): void }>;
+	private readonly _liveCommandSubscription: { dispose(): void } | undefined;
+	/** Answers being written now, by chat: a start that finds some left over offers to continue them. */
+	private readonly _runningAnswers = new Map<string, string>();
 	private readonly _modelChangeSubscription: vscode.Disposable;
 	private _models: vscode.LanguageModelChatInformation[] = [];
 	private _modelsLoaded = false;
@@ -1149,8 +1201,12 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 	/** Auto-continue timers per chat id. */
 	private readonly _autoTimers = new Map<string, { dispose(): void }>();
 
+	/** Answers the last session of this window left unfinished; read before a new one can replace them. */
+	private _answersLeft: unknown;
+
 	constructor(deps: ChatControllerDeps) {
 		this._deps = deps;
+		this._answersLeft = deps.state.get(RUNNING_ANSWERS_KEY);
 		const known = deps.globalState?.get<vscode.LanguageModelChatInformation[]>(MODEL_CACHE_KEY);
 		this._models = Array.isArray(known) ? known.filter(model => typeof model?.id === "string" && typeof model.name === "string") : [];
 		this._modelChangeSubscription = deps.onDidChangeModels(() => { void this._onModelsChanged(); });
@@ -1183,6 +1239,12 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 				this._postPluginViewers(sessionId => chatId === undefined || chatId === sessionId ? { type: "pluginData", key, data } : undefined);
 			}),
 		] : [];
+		this._liveCommandSubscription = deps.liveCommands?.onChange(({ chatId, command }) => {
+			if (chatId === this._activeId) {
+				this._broadcast({ type: "liveCommand", command });
+			}
+			this._postPluginViewers(sessionId => sessionId === chatId ? { type: "liveCommand", command } : undefined);
+		});
 		// Continuations that were pending when VS Code closed come back without the chat view being opened.
 		void this._restoreAutoContinue().catch(error => {
 			this._log("chat.auto_continue.restore_failed", { message: errorMessage(error) });
@@ -1230,7 +1292,7 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 		return { type: "plugins", plugins: plugins.list(), ...(theme ? { theme } : {}) };
 	}
 
-	/** Phones and browsers draw plugins in the chat they have open; a window that follows its task there does not. */
+	/** Phones and browsers draw plugins and running commands in the chat they have open; a window that follows its task there does not. */
 	private _postPluginViewers(message: (sessionId: string) => HostMessage | undefined): void {
 		for (const client of this._remoteClients) {
 			const told = client.sessionId === undefined || client.viewer.opensAnyChat ? undefined : message(client.sessionId);
@@ -1984,6 +2046,7 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 		this._modelChangeSubscription.dispose();
 		this._remoteSubscription?.dispose();
 		this._pluginSubscriptions.forEach(subscription => { subscription.dispose(); });
+		this._liveCommandSubscription?.dispose();
 		this._remoteClients.clear();
 		this._remotePreviews.dispose();
 		this._remoteChatsChanged.dispose();
@@ -2199,6 +2262,14 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 			case "deleteMemory":
 				await this._deleteMemory(message.id);
 				return;
+			case "stopCommand": {
+				const sessionId = source.kind === "remote" ? source.client.sessionId : this._activeId;
+				if (sessionId !== undefined) {
+					const stopped = this._deps.liveCommands?.stop(sessionId, message.callId) === true;
+					this._log("chat.command.stop", { stopped });
+				}
+				return;
+			}
 			case "listPlugins":
 				if (this._deps.plugins) {
 					await this._deps.plugins.refresh();
@@ -2747,6 +2818,7 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 			runtime.running = running;
 			runtime.preparing = undefined;
 			started = true;
+			this._trackAnswer(runtime.meta.id, assistant.id);
 			runtime.completion = this._runTurn(running, model, history, turn, review?.notice);
 			await runtime.completion;
 		} finally {
@@ -2908,7 +2980,7 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 							if (request.subagentId) {
 								const target = [...runtime.runningSubagents.values()].find(control => control.id === request.subagentId);
 								if (target) {
-									target.inbox.push(request.prompt);
+									target.inbox.push(request.files?.length ? `${request.prompt}\n\nFiles to read for this: ${request.files.map(file => file.replace(/:(\d+(?:-\d+)?)$/, " (lines $1)")).join(", ")}` : request.prompt);
 									return Promise.resolve(`Sent to ${request.subagentId}. It reads the message after its current step and keeps working; its report arrives as usual (wait_subagents).`);
 								}
 							}
@@ -2965,7 +3037,8 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 					&& tool.name !== TODO_TOOL_NAME
 					&& tool.name !== ASK_QUESTIONS_TOOL_NAME
 					&& tool.name !== LIST_TOOLS_TOOL_NAME
-					&& tool.name !== REQUEST_TOOLS_TOOL_NAME);
+					&& tool.name !== REQUEST_TOOLS_TOOL_NAME
+					&& !MAIN_AGENT_TOOLS.has(tool.name));
 			},
 			invoke: (name, input, token, callId) => invoke(name, input, token, callId, true, owner, this._resultChars(modelId)),
 		});
@@ -3100,6 +3173,10 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 				this._addPart(running, { kind: "notice", level: "info", text: "Stopped." });
 			}
 			void this._persistEnd(running);
+			// An answer the closing window cut off stays on the list, for the next start.
+			if (!this._disposed) {
+				this._trackAnswer(runtime.meta.id, undefined);
+			}
 			this._recordRemotePreview(runtime);
 			// A queued message starts the next turn at once, so only the last turn of a run notifies.
 			if (!stopped && runtime.queued.length === 0) {
@@ -3185,11 +3262,17 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 		const wrapped: ChatToolExecutor = {
 			get tools() { return executor.tools; },
 			invoke: async (name, input, toolToken, toolCallId) => {
-				// Terminal commands do not expose their written paths.
+				const run = () => executor.invoke(name, input, toolToken, toolCallId);
 				if (!source.isReadOnly?.(name)) {
-					await files.capture(source.writtenPaths?.(name, input) ?? []);
+					const written = source.writtenPaths?.(name, input) ?? [];
+					await files.capture(written);
+					// Terminal commands do not expose their written paths.
+					return written.length > 0 ? run() : files.during(run);
 				}
-				return executor.invoke(name, input, toolToken, toolCallId);
+				if (name === "read_file") {
+					await files.watch(readPaths(input));
+				}
+				return run();
 			},
 		};
 		const fileReport = () => files.report(vscode.workspace.workspaceFolders?.map(folder => folder.uri.fsPath) ?? []);
@@ -3202,17 +3285,37 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 		const control: RunningSubagent = { ...(subagentId ? { id: subagentId } : {}), callId, inbox: [], cts };
 		runtime.runningSubagents.set(callId, control);
 		try {
-			const memory = await this._memoryContext(request.prompt, entry?.history ?? []);
+			const memory = await this._memoryContext(request.prompt, entry?.history ?? [], true);
+			const given = request.files?.length ? await this._taskFiles(request.files, wrapped, model, cts.token) : undefined;
+			let checked: string | undefined;
 			const result = await runChatSubagent({
 				backend: this._deps.backend,
 				model,
-				request: { ...request, description },
+				request: { ...request, description, ...(given ? { prompt: `${request.prompt}\n\n${given}` } : {}) },
 				callId,
+				verify: async (attempt, onStart) => {
+					const changed = await files.changed();
+					if (changed.length === 0 || !this._deps.autoChecks) {
+						return undefined;
+					}
+					const answer = await this._deps.autoChecks(changed, cts.token, names => onStart(`Checking the changes: ${names.join(", ")}…`)).catch(error => {
+						this._log("chat.subagent.check_failed", { message: errorMessage(error) });
+						return undefined;
+					});
+					if (!answer?.failures) {
+						return answer;
+					}
+					// The same errors again mean the subagent left them on purpose or cannot repair them.
+					const repeated = checked === answer.failures;
+					checked = answer.failures;
+					this._log("chat.subagent.check_feedback", { attempt, repeated });
+					return repeated ? { summary: answer.summary } : { summary: answer.summary, feedback: checkFeedback(answer.failures, runtime.runningSubagents.size > 1) };
+				},
 				conversationId: running.sessionId,
 				tools: wrapped,
 				token: cts.token,
 				inbox: () => control.inbox.splice(0),
-				system: await this._systemPrompt(),
+				system: await this._systemPrompt({ forSubagent: true }),
 				hostContext: this._turnContext(),
 				...(memory ? { memory } : {}),
 				...(entry ? { history: entry.history, invocationId: `chat-subagent-${runtime.meta.id}-${entry.id}` } : {}),
@@ -3874,8 +3977,27 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 			: `${model.name} cleaned up the shared memory${changes}. "SubHarness: Restore Shared Memory" brings entries back.`, "Open Chat").catch(() => undefined);
 	}
 
+	/** The files the main agent named for a task, as read_file shows them, within a share of the subagent's window. */
+	private async _taskFiles(files: readonly string[], tools: ChatToolExecutor, model: vscode.LanguageModelChatInformation, token: vscode.CancellationToken): Promise<string> {
+		const budget = Math.min(TASK_FILES_MAX_CHARS, model.maxInputTokens > 0 ? Math.floor(model.maxInputTokens * TASK_FILES_WINDOW_SHARE * 3) : TASK_FILES_MAX_CHARS);
+		const blocks: string[] = [];
+		let chars = 0;
+		for (const file of files) {
+			const range = /^(.*?):(\d+)(?:-(\d+))?$/.exec(file);
+			const input = range ? { filePath: range[1], startLine: Number(range[2]), endLine: Number(range[3] ?? range[2]) } : { filePath: file };
+			if (token.isCancellationRequested) {
+				throw new vscode.CancellationError();
+			}
+			const result = await tools.invoke("read_file", input, token).catch(error => ({ text: errorMessage(error), isError: true }));
+			const text = chars + result.text.length > budget ? `File: ${file} is not included, the task is long enough; read it yourself.` : result.text;
+			chars += text.length;
+			blocks.push(text);
+		}
+		return `<files>\n${blocks.join("\n\n")}\n</files>`;
+	}
+
 	/** Retrieves memory the earlier messages do not show yet; a failure leaves the turn without memory. */
-	private async _memoryContext(text: string, messages: readonly ChatMessage[]): Promise<ChatMemoryContext | undefined> {
+	private async _memoryContext(text: string, messages: readonly ChatMessage[], forSubagent = false): Promise<ChatMemoryContext | undefined> {
 		const memory = this._deps.memory;
 		if (!memory) {
 			return undefined;
@@ -3888,7 +4010,7 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 			}
 		}
 		try {
-			const context = await memory.context(text, known);
+			const context = await memory.context(text, known, { index: !forSubagent });
 			if (context) {
 				const entries = context.revisions.filter(revision => revision.id !== MEMORY_INDEX_ID).length;
 				this._log("chat.memory.context", { entries, index: context.revisions.length > entries, chars: context.text.length });
@@ -3900,7 +4022,7 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 		}
 	}
 
-	private async _systemPrompt(options?: { subagents?: boolean }): Promise<string | undefined> {
+	private async _systemPrompt(options?: { subagents?: boolean; forSubagent?: boolean }): Promise<string | undefined> {
 		try {
 			return await this._deps.prompt?.systemPrompt(options);
 		} catch (error) {
@@ -4834,6 +4956,14 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 		if (typeof this._deps.state.get<string>(ACTIVE_SESSION_KEY) === "string") {
 			await this._ensureSession();
 		}
+		const left = this._answersLeft;
+		this._answersLeft = undefined;
+		if (isRecord(left)) {
+			await this._offerInterrupted(left);
+			if (this._runningAnswers.size === 0 && !this._disposed) {
+				await this._deps.state.update(RUNNING_ANSWERS_KEY, undefined);
+			}
+		}
 	}
 
 	private async _onModelsChanged(): Promise<void> {
@@ -4930,6 +5060,53 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 		return runtime;
 	}
 
+	private _trackAnswer(sessionId: string, messageId: string | undefined): void {
+		if (messageId === undefined) {
+			this._runningAnswers.delete(sessionId);
+		} else {
+			this._runningAnswers.set(sessionId, messageId);
+		}
+		void Promise.resolve(this._deps.state.update(RUNNING_ANSWERS_KEY, this._runningAnswers.size > 0 ? Object.fromEntries(this._runningAnswers) : undefined))
+			.catch(error => this._log("chat.running.persist_failed", { message: errorMessage(error) }));
+	}
+
+	/** After a start: offers to continue each answer that was cut off when VS Code closed or reloaded, also in chats not shown. */
+	private async _offerInterrupted(left: Record<string, unknown>): Promise<void> {
+		let offered = 0;
+		for (const [sessionId, messageId] of Object.entries(left)) {
+			const meta = await this._deps.store.get(sessionId);
+			// A task of another project's agent is its sender's to repeat.
+			if (!meta || meta.delegatedFrom || this._disposed || offered >= MAX_INTERRUPTED_OFFERS) {
+				continue;
+			}
+			let runtime: SessionRuntime | undefined;
+			await this._switchSession(async () => { runtime = await this._runtime(meta); });
+			const answer = runtime?.messages.at(-1);
+			if (!runtime || !answer || answer.id !== messageId || runtime.running || runtime.busy || runtime.preparing) {
+				continue;
+			}
+			const last = answer.parts.at(-1);
+			if (last?.kind === "notice" && last.text === STOPPED_NOTICE) {
+				// The closing window still saved the end of this answer; nobody had pressed Stop.
+				await this._markInterrupted(sessionId, runtime.messages, answer.id);
+				if (sessionId === this._activeId) {
+					this._broadcast(this._initMessage());
+				}
+			} else if (last?.kind !== "notice" || last.text !== INTERRUPTED_NOTICE) {
+				continue;
+			}
+			offered++;
+			const target = runtime;
+			this._log("chat.interrupted.offered", { active: sessionId === this._activeId });
+			void this._deps.notify?.(`VS Code closed while "${meta.title}" was being answered.`, "Continue").then(async accepted => {
+				if (accepted && !this._disposed) {
+					await this.openSession(sessionId);
+					await this._retryTurn(this._runtimes.get(sessionId) ?? target, answer.id);
+				}
+			}).catch(error => this._log("chat.interrupted.continue_failed", { message: errorMessage(error) }));
+		}
+	}
+
 	/** Adds the warning once: the end marker that follows keeps the next load from flagging it again. */
 	private async _markInterrupted(sessionId: string, messages: ChatMessage[], messageId: string | undefined): Promise<void> {
 		const message = messageId === undefined ? undefined : messages.find(candidate => candidate.id === messageId);
@@ -5013,6 +5190,7 @@ export class ChatController implements ChatWebviewBridge, vscode.Disposable {
 				plugins: this._deps.plugins.list(), pluginViews: this._deps.plugins.views(runtime.meta.id),
 				...(pluginTheme ? { pluginTheme } : {}),
 			} : {}),
+			...(this._deps.liveCommands && withPlugins ? { liveCommands: this._deps.liveCommands.list(runtime.meta.id) } : {}),
 		};
 	}
 

@@ -31,6 +31,13 @@ export interface SubHarnessHost {
 	onEvent?(listener: (event: { type: "resume" | "pause" | "push"; data?: string }) => void): void;
 	/** Opt in before app.js starts. The client calls onReady before starting any asynchronous work. */
 	externalChatList?: { onReady(api: ExternalListApi): void };
+	/**
+	 * Names the signed-in account, opaque and stable. With it a browser keeps the account's last lists (signed records
+	 * and ciphertext) in IndexedDB and shows them before it is connected; without it nothing is kept.
+	 */
+	cacheScope?: string;
+	/** Called with the colours (`rgb(…)`) of the client's top and bottom edge whenever they change, for the system bars. */
+	setBarColors?(colors: { top: string; bottom: string }): void;
 }
 
 declare global {

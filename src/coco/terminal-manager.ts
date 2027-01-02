@@ -191,8 +191,12 @@ const isWindowsPowerShell = (shell: string | undefined, platform: NodeJS.Platfor
 };
 
 /** The command a new terminal runs once before its first command: PowerShell preparation on Windows, nothing elsewhere. */
-export function shellPrepareCommand(shell: string | undefined, platform: NodeJS.Platform = process.platform): string | undefined {
-	return isWindowsPowerShell(shell, platform) ? POWERSHELL_PREPARE_COMMAND : undefined;
+export function shellPrepareCommand(shell: string | undefined, platform: NodeJS.Platform = process.platform, ripgrepDir?: string): string | undefined {
+	if (!isWindowsPowerShell(shell, platform)) { return undefined; }
+	// Models reach for rg in every project; VS Code brings one. The command has to stay ASCII (see above).
+	return ripgrepDir && /^[\x20-\x7e]+$/.test(ripgrepDir) && !ripgrepDir.includes("'")
+		? `${POWERSHELL_PREPARE_COMMAND}; if (-not (Get-Command rg -ErrorAction Ignore)) { $env:Path += ';${ripgrepDir}' }`
+		: POWERSHELL_PREPARE_COMMAND;
 }
 
 /**

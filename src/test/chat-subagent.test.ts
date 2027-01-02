@@ -4,7 +4,7 @@ import type { ChatToolExecutor } from "../chat/agent-loop";
 import type { ChatMemoryContext } from "../chat/memory-context";
 import type { ChatMessage, ChatSubagentRun, ChatSubagentStep } from "../chat/shared/protocol";
 import { staleToolResultText } from "../chat/lm-messages";
-import { cleanSubagentHistory, fitSubagentHistory, runChatSubagent, SUBAGENT_INSTRUCTIONS, type SubagentCompaction } from "../chat/subagent-runner";
+import { cleanSubagentHistory, fitSubagentHistory, runChatSubagent, SUBAGENT_CHECK_ROUNDS, SUBAGENT_INSTRUCTIONS, type SubagentCompaction, type SubagentRunOptions } from "../chat/subagent-runner";
 import { createChatToolSource } from "../chat/tool-executor";
 import { ChatToolCatalog, type ToolRegistry } from "../chat/tools/catalog";
 import { createCloseSubagentTool, createSubagentTool, parseSubagentInput, promptDescription, SUBAGENT_TOOL_NAME, subagentLimitMessage } from "../chat/tools/subagent-tool";
@@ -102,6 +102,7 @@ function subagentRun(backend: FakeBackend, options: {
 	model?: vscode.LanguageModelChatInformation;
 	retryDelays?: readonly number[];
 	inbox?: () => string[];
+	verify?: SubagentRunOptions["verify"];
 	onHistory?: (history: ChatMessage[]) => void;
 	onFinish: (run: ChatSubagentRun) => void;
 }): Promise<string> {
@@ -121,6 +122,7 @@ function subagentRun(backend: FakeBackend, options: {
 		compaction: options.compaction,
 		retryDelays: options.retryDelays,
 		inbox: options.inbox,
+		verify: options.verify,
 		onHistory: options.onHistory,
 	}).then(result => result.report);
 }
@@ -704,6 +706,71 @@ suite("chat subagent", () => {
 		assert.ok(notice?.kind === "notice");
 		assert.strictEqual(notice.level, "warning");
 		assert.strictEqual(notice.text, "Connection lost (terminated); retrying in 20 ms (attempt 1 of 3).");
+	});
+
+	test("failed checks go back to the subagent twice at most, and the report keeps its content", async () => {
+		const say = (text: string): Round => progress => progress.report(new vscode.LanguageModelTextPart(text));
+		const repaired = new FakeBackend([say("Added query() to store.ts and exported its types."), say("Fixed the import.")]);
+		const attempts: number[] = [];
+		let finished: ChatSubagentRun | undefined;
+		const report = await subagentRun(repaired, {
+			verify: async (attempt, onStart) => {
+				attempts.push(attempt);
+				onStart("Checking the changes: compile…");
+				return attempt === 0 ? { summary: "compile FAILED (exit 2)", feedback: "compile failed: TS1" } : { summary: "compile PASSED" };
+			},
+			onFinish: run => { finished = run; },
+		});
+		assert.deepStrictEqual(attempts, [0, 1]);
+		assert.ok(repaired.requests[1].messages.some(message => messageText(message).includes("compile failed: TS1") && !messageText(message).includes("Message from the agent")));
+		assert.strictEqual(report, "Fixed the import.\n\nIts report before the checks:\nAdded query() to store.ts and exported its types.\n\nChecks run by the host after its last edit: compile PASSED.");
+		assert.deepStrictEqual(finished?.steps.flatMap(step => step.kind === "notice" ? [`${step.level}: ${step.text}`] : []), [
+			"info: Checking the changes: compile…", "warning: Checks: compile FAILED (exit 2).", "info: Checking the changes: compile…", "info: Checks: compile PASSED.",
+		]);
+
+		const stubborn = new FakeBackend([say("One"), say("Two, longer"), say("Three, the whole report")]);
+		const failed = await subagentRun(stubborn, { verify: async () => ({ summary: "lint FAILED (exit 1)", feedback: "lint failed" }), onFinish: () => undefined });
+		assert.strictEqual(stubborn.requests.length, 1 + SUBAGENT_CHECK_ROUNDS);
+		assert.strictEqual(failed, "Three, the whole report\n\nChecks run by the host after its last edit: lint FAILED (exit 1). It was shown the errors and did not repair them.");
+
+		const broken = await subagentRun(new FakeBackend([say("The whole report"), () => { throw new Error("no such model"); }]), {
+			verify: async () => ({ summary: "lint FAILED (exit 1)", feedback: "lint failed" }), onFinish: run => { finished = run; },
+		});
+		assert.strictEqual(broken, "The whole report\n\nChecks run by the host after its last edit: lint FAILED (exit 1). Its repair broke off: no such model");
+		assert.strictEqual(finished?.status, "done");
+
+		const nothing = await subagentRun(new FakeBackend([say("Only read")]), { verify: async () => undefined, onFinish: () => undefined });
+		assert.strictEqual(nothing, "Only read");
+	});
+
+	test("a message that comes while the checks run is still read", async () => {
+		const pending: string[] = [];
+		const backend = new FakeBackend([
+			progress => progress.report(new vscode.LanguageModelTextPart("First")),
+			progress => progress.report(new vscode.LanguageModelTextPart("Second")),
+			progress => progress.report(new vscode.LanguageModelTextPart("Third")),
+		]);
+		const report = await subagentRun(backend, {
+			inbox: () => pending.splice(0),
+			verify: async attempt => {
+				if (backend.requests.length < 3) { pending.push(`Also part ${backend.requests.length}`); }
+				return backend.requests.length === 1 ? { summary: "compile FAILED (exit 2)", feedback: `errors ${attempt}` } : { summary: "compile PASSED" };
+			},
+			onFinish: () => undefined,
+		});
+		assert.ok(backend.requests[1].messages.some(message => messageText(message).includes("errors 0\n\nMessage from the agent that started you:\n\nAlso part 1")));
+		assert.ok(backend.requests[2].messages.some(message => messageText(message).includes("Message from the agent that started you:\n\nAlso part 2")));
+		assert.ok(report.startsWith("Third"));
+	});
+
+	test("files name what a task is about, in this project and in another", () => {
+		assert.deepStrictEqual(parseSubagentInput({ prompt: "x", model: "Smart (Claude)", files: [" src/a.ts:10-20 "] }, MODELS).files, ["src/a.ts:10-20"]);
+		assert.deepStrictEqual(parseSubagentInput({ prompt: "x", subagentId: "sa-1", files: ["a.ts"] }, MODELS).files, ["a.ts"]);
+		assert.deepStrictEqual(parseSubagentInput({ prompt: "x", project: "Other", files: ["C:\\x\\a.ts:1-9", "C:\\x\\a.ts:20", "b.ts"] }, MODELS).files, ["C:\\x\\a.ts", "b.ts"], "another window gets whole files");
+		assert.strictEqual(parseSubagentInput({ prompt: "x", model: "Smart (Claude)", files: [] }, MODELS).files, undefined);
+		assert.throws(() => parseSubagentInput({ prompt: "x", model: "Smart (Claude)", files: "a.ts" }, MODELS), /files must be an array/);
+		assert.throws(() => parseSubagentInput({ prompt: "x", model: "Smart (Claude)", files: Array(21).fill("a.ts") }, MODELS), /at most 20 files/);
+		assert.throws(() => parseSubagentInput({ prompt: "x", subagentId: "remote:pk:chat-9", files: ["a.ts"] }, MODELS), /files cannot go with a follow-up/);
 	});
 
 	test("an inbox message yields after the current tool round and starts a new segment", async () => {

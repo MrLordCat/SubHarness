@@ -27,7 +27,8 @@ export interface ChatMemoryReview {
 
 export interface ChatMemorySource {
 	enabled(): boolean;
-	context(query: string, known: ReadonlyMap<string, string>): Promise<ChatMemoryContext | undefined>;
+	/** `index: false` leaves out the list of all entries, for an agent that has no tool to look them up. */
+	context(query: string, known: ReadonlyMap<string, string>, options?: { index?: boolean }): Promise<ChatMemoryContext | undefined>;
 	/**
 	 * Set when the memory outgrew llamacpp.memoryReviewTokens and no review started in the last day, and always when
 	 * the user asks for the review (`requested`).
@@ -163,7 +164,7 @@ export function createChatMemorySource(memory: SharedMemoryService, options: Cha
 				},
 			};
 		},
-		async context(query, known) {
+		async context(query, known, contextOptions) {
 			try {
 				if (!options.enabled()) {
 					return undefined;
@@ -203,7 +204,7 @@ export function createChatMemorySource(memory: SharedMemoryService, options: Cha
 				}
 				const indexText = lines.join("\n");
 				const indexRevision = memoryRevision(indexText);
-				const includeIndex = lines.length > 0 && known.get(MEMORY_INDEX_ID) !== indexRevision;
+				const includeIndex = contextOptions?.index !== false && lines.length > 0 && known.get(MEMORY_INDEX_ID) !== indexRevision;
 				if (revisions.length === 0 && !includeIndex) {
 					return undefined;
 				}

@@ -13,6 +13,7 @@ export default tseslint.config(
 		ignores: [
 			'.vscode-test',
 			'artifacts',
+			'.subharness',
 			'.venv',
 			'out',
 			'subprojects',

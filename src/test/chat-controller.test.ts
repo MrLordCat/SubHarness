@@ -31,6 +31,7 @@ import {
 	type ChatPastedFile,
 	type ChatPluginChange,
 	type ChatPluginInfo,
+	type ChatLiveCommand,
 	type ChatPluginView,
 	type ChatProviderQuota,
 	type ChatSignInOffer,
@@ -584,7 +585,7 @@ function createHarness(
 	backend: FakeBackend,
 	tools?: ChatToolSource,
 	changes?: ChatChangeTrackerLike,
-	extra?: Pick<ChatControllerDeps, "prompt" | "compaction" | "abandonConversation" | "quota" | "accounts" | "log" | "confirm" | "notify" | "osNotify" | "alwaysAllow" | "attachments" | "memory" | "memoryStore" | "contextSettings" | "globalState" | "saveExport" | "openImage" | "readImage" | "openFileReference" | "terminals" | "now" | "setTimer" | "maxRequests" | "remoteInitBytes" | "subagentStandIn" | "subagentBlocked" | "subagentModels" | "remote" | "remoteTasks" | "plugins">,
+	extra?: Pick<ChatControllerDeps, "prompt" | "compaction" | "abandonConversation" | "quota" | "accounts" | "log" | "confirm" | "notify" | "osNotify" | "alwaysAllow" | "attachments" | "memory" | "memoryStore" | "contextSettings" | "globalState" | "saveExport" | "openImage" | "readImage" | "openFileReference" | "terminals" | "now" | "setTimer" | "maxRequests" | "remoteInitBytes" | "subagentStandIn" | "subagentBlocked" | "subagentModels" | "remote" | "remoteTasks" | "plugins" | "liveCommands" | "autoChecks">,
 ): Harness {
 	const store = new ChatSessionStore(root);
 	const state = new FakeMemento();
@@ -3147,7 +3148,7 @@ suite("chat controller", () => {
 			progress => progress.report(new vscode.LanguageModelTextPart("REPORT")),
 			progress => progress.report(new vscode.LanguageModelTextPart("Done")),
 		]);
-		const asked: Array<{ subagents?: boolean } | undefined> = [];
+		const asked: Array<{ subagents?: boolean; forSubagent?: boolean } | undefined> = [];
 		const current = createHarness(root, backend, source, undefined, {
 			prompt: {
 				systemPrompt: async options => { asked.push(options); return options?.subagents ? "SYSTEM+GUIDE" : "SYSTEM"; },
@@ -3157,7 +3158,7 @@ suite("chat controller", () => {
 		harness = current;
 		current.webview.receive({ type: "send", text: "Delegate" });
 		await waitFor(() => current.webview.ofType("run").some(message => !message.run.running), "turn end");
-		assert.deepStrictEqual(asked, [{ subagents: true }, undefined]);
+		assert.deepStrictEqual(asked, [{ subagents: true }, { forSubagent: true }]);
 		assert.strictEqual(messageText(backend.requests[0].messages[0]), "SYSTEM+GUIDE");
 		// The subagent runner appends its own <subagent> role block to the plain prompt.
 		assert.ok(messageText(backend.requests[1].messages[0]).startsWith("SYSTEM\n\n<subagent>"));
@@ -4688,6 +4689,52 @@ suite("chat controller", () => {
 		assert.ok(result.part.text.includes("written.txt (+2, −1)"));
 	});
 
+	test("a subagent gets the named files and no tools of the main agent, and its edits are checked", async () => {
+		const file = path.join(root, "written.txt");
+		await fs.writeFile(file, "old\n");
+		const tool = (name: string, extra: Partial<ChatTool> = {}): ChatTool => ({ name, description: name, inputSchema: { type: "object" }, group: "files", invoke: async () => "ok", ...extra });
+		const reads: unknown[] = [];
+		const source = createChatToolSource({
+			enabledTools: () => [
+				createSubagentTool({ models: () => [{ id: "claude::smart", label: "Smart (Claude)", useWhen: "tests" }] }),
+				tool("plugins"), tool("remote_projects"), tool("llamacpp_store_memory"),
+				tool("read_file", { readOnly: true, invoke: async input => { reads.push(input); return `text of ${(input as { filePath: string }).filePath}`; } }),
+				tool("writer", { writes: () => [file], invoke: async () => { await fs.writeFile(file, "new\n"); return "written"; } }),
+			],
+			groups: () => [], setEnabled: async () => undefined,
+		});
+		const backend = new FakeBackend([
+			progress => progress.report(new vscode.LanguageModelToolCallPart("delegate", SUBAGENT_TOOL_NAME, { prompt: "Write", model: "Smart (Claude)", files: ["C:\\x\\a.ts:5-9", "b.ts"] })),
+			progress => progress.report(new vscode.LanguageModelToolCallPart("write", "writer", {})),
+			progress => progress.report(new vscode.LanguageModelTextPart("Report")),
+			progress => progress.report(new vscode.LanguageModelTextPart("Left as it is")),
+			progress => progress.report(new vscode.LanguageModelTextPart("Done")),
+		]);
+		const checked: string[][] = [];
+		const prompts: unknown[] = [];
+		const current = createHarness(root, backend, source, undefined, {
+			prompt: { systemPrompt: async options => { prompts.push(options); return "SYSTEM"; } } as ChatControllerDeps["prompt"],
+			autoChecks: async (files, _token, onStart) => {
+				checked.push([...files]);
+				onStart(["compile"]);
+				return { summary: "compile FAILED (exit 2)", failures: "a.ts(1,1): error TS1" };
+			},
+		});
+		harness = current;
+		current.webview.receive({ type: "send", text: "Delegate" });
+		await waitFor(() => current.webview.ofType("run").some(message => !message.run.running), "turn end");
+		assert.deepStrictEqual(reads, [{ filePath: "C:\\x\\a.ts", startLine: 5, endLine: 9 }, { filePath: "b.ts" }]);
+		assert.ok(backend.requests[1].messages.some(message => messageText(message).includes("Write\n\n<files>\ntext of C:\\x\\a.ts\n\ntext of b.ts\n</files>")));
+		assert.deepStrictEqual(backend.requests[1].options.tools?.map(item => item.name).sort(), ["read_file", "writer"]);
+		assert.ok(backend.requests[0].options.tools?.some(item => item.name === "plugins"), "the main agent keeps them");
+		assert.ok(prompts.some(options => (options as { forSubagent?: boolean } | undefined)?.forSubagent === true));
+		assert.deepStrictEqual(checked, [[file], [file]], "the same errors again end the repairs");
+		assert.ok(backend.requests[3].messages.some(message => messageText(message).includes("a.ts(1,1): error TS1") && messageText(message).includes("Repair what your changes broke")));
+		const result = current.webview.ofType("partAdded").find(message => message.part.kind === "toolResult" && message.part.callId === "delegate");
+		assert.ok(result?.part.kind === "toolResult");
+		assert.match(result.part.text, /^Left as it is\n\nChecks run by the host after its last edit: compile FAILED \(exit 2\)\. It was shown/);
+	});
+
 	test("kept subagent: a stopped background one-off stays reachable and closes after a successful follow-up", async () => {
 		const options = { models: () => [{ id: "claude::smart", label: "Smart (Claude)", useWhen: "tests" }] };
 		const source = createChatToolSource({ enabledTools: () => [createSubagentTool(options)], groups: () => [], setEnabled: async () => undefined });
@@ -5564,6 +5611,69 @@ suite("chat controller", () => {
 		second.webview.receive({ type: "ready" });
 		await waitFor(() => second.webview.ofType("init").length === 1, "second init");
 		assert.strictEqual(countWarnings(second.webview.ofType("init")[0]), 1);
+	});
+
+	test("a start offers to continue an answer the closing window cut off, also in a chat that is not shown", async () => {
+		const hang: Round = async (progress, token) => {
+			progress.report(new vscode.LanguageModelTextPart("Working"));
+			await new Promise<void>(resolve => token.onCancellationRequested(() => resolve()));
+			throw new vscode.CancellationError();
+		};
+		const first = createHarness(root, new FakeBackend([hang]));
+		harness = first;
+		first.webview.receive({ type: "send", text: "long work" });
+		await waitFor(() => first.webview.ofType("textDelta").length + first.webview.ofType("partAdded").length > 0, "the answer");
+		const left = first.state.get<Record<string, string>>("llamacpp.chat.runningAnswers");
+		const [sessionId] = Object.keys(left ?? {});
+		assert.ok(sessionId);
+		first.controller.dispose();
+		first.webview.dispose();
+		await new Promise(resolve => setTimeout(resolve, 100));
+
+		const backend = new FakeBackend([textRound("Finished.")]);
+		const notices: string[] = [];
+		const second = createHarness(root, backend, undefined, undefined, { notify: async message => { notices.push(message); return true; } });
+		harness = second;
+		const other = await second.store.create("codex::fast");
+		await second.state.update(ACTIVE_SESSION_KEY, other.id);
+		await second.state.update("llamacpp.chat.runningAnswers", left);
+		// The harness read the state before it was there, as a new window does not.
+		(second.controller as unknown as { _answersLeft: unknown })._answersLeft = left;
+		await second.controller.preload();
+		assert.strictEqual(notices.length, 1);
+		assert.match(notices[0], /^VS Code closed while "long work" was being answered\.$/);
+		await waitFor(() => backend.requests.length === 1, "the continuation");
+		assert.match(messageText(backend.requests[0].messages.at(-1)!), /interrupted: VS Code closed or reloaded/);
+		await waitFor(() => second.state.get("llamacpp.chat.runningAnswers") === undefined, "nothing left over");
+		const messages = (await second.store.loadSession(sessionId)).messages;
+		assert.strictEqual(messages.filter(message => message.continuation).length, 1);
+	});
+
+	test("live commands reach the window and a viewer of their chat, and Stop goes to that chat only", async () => {
+		const changed = new vscode.EventEmitter<{ chatId: string; command: ChatLiveCommand }>();
+		const stops: string[][] = [];
+		const command: ChatLiveCommand = { callId: "call-1", startedAt: 1, output: "line" };
+		const remote = remoteSwitch(true);
+		const current = createHarness(root, new FakeBackend(), undefined, undefined, {
+			remote: remote.deps,
+			liveCommands: { list: () => [command], stop: (chatId, callId) => { stops.push([chatId, callId]); return true; }, onChange: changed.event },
+		});
+		harness = current;
+		try {
+			current.webview.receive({ type: "ready" });
+			await waitFor(() => current.webview.ofType("init").length === 1, "init");
+			const init = current.webview.ofType("init")[0];
+			assert.deepStrictEqual(init.liveCommands, [command]);
+			changed.fire({ chatId: init.session.id, command });
+			changed.fire({ chatId: "another", command });
+			assert.strictEqual(current.webview.ofType("liveCommand").length, 1);
+			current.webview.receive({ type: "stopCommand", callId: "call-1" });
+			await waitFor(() => stops.length === 1, "stop");
+			assert.deepStrictEqual(stops, [[init.session.id, "call-1"]]);
+		} finally {
+			changed.dispose();
+			remote.dispose();
+		}
 	});
 
 	test("a failed turn is retryable and a stopped turn is not", async () => {

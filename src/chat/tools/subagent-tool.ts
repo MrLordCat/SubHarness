@@ -92,6 +92,8 @@ function findModel(models: readonly SubagentModelOption[], wanted: string): Suba
 	return loose.length === 1 ? loose[0] : undefined;
 }
 
+const MAX_TASK_FILES = 20;
+
 /** Ids of open subagents that run in another project's window: `remote:<projectKey>:<chatId>`. */
 export const REMOTE_SUBAGENT_PREFIX = "remote:";
 
@@ -108,11 +110,18 @@ export function parseSubagentInput(input: unknown, models: readonly SubagentMode
 	if (chat && (!project || subagentId)) {
 		throw new Error("chat goes with project, for a new task into one of that project's chats; a follow-up with subagentId goes to its chat already.");
 	}
+	const files = record.files === undefined ? [] : record.files;
+	if (!Array.isArray(files) || files.some(file => typeof file !== "string" || !file.trim())) {
+		throw new Error("files must be an array of workspace file paths.");
+	}
+	const given: { files?: string[] } = files.length > 0 ? { files: (files as string[]).map(file => file.trim()) } : {};
+	if (files.length > MAX_TASK_FILES) {
+		throw new Error(`files takes at most ${MAX_TASK_FILES} files; name the ones the task is about.`);
+	}
+	if (files.length > 0 && subagentId?.startsWith(REMOTE_SUBAGENT_PREFIX)) {
+		throw new Error("files cannot go with a follow-up to another project's chat; put what it needs into prompt, or start a new task with project and files.");
+	}
 	if (project && !subagentId) {
-		const files = record.files === undefined ? [] : record.files;
-		if (!Array.isArray(files) || files.some(file => typeof file !== "string" || !file.trim())) {
-			throw new Error("files must be an array of workspace file paths.");
-		}
 		if (chat && stringField(record, "model")) {
 			throw new Error("A task into an existing chat runs on that chat's model: pass chat without model, or model without chat for a new chat.");
 		}
@@ -121,11 +130,12 @@ export function parseSubagentInput(input: unknown, models: readonly SubagentMode
 			description: stringField(record, "description") || promptDescription(prompt), prompt, project, remoteModel: stringField(record, "model"),
 			...(chat ? { chat } : {}),
 			...(record.keepOpen === true ? { keepOpen: true } : {}), ...(record.background === true ? { background: true } : {}),
-			...(files.length > 0 ? { files: (files as string[]).map(file => file.trim()) } : {}),
+			// Another window gets whole files, so a line range means the file.
+			...(given.files ? { files: [...new Set(given.files.map(file => file.replace(/:\d+(?:-\d+)?$/, "")))] } : {}),
 		};
 	}
 	if (subagentId) {
-		return { subagentId, prompt, description: stringField(record, "description"), ...(record.keepOpen === true ? { keepOpen: true } : {}), ...(record.background === true ? { background: true } : {}) };
+		return { subagentId, prompt, ...given, description: stringField(record, "description"), ...(record.keepOpen === true ? { keepOpen: true } : {}), ...(record.background === true ? { background: true } : {}) };
 	}
 	const wanted = stringField(record, "model");
 	const model = findModel(models, wanted);
@@ -138,7 +148,7 @@ export function parseSubagentInput(input: unknown, models: readonly SubagentMode
 		}
 		throw new Error(`Unknown subagent model ${JSON.stringify(wanted)}. Use one of: ${quotedLabels(models)}.`);
 	}
-	return { description: stringField(record, "description") || promptDescription(prompt), prompt, model, ...(record.keepOpen === true ? { keepOpen: true } : {}), ...(record.background === true ? { background: true } : {}) };
+	return { description: stringField(record, "description") || promptDescription(prompt), prompt, model, ...given, ...(record.keepOpen === true ? { keepOpen: true } : {}), ...(record.background === true ? { background: true } : {}) };
 }
 
 /** Creates the tool that closes an open subagent. */
@@ -206,7 +216,7 @@ export function createSubagentTool(options: SubagentToolOptions): ChatTool {
 				keepOpen: { type: "boolean", description: "Keep the subagent open after its report, with its context, so you can send it follow-up tasks with subagentId. Close it with close_subagent once its work is accepted." },
 				subagentId: { type: "string", description: "Id of an open subagent — kept open, or stopped or failed and kept — to continue with prompt as its next task; it keeps its model and context. Pass keepOpen to keep it after this task. A running subagent receives prompt as a message after its current step." },
 				project: { type: "string", description: "Optional: run the task in another project's window (never this one), named as remote_projects lists it; model is then one of that project's task models." },
-				files: { type: "array", items: { type: "string" }, description: "Optional, with project: workspace files to send with the task (at most 20, 10 MiB in all). Files the other agent sends back are listed in its report." },
+				files: { type: "array", items: { type: "string" }, description: "Workspace files the task is about, at most 20, each as path or path:120-260. Their text goes into the task, so the subagent need not search for it. With project the whole files are sent (10 MiB in all), and files that agent sends back are listed in its report." },
 				chat: { type: "string", description: "Optional, with project and without model: add the task to that project's existing chat (an id remote_projects with project lists), which keeps its model and context." },
 			},
 			required: ["prompt"],

@@ -9,11 +9,15 @@ import { findDangerousCommands, type DangerousCommandRule } from "./danger";
 import { CHAT_TOOL_GROUPS, type ChatTool } from "./types";
 import { vscodeWorkspaceRoots } from "./workspace-paths";
 
-interface Check {
+export interface Check {
 	name: string;
 	command: string;
 	timeoutMs?: number;
+	/** Quick enough to run unasked after a subagent's edits. */
+	auto?: boolean;
 }
+/** Checks that run unasked unless checks.json says otherwise. A build may take long or disturb a running server. */
+const AUTO_CHECKS: ReadonlySet<string> = new Set(["compile", "typecheck", "type-check", "lint"]);
 const DEFAULT_TIMEOUT = 600_000;
 const MIN_TIMEOUT = 10_000;
 const MAX_TIMEOUT = 1_800_000;
@@ -52,26 +56,99 @@ export function resolveChecks(root: string, minTimeoutMs = MIN_TIMEOUT): Check[]
 				);
 			}
 			names.add(entry.name);
-			return { name: entry.name, command: entry.command, timeoutMs: timeout(entry.timeoutMs, minTimeoutMs) };
+			if (entry.auto !== undefined && typeof entry.auto !== "boolean") {
+				throw new Error("auto in checks.json must be true or false.");
+			}
+			return {
+				name: entry.name, command: entry.command, timeoutMs: timeout(entry.timeoutMs, minTimeoutMs),
+				...(entry.auto ?? AUTO_CHECKS.has(entry.name) ? { auto: true } : {}),
+			};
 		});
 	}
 	const pkg = path.join(root, "package.json");
 	if (!fs.existsSync(pkg)) {
-		return [];
+		return otherProjectChecks(root);
 	}
 	const scripts = (JSON.parse(fs.readFileSync(pkg, "utf8")) as { scripts?: Record<string, unknown> }).scripts ?? {};
 	const result: Check[] = [];
 	const compile =
 		typeof scripts.compile === "string" ? "compile" : typeof scripts.build === "string" ? "build" : undefined;
 	if (compile) {
-		result.push({ name: "compile", command: `npm run ${compile}` });
+		result.push({ name: "compile", command: `npm run ${compile}`, ...(compile === "compile" ? { auto: true } : {}) });
 	}
-	for (const name of ["lint", "test"]) {
+	for (const name of ["typecheck", "type-check", "lint", "test"]) {
 		if (typeof scripts[name] === "string") {
-			result.push({ name, command: `npm run ${name}` });
+			result.push({ name, command: `npm run ${name}`, ...(AUTO_CHECKS.has(name) ? { auto: true } : {}) });
 		}
 	}
 	return result;
+}
+
+/** Checks of projects without package.json, found by the files their tools use. */
+function otherProjectChecks(root: string): Check[] {
+	const has = (name: string): boolean => fs.existsSync(path.join(root, name));
+	const text = (name: string): string => {
+		try {
+			return fs.readFileSync(path.join(root, name), "utf8");
+		} catch {
+			return "";
+		}
+	};
+	if (has("Cargo.toml")) {
+		return [{ name: "compile", command: "cargo check", auto: true }, { name: "test", command: "cargo test" }];
+	}
+	if (has("go.mod")) {
+		return [{ name: "compile", command: "go build ./...", auto: true }, { name: "lint", command: "go vet ./...", auto: true }, { name: "test", command: "go test ./..." }];
+	}
+	const project = text("pyproject.toml");
+	if (project || has("pytest.ini") || has("ruff.toml") || has("setup.cfg")) {
+		const local = process.platform === "win32" ? path.join(".venv", "Scripts", "python.exe") : path.join(".venv", "bin", "python");
+		const python = has(local) ? `"${path.join(root, local)}"` : "python";
+		return [
+			...(has("ruff.toml") || project.includes("[tool.ruff") ? [{ name: "lint", command: `${python} -m ruff check .`, auto: true }] : []),
+			...(has("pytest.ini") || project.includes("[tool.pytest") || text("setup.cfg").includes("[tool:pytest]") ? [{ name: "test", command: `${python} -m pytest -q` }] : []),
+		];
+	}
+	// Only a build folder that is set up already: choosing a generator and options is not for a check. It may take long, so it is not automatic.
+	if (has("CMakeLists.txt") && has(path.join("build", "CMakeCache.txt"))) {
+		return [
+			{ name: "compile", command: "cmake --build build" },
+			...(has(path.join("build", "CTestTestfile.cmake")) ? [{ name: "test", command: "ctest --test-dir build --output-on-failure" }] : []),
+		];
+	}
+	return [];
+}
+
+const projectLocks = new Map<string, Promise<unknown>>();
+
+/**
+ * One check at a time in a folder: parallel agents would write the same build output at once. A cancelled caller does
+ * not wait for its turn; runCheck then starts nothing.
+ */
+export async function withProjectLock<T>(folder: string, token: vscode.CancellationToken, run: () => Promise<T>): Promise<T> {
+	const key = process.platform === "win32" ? path.resolve(folder).toLowerCase() : path.resolve(folder);
+	const before = projectLocks.get(key) ?? Promise.resolve();
+	let subscription: vscode.Disposable | undefined;
+	const cancelled = new Promise<void>(resolve => {
+		subscription = token.onCancellationRequested(() => resolve());
+		if (token.isCancellationRequested) {
+			resolve();
+		}
+	});
+	const current = Promise.race([before, cancelled]).then(run);
+	const settled = Promise.all([before, current.catch(() => undefined)]).then(() => undefined);
+	projectLocks.set(key, settled);
+	// Not before the earlier checks ended too: a cancelled caller leaves while they still run.
+	void settled.then(() => {
+		if (projectLocks.get(key) === settled) {
+			projectLocks.delete(key);
+		}
+	});
+	try {
+		return await current;
+	} finally {
+		subscription?.dispose();
+	}
 }
 
 export function parseCheckOutput(output: string, failed: boolean): string {
@@ -140,7 +217,7 @@ function killTree(child: ReturnType<typeof spawn>): void {
 	}
 }
 
-async function runCheck(
+export async function runCheck(
 	check: Check,
 	root: string,
 	timeoutMs: number,
@@ -243,7 +320,7 @@ export function createCheckTool(options: {
 		name: "run_checks",
 		group: CHAT_TOOL_GROUPS.terminal,
 		description:
-			"Run project checks without a terminal and return each check's status, pass/fail counts, failures and the path of the full log. Check names come from .subharness/checks.json, otherwise from the package.json scripts compile, lint and test. Prefer this over running build, lint or test commands in a terminal.",
+			"Run project checks without a terminal and return each check's status, pass/fail counts, failures and the path of the full log. Check names come from .subharness/checks.json, otherwise from the project: the package.json scripts compile, typecheck, lint and test, or Cargo, Go, Python or CMake. Prefer this over running build, lint or test commands in a terminal.",
 		inputSchema: {
 			type: "object",
 			properties: {
@@ -280,7 +357,7 @@ export function createCheckTool(options: {
 			const results: string[] = [];
 			for (const check of checks) {
 				const start = Date.now();
-				const { output, status } = await runCheck(check, root, override ?? check.timeoutMs ?? DEFAULT_TIMEOUT, token);
+				const { output, status } = await withProjectLock(root, token, () => runCheck(check, root, override ?? check.timeoutMs ?? DEFAULT_TIMEOUT, token));
 				const log = path.join(options.logDir, `${Date.now()}-${randomUUID()}-${check.name}.log`);
 				await fs.promises.writeFile(log, output, "utf8");
 				const details = parseCheckOutput(output, status !== "PASSED");

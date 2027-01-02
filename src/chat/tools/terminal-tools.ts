@@ -5,6 +5,7 @@ import { commandKind } from "../approvals";
 import { findDangerousCommands, type DangerousCommandRule } from "./danger";
 import { commandLocks, type CommandLockRule, type ResourceLease, type ResourceLocks } from "../resource-lock";
 import { resultBudget } from "./result-budget";
+import { commandHints, unfinishedCommand } from "./shell-hints";
 import { CHAT_TOOL_GROUPS, type ChatTool, type ChatToolConfirmation, type ChatToolInvokeContext } from "./types";
 
 export interface ChatTerminalToolsOptions {
@@ -16,6 +17,8 @@ export interface ChatTerminalToolsOptions {
 	locks?: Pick<ResourceLocks, "acquire">;
 	/** llamacpp.chat.commandLocks: the commands that take a lock without being told to. */
 	lockRules?: () => readonly CommandLockRule[];
+	/** The shell new terminals run; without it a command gets no advice about its shell. */
+	shell?: () => string | undefined;
 }
 
 function record(input: unknown): Record<string, unknown> {
@@ -49,7 +52,7 @@ function terminalMaxChars(value: number | undefined, fallback: number, resultCha
 }
 
 /** Plain text keeps newlines readable instead of routing every line through JSON escapes. */
-export function formatTerminalSnapshot(snapshot: CocoTerminalSnapshot, limit: number, mode?: CocoTerminalRunInput["mode"]): string {
+export function formatTerminalSnapshot(snapshot: CocoTerminalSnapshot, limit: number, mode?: CocoTerminalRunInput["mode"], hints: readonly string[] = []): string {
 	const state = snapshot.exitCode === undefined ? snapshot.state : `${snapshot.state}, exit code ${snapshot.exitCode}`;
 	const lines = [`Terminal: ${snapshot.terminalName} (terminalId: ${snapshot.terminalId})`, `State: ${state}`];
 	if (snapshot.startedAt !== undefined && snapshot.durationMs !== undefined) {
@@ -70,6 +73,7 @@ export function formatTerminalSnapshot(snapshot: CocoTerminalSnapshot, limit: nu
 		lines.push(`The command is still running; do not start it again. Wait for it with read_terminal { "terminalId": "${snapshot.terminalId}", "waitMs": 600000 }, or stop it with send_to_terminal { "interrupt": true }.`);
 	}
 	if (snapshot.outputError) { lines.push(`Note: ${snapshot.outputError}`); }
+	hints.forEach(hint => lines.push(`Note: ${hint}`));
 	if (!snapshot.output) {
 		lines.push("Output: (none)");
 	} else if (snapshot.truncated) {
@@ -193,6 +197,11 @@ export function createChatTerminalTools(options: ChatTerminalToolsOptions): Chat
 					newTerminal: value.newTerminal === true,
 					maxChars,
 				};
+				const shell = options.shell?.();
+				const unfinished = unfinishedCommand(run.command, shell);
+				if (unfinished) {
+					throw new Error(unfinished);
+				}
 				const lockWaitMs = Math.min(3_600_000, Math.max(0, Math.round(optionalNumber(value.lockWaitMs) ?? 0)));
 				let snapshot = await runLocked(options, run, optionalString(value.lock), lockWaitMs, token);
 				if ((snapshot.state === "running" || snapshot.state === "waiting for input") && context?.trackCommand && manager.whenFinished) {
@@ -210,7 +219,7 @@ export function createChatTerminalTools(options: ChatTerminalToolsOptions): Chat
 					}
 				}
 				reportFinished(snapshot, context);
-				return formatTerminalSnapshot(snapshot, maxChars, run.mode);
+				return formatTerminalSnapshot(snapshot, maxChars, run.mode, snapshot.state === "completed" ? commandHints(run.command, snapshot, shell) : []);
 			},
 		},
 		{

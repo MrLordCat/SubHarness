@@ -19,6 +19,8 @@ export interface ExternalProject {
 	id: string;
 	name: string;
 	online: boolean;
+	/** In a list kept from an earlier visit: it was online then. Show it where online projects stand, until the list is current. */
+	wasOnline?: true;
 	compatible: boolean;
 	canManageChats: boolean;
 	updatedAt: number;
@@ -40,6 +42,7 @@ export interface ExternalListSnapshot {
 	version: 1;
 	connection: "starting" | "idle" | "connecting" | "online" | "waiting" | "signedOut" | "stopped" | "error";
 	screen: ExternalScreen;
+	/** "stale": the last known list, also one kept from an earlier visit, until the connection is up; its chats open already. */
 	catalogStatus: ExternalCatalogStatus;
 	machines: ExternalMachine[];
 	/** Retained during reconnect; chatId is absent while a new chat is being created. */
@@ -121,7 +124,7 @@ function catalog(machines: readonly RemoteMachine[]): ExternalMachine[] {
 		item.online ||= machine.online;
 		for (const project of machine.projects) {
 			item.projects.push({
-				id: projectHandle(project.ref), name: project.project, online: project.online,
+				id: projectHandle(project.ref), name: project.project, online: project.online, ...(project.wasOnline ? { wasOnline: true as const } : {}),
 				compatible: project.compatible, canManageChats: project.online && project.compatible && project.features.includes("chat.manage"), updatedAt: project.updatedAt,
 				chats: project.chats.map(chat => ({
 					id: chatHandle(project.ref, chat.id), title: chat.title, state: chat.state, updatedAt: chat.updatedAt,
@@ -143,7 +146,10 @@ export function listSnapshot(input: {
 	linking: boolean;
 }): ExternalListSnapshot {
 	const { connection, selfState, catalogStatus, selection, linking } = input;
-	const screen: ExternalScreen = connection.kind === "idle" || connection.kind === "connecting" ? "loading"
+	const permitted = selfState === "trusted" && (connection.kind === "online" || connection.kind === "connecting" || connection.kind === "waiting");
+	// An open chat stays on the screen while the connection comes back: it says so itself and takes no input.
+	const screen: ExternalScreen = permitted && selection && !linking && catalogStatus !== "error" ? "chat"
+		: connection.kind === "idle" || connection.kind === "connecting" ? "loading"
 		: connection.kind !== "online" ? "status"
 			: !selfState ? "loading"
 				: selfState !== "trusted" ? "link-this-device"
@@ -151,7 +157,6 @@ export function listSnapshot(input: {
 						: catalogStatus === "error" ? "error"
 							: catalogStatus !== "ready" ? "loading"
 								: selection ? "chat" : "empty";
-	const permitted = selfState === "trusted" && (connection.kind === "online" || connection.kind === "connecting" || connection.kind === "waiting");
 	return {
 		version: 1, connection: connection.kind, screen, catalogStatus,
 		machines: permitted ? catalog(input.machines) : [],

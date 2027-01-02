@@ -71,7 +71,8 @@ export function groupRemoteList(machines: readonly RemoteMachine[]): RemoteListG
 		const offlineProjects: RemoteProject[] = [];
 		for (const project of machine.projects) {
 			const sorted = { ...project, chats: [...project.chats].sort(compareChats) };
-			if (project.online) {
+			// A kept list stands as it was, so that it does not move when the connection is up a moment later.
+			if (project.online || project.wasOnline) {
 				liveProjects.push(sorted);
 			} else {
 				offlineProjects.push(sorted);
@@ -80,7 +81,7 @@ export function groupRemoteList(machines: readonly RemoteMachine[]): RemoteListG
 			}
 		}
 		if (liveProjects.length) {
-			online.push({ ...machine, online: true, projects: liveProjects.sort(compareProjects) });
+			online.push({ ...machine, online: liveProjects.some(project => project.online), projects: liveProjects.sort(compareProjects) });
 		}
 		if (offlineProjects.length) {
 			offline.push({ ...machine, online: false, projects: offlineProjects.sort(compareProjects) });

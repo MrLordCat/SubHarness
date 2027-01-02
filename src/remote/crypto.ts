@@ -4,6 +4,7 @@
  * label starts with REMOTE_DOMAIN and names its purpose, so a value made for one purpose never verifies for
  * another.
  */
+import { deflate, DEFLATE_MIN_BYTES, inflate, INFLATED_MAX_BYTES } from "./deflate";
 import {
 	checkEndorsement, checkHandshakeHello, checkIdentity, checkRevocation, checkSealedHeader, isObject, parseRecordData,
 	REMOTE_DOMAIN, REMOTE_LIMITS,
@@ -376,21 +377,37 @@ export class SecureChannel {
 		return this.sent;
 	}
 
-	async seal(text: string): Promise<{ seq: number; body: string }> {
+	/** `compress` only when the peer said it accepts compressed frames. */
+	async seal(text: string, compress = false): Promise<{ seq: number; body: string }> {
 		const seq = ++this.sent;
-		return { seq, body: toB64u(await aesEncrypt(this.sendKey, frameNonce(seq), utf8(text), frameAad(this.id, seq))) };
+		const plain = compress ? await packFrame(utf8(text)) : utf8(text);
+		return { seq, body: toB64u(await aesEncrypt(this.sendKey, frameNonce(seq), plain, frameAad(this.id, seq))) };
 	}
 
 	async open(seq: number, body: string): Promise<string> {
 		if (!Number.isSafeInteger(seq) || seq !== this.received + 1) { throw new ChannelSequenceError(this.received + 1, seq); }
 		const plain = await aesDecrypt(this.receiveKey, frameNonce(seq), fromB64u(body), frameAad(this.id, seq));
+		const text = decoder.decode(plain[0] === DEFLATED_FRAME ? await inflate(plain.subarray(1)) : plain);
 		this.received = seq;
-		return decoder.decode(plain);
+		return text;
 	}
 
 	needsRekey(now = Date.now()): boolean {
 		return now - this.openedAt >= REMOTE_LIMITS.channelRekeyMs || this.sent >= REMOTE_LIMITS.channelRekeyFrames;
 	}
+}
+
+/** First byte of a compressed frame; the JSON text of a plain one never starts with it. */
+const DEFLATED_FRAME = 0;
+
+async function packFrame(plain: Bytes): Promise<Bytes> {
+	if (plain.length < DEFLATE_MIN_BYTES || plain.length > INFLATED_MAX_BYTES) { return plain; }
+	const packed = await deflate(plain);
+	if (packed.length + 1 >= plain.length) { return plain; }
+	const frame = new Uint8Array(packed.length + 1);
+	frame[0] = DEFLATED_FRAME;
+	frame.set(packed, 1);
+	return frame;
 }
 
 function frameNonce(seq: number): Bytes {

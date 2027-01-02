@@ -164,6 +164,8 @@ export const REMOTE_VIEWER_COMMANDS: ReadonlySet<WebviewMessage["type"]> = new S
 	"saveContextSettings", "setFavoriteModel",
 	// The plugin list and the buttons of plugin views (since 2.4.5). A window that takes them sends its plugins with `init`.
 	"listPlugins", "pluginAction", "managePlugin",
+	// The Stop button of a running command, which shows only where the window sent its output (since 2.5.0).
+	"stopCommand",
 ]);
 
 const CHAT_ID = /^[A-Za-z0-9_-]{1,128}$/;

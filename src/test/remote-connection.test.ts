@@ -175,7 +175,8 @@ class FakeSocket implements WebSocketLike {
 suite("Remote connection timers", () => {
 	interface Timer { callback: () => void; ms: number; cleared: boolean }
 
-	function harness(): { connection: RemoteConnection; sockets: FakeSocket[]; timers: Timer[]; clock: { now: number }; keys: Promise<DeviceKeys>; fire(ms: number): void } {
+	function harness(): { connection: RemoteConnection; sockets: FakeSocket[]; timers: Timer[]; clock: { now: number }; keys: Promise<DeviceKeys>; readonly prepared: number; fire(ms: number): void } {
+		let prepared = 0;
 		const sockets: FakeSocket[] = [];
 		const timers: Timer[] = [];
 		const clock = { now: 1_000_000 };
@@ -183,7 +184,7 @@ suite("Remote connection timers", () => {
 		let connection: RemoteConnection | undefined;
 		const ready = keys.then(value => {
 			connection = new RemoteConnection({
-				url: "https://relay.test", keys: value, app: "vscode/test", credentials: credentials("oidc.alice"),
+				url: "https://relay.test", keys: value, app: "vscode/test", credentials: { ...credentials("oidc.alice"), prepare: () => { prepared++; } },
 				WebSocket: (url, protocols) => {
 					const socket = new FakeSocket(url, protocols);
 					sockets.push(socket);
@@ -206,6 +207,7 @@ suite("Remote connection timers", () => {
 				if (!connection) { throw new Error("not ready"); }
 				return connection;
 			},
+			get prepared(): number { return prepared; },
 			sockets, timers, clock, keys: ready,
 			fire: ms => {
 				const timer = timers.find(candidate => !candidate.cleared && candidate.ms === ms);
@@ -250,6 +252,65 @@ suite("Remote connection timers", () => {
 		assert.ok(socket.closedWith, "the silent socket was closed");
 		assert.ok(current.connection.state.kind === "waiting");
 		current.fire(1_000);
+		await until(() => current.sockets.length === 2, "second socket");
+		current.connection.dispose();
+	});
+
+	test("a wake-up skips the pause, asks a quiet relay and replaces a connection that does not answer", async () => {
+		const current = harness();
+		const first = await online(current);
+		current.connection.wake();
+		assert.strictEqual(first.sent.length, 1, "a connection heard just now is not asked");
+		current.connection.wake(true);
+		assert.deepStrictEqual(first.sent.splice(1), [{ t: "ping" }], "on another network it is");
+		current.clock.now += 1;
+		first.deliver({ t: "pong" });
+		current.fire(500);
+
+		current.clock.now += 10_000;
+		current.connection.wake();
+		current.connection.wake();
+		assert.strictEqual(first.sent.filter(frame => frame.t === "ping").length, 1, "asked once");
+		first.deliver({ t: "pong" });
+		current.fire(500);
+		assert.strictEqual(current.prepared, 0);
+		assert.ok(current.connection.online, "it answered");
+
+		current.clock.now += 10_000;
+		current.connection.wake();
+		const asked = current.clock.now;
+		current.fire(500);
+		assert.strictEqual(current.prepared, 1, "the next credential is fetched meanwhile");
+		assert.ok(current.connection.online);
+		current.fire(1_000);
+		assert.ok(first.closedWith, "the dead socket was closed");
+		await until(() => current.sockets.length === 2, "second socket");
+		assert.strictEqual(current.connection.lastHeardBefore, asked - 10_000);
+
+		// An attempt of this moment goes on; one from before a sleep is replaced.
+		current.connection.wake();
+		assert.strictEqual(current.connection.state.kind, "connecting");
+		assert.ok(!current.sockets[1].closedWith);
+		current.clock.now += 20_000;
+		current.connection.wake();
+		assert.ok(current.sockets[1].closedWith);
+		await until(() => current.sockets.length === 3, "third socket");
+		current.sockets[2].drop(1006);
+		assert.strictEqual(current.connection.state.kind, "waiting");
+		current.connection.wake();
+		await until(() => current.sockets.length === 4, "no pause after a wake-up");
+		current.connection.stop();
+		current.connection.wake();
+		assert.strictEqual((current.connection.state as RemoteConnectionState).kind, "idle", "a stopped connection stays stopped");
+		current.connection.dispose();
+	});
+
+	test("after a long sleep the connection is replaced without asking", async () => {
+		const current = harness();
+		const socket = await online(current);
+		current.clock.now += REMOTE_LIMITS.idleTimeoutMs;
+		current.connection.wake();
+		assert.ok(socket.closedWith && !socket.sent.some(frame => frame.t === "ping"));
 		await until(() => current.sockets.length === 2, "second socket");
 		current.connection.dispose();
 	});

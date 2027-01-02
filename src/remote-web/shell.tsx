@@ -13,6 +13,7 @@ import { isAccountReset, type RemoteConnectionState } from "../remote/connection
 import { formatFingerprint } from "../remote/crypto";
 import { LinkError } from "../remote/linking";
 import { appLabel, REMOTE_PROTOCOL_VERSION, type DeviceIdentity, type RemoteChatSummary } from "../remote/protocol";
+import { checkBarColors } from "./bar-colors";
 import { ChatManagerContext, managementKey, useChatActions, type ChatManager } from "./chat-actions";
 import type { RemoteClient } from "./client";
 import { chatHandle, findChat, findNewChatProject, listSnapshot, type ExternalCatalogStatus, type ExternalListBridge, type ExternalMachine } from "./external-list";
@@ -70,6 +71,12 @@ async function refreshExternalCatalog(client: RemoteClient, endpoint: string): P
 	if (directory.selfState !== "trusted" || !connected()) { return false; }
 	await client.account.refresh();
 	return connected();
+}
+
+/** Every connect loads the devices and lists itself; this waits for that load. */
+async function settleExternalCatalog(client: RemoteClient, endpoint: string): Promise<boolean> {
+	await client.account.settle();
+	return client.connection.state.kind === "online" && client.connection.state.endpointId === endpoint && client.directory.current?.selfState === "trusted";
 }
 
 export function Shell({ client, external }: { client: RemoteClient; external?: ExternalListBridge }) {
@@ -150,7 +157,7 @@ export function Shell({ client, external }: { client: RemoteClient; external?: E
 		}
 		const generation = ++refreshGeneration.current;
 		setCatalogLoad({ endpoint, status: "loading" });
-		void refreshExternalCatalog(client, endpoint).then(ready => {
+		void settleExternalCatalog(client, endpoint).then(ready => {
 			if (ready && refreshGeneration.current === generation) { setCatalogLoad({ endpoint, status: "ready" }); }
 		}, () => {
 			if (refreshGeneration.current === generation) { setCatalogLoad({ endpoint, status: "error" }); }
@@ -161,7 +168,7 @@ export function Shell({ client, external }: { client: RemoteClient; external?: E
 	}, [client, external, endpoint]);
 	const catalogStatus: ExternalCatalogStatus = endpoint
 		? catalogLoad?.endpoint === endpoint ? catalogLoad.status : "loading"
-		: selfState === "trusted" && hadCatalog.current && (state.kind === "waiting" || state.kind === "connecting")
+		: selfState === "trusted" && (hadCatalog.current || machines.length > 0) && (state.kind === "waiting" || state.kind === "connecting")
 			? "stale" : "unavailable";
 	const snapshot = external ? listSnapshot({ connection: state, selfState, catalogStatus, machines,
 		selection: session, linking }) : undefined;
@@ -170,7 +177,8 @@ export function Shell({ client, external }: { client: RemoteClient; external?: E
 			hadCatalog.current = true;
 			lastCatalog.current = snapshot.machines;
 		} else if (selfState === "trusted" && (catalogStatus === "loading" || catalogStatus === "stale" || catalogStatus === "error")) {
-			snapshot.machines = lastCatalog.current;
+			// Before the first one this is the list kept on the device.
+			if (hadCatalog.current) { snapshot.machines = lastCatalog.current; }
 		} else if (state.kind === "signedOut" || state.kind === "stopped" || (selfState !== undefined && selfState !== "trusted")) {
 			hadCatalog.current = false;
 			lastCatalog.current = [];
@@ -291,9 +299,12 @@ export function Shell({ client, external }: { client: RemoteClient; external?: E
 		const canUseCatalog = (): boolean => client.connection.state.kind === "online"
 			&& client.directory.current?.selfState === "trusted" && catalogStatus === "ready"
 			&& catalogLoad?.endpoint === client.connection.state.endpointId && !linking;
+		// A chat opens from the last known list as well and connects when the window can be reached.
+		const canOpen = (): boolean => canUseCatalog() || (!linking && client.directory.current?.selfState === "trusted"
+			&& (client.connection.state.kind === "connecting" || client.connection.state.kind === "waiting" || client.connection.state.kind === "online"));
 		external.setActions({
 			openChat: id => {
-				const target = canUseCatalog() ? findChat(client.account.machines, id) : undefined;
+				const target = canOpen() ? findChat(client.account.machines, id) : undefined;
 				if (!target) { return false; }
 				open(target);
 				return true;
@@ -376,6 +387,8 @@ export function Shell({ client, external }: { client: RemoteClient; external?: E
 		restoreFocus.current = undefined;
 		previousChat.current = active?.key;
 	}, [active?.key, wide, visibility.chat, visibility.list, external]);
+
+	useEffect(checkBarColors);
 
 	const mounted = external ? session : active;
 	return (
@@ -954,7 +967,14 @@ function ChatScreen({ client, machines, displayedTitle, target, wide, visible, d
 			}
 		});
 		// Colours of the window's plugins hold while its chat is open.
-		const colours = store.subscribe(() => applyPluginTheme(store.pluginTheme));
+		let shownTheme = store.pluginTheme;
+		const colours = store.subscribe(() => {
+			applyPluginTheme(store.pluginTheme);
+			if (shownTheme !== store.pluginTheme) {
+				shownTheme = store.pluginTheme;
+				checkBarColors();
+			}
+		});
 		const host = view.onHost(message => {
 			if (message.type === "init" || message.type === "session") { setLiveTitle(message.session.title); }
 			// Remote never sends drafts to the window. Restore this page's draft when a chat is reopened.
@@ -972,11 +992,13 @@ function ChatScreen({ client, machines, displayedTitle, target, wide, visible, d
 			setChatSink(undefined);
 			colours();
 			applyPluginTheme(undefined);
+			checkBarColors();
 			host.dispose();
 			states.dispose();
 			view.close();
 		};
 	}, [view, store]);
+	useEffect(checkBarColors);
 	const project = machines.flatMap(machine => machine.projects).find(item => item.ref === target.ref);
 	const chatId = view.chatId ?? ("chatId" in target ? target.chatId : undefined);
 	const listed = project?.chats.find(chat => chat.id === chatId);
@@ -985,8 +1007,9 @@ function ChatScreen({ client, machines, displayedTitle, target, wide, visible, d
 		project: project?.project ?? "this project", allowed: client.connection.state.kind === "online" && !!project?.online && project.compatible && project.features.includes("chat.manage"),
 		titleClass: "remote-header-chat-title" });
 	const banner = state === "online" ? undefined
-		: state === "connecting" ? "Connecting to the window…"
-			: state === "offline" ? "The window is closed. This is the last saved state, read-only."
+		: state === "connecting" ? "Connecting…"
+			: state === "offline" ? client.connection.state.kind === "online" ? "The window is closed. This is the last saved state, read-only."
+				: "No connection. This is the last loaded state, read-only."
 				: view.reason ?? "The chat is closed.";
 	return (
 		<div ref={chatRoot} class="remote-root">

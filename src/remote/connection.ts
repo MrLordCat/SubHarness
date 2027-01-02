@@ -27,6 +27,8 @@ export interface RemoteCredentialSource {
 	credential(): Promise<string | undefined>;
 	/** The relay refused the credential (4401): a fresh one, or undefined when signing in again is needed. */
 	refresh(): Promise<string | undefined>;
+	/** A reconnect is likely within seconds: a source that fetches credentials can fetch the next one already. */
+	prepare?(): void;
 }
 
 export type RemoteConnectionState =
@@ -75,6 +77,15 @@ export class RemoteRequestError extends Error {
 }
 
 export const DEFAULT_RETRY_DELAYS_MS: readonly number[] = [1_000, 3_000, 10_000, 30_000, 60_000, 120_000, 300_000];
+
+/** A connection heard from this recently needs no check after a wake-up. */
+const WAKE_FRESH_MS = 3_000;
+/** How long the relay may take to answer after a wake-up before the connection counts as dead. */
+const WAKE_ANSWER_MS = 1_500;
+/** Without an answer by then, the next credential is fetched already. */
+const WAKE_PREPARE_MS = 500;
+/** A connection attempt this old at a wake-up was started before the device slept. */
+const WAKE_ATTEMPT_MS = 5_000;
 
 /** A frame the relay pushes on its own: envelopes, registry and presence changes, link events. */
 export type RelayEvent = Exclude<RelayFrame, { t: "challenge" | "welcome" | "pong" | "ok" }>;
@@ -147,6 +158,9 @@ export class RemoteConnection {
 	private refreshedAfter401 = false;
 	private lastError: { code: string; message: string; need?: RemoteUpdateNeed } | undefined;
 	private lastReceivedAt = 0;
+	private heardBefore = 0;
+	private attemptAt = 0;
+	private wakeTimer: unknown;
 	private heartbeat: unknown;
 	private helloTimer: unknown;
 	private retryTimer: unknown;
@@ -169,6 +183,11 @@ export class RemoteConnection {
 
 	get deviceId(): string {
 		return this.options.keys.identity.deviceId;
+	}
+
+	/** When the relay was last heard on the connection before this one, or on the lost one while offline; 0 before the first. */
+	get lastHeardBefore(): number {
+		return this.heardBefore;
 	}
 
 	onState(listener: Listener<RemoteConnectionState>): { dispose(): void } {
@@ -204,6 +223,43 @@ export class RemoteConnection {
 		this.clearRetry();
 		this.closeSocket(1000, "reconnect");
 		void this.connect();
+	}
+
+	/**
+	 * The device woke up, the page came to the front or the network changed. Connects at once when the connection is
+	 * down or silent for longer than a live one can be; else asks the relay and reconnects when it does not answer.
+	 * With `moved` (another network) it asks even when the relay was heard a moment ago: that was on the old one.
+	 */
+	wake(moved = false): void {
+		if (this.current.kind === "waiting" || (this.current.kind === "connecting" && this.now() - this.attemptAt >= WAKE_ATTEMPT_MS)) {
+			this.reconnectNow();
+			return;
+		}
+		const heard = this.lastReceivedAt;
+		const silent = this.now() - heard;
+		if (!this.online || this.wakeTimer !== undefined || (silent < WAKE_FRESH_MS && !moved)) {
+			return;
+		}
+		if (silent >= REMOTE_LIMITS.idleTimeoutMs) {
+			this.log("remote.connection.slept", {});
+			this.reconnectNow();
+			return;
+		}
+		this.send({ t: "ping" });
+		this.wakeTimer = this.timeout(() => {
+			this.wakeTimer = undefined;
+			if (this.lastReceivedAt !== heard) {
+				return;
+			}
+			this.options.credentials.prepare?.();
+			this.wakeTimer = this.timeout(() => {
+				this.wakeTimer = undefined;
+				if (this.lastReceivedAt === heard) {
+					this.log("remote.connection.no_answer", {});
+					this.reconnectNow();
+				}
+			}, WAKE_ANSWER_MS - WAKE_PREPARE_MS);
+		}, WAKE_PREPARE_MS);
 	}
 
 	dispose(): void {
@@ -298,6 +354,7 @@ export class RemoteConnection {
 		}
 		const generation = ++this.generation;
 		const attempt = this.failures + 1;
+		this.attemptAt = this.now();
 		this.setState({ kind: "connecting", attempt });
 		let credential: string | undefined;
 		try {
@@ -432,6 +489,7 @@ export class RemoteConnection {
 
 	private closed(code: number, reason: string): void {
 		this.socket = undefined;
+		this.keepHeard();
 		this.clearSocketTimers();
 		this.rejectPending(new RemoteRequestError("closed", "The relay connection closed."));
 		this.log("remote.connection.closed", { code });
@@ -490,6 +548,7 @@ export class RemoteConnection {
 			return;
 		}
 		const next = ++this.generation;
+		this.attemptAt = this.now();
 		this.setState({ kind: "connecting", attempt: this.failures + 1 });
 		this.open(next, credential);
 	}
@@ -534,9 +593,17 @@ export class RemoteConnection {
 		this.pending.clear();
 	}
 
+	/** Called before the state leaves online. */
+	private keepHeard(): void {
+		if (this.online) {
+			this.heardBefore = this.lastReceivedAt;
+		}
+	}
+
 	private closeSocket(code: number, reason: string): void {
 		const socket = this.socket;
 		this.socket = undefined;
+		this.keepHeard();
 		this.generation += 1;
 		this.clearSocketTimers();
 		this.rejectPending(new RemoteRequestError("closed", "The relay connection closed."));
@@ -554,8 +621,10 @@ export class RemoteConnection {
 	private clearSocketTimers(): void {
 		this.clear(this.heartbeat);
 		this.clear(this.helloTimer);
+		this.clear(this.wakeTimer);
 		this.heartbeat = undefined;
 		this.helloTimer = undefined;
+		this.wakeTimer = undefined;
 	}
 
 	private clearRetry(): void {

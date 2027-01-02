@@ -166,6 +166,14 @@ files go to a window that installs it, over the encrypted channel; phones and
 browsers get none. The code then runs there with your rights, so link only
 computers you trust. See [Chat](CHAT.md#plugins).
 
+Since 2.5.0 it also shows the output of a running command, once a second, with
+**Stop**.
+
+Since 2.5.0 the page connects faster: it asks for everything at once, shows the
+last known list meanwhile, and an open chat goes on where it was after the phone
+slept or changed networks, without loading again. Long chats cross the relay
+compressed when the window also runs 2.5.0.
+
 ## A chat does not show up
 
 - It is not shared: in VS Code, click **⇅** on its row in the chat history. A
@@ -375,6 +383,37 @@ The first snapshot has `connection: "starting"` and `screen: "starting"`;
 startup failures produce `connection: "error"` and `screen: "error"`.
 An absent or invalid option leaves the standalone client unchanged.
 
+### Fast start and the phone's system bars
+
+Three more host options, all optional and read before `app.js` starts:
+
+- `cacheScope`: an opaque, stable name of the signed-in account (8 to 128
+  letters, digits, `_`, `.`, `:` or `-`), not an email address. With it the
+  browser keeps the account's last lists in IndexedDB, as the relay sent them:
+  signed device records and ciphertext. The client then shows them before it is
+  connected. Only one account's lists are kept, and a removed device deletes
+  them. Without the option nothing is kept.
+- `setBarColors({ top, bottom })`: called with the colours (`rgb(…)`) at the
+  client's top and bottom edge at the start and whenever they change: the theme,
+  a plugin's colours, the list, a chat or an open sheet. Use them for
+  `theme-color` and for the page background behind the navigation bar.
+- `getCredential` is called once as soon as the client starts, and ahead of a
+  reconnect; a credential that waited longer than 25 seconds is not used.
+
+The client draws under the system bars and keeps its controls clear of them.
+Inside an iframe `env(safe-area-inset-*)` is 0, so the host measures the insets
+in its own page (with `viewport-fit=cover`) and sets them on the root element of
+the client's document, again whenever they change:
+
+```ts
+const root = frame.contentDocument!.documentElement;
+root.style.setProperty("--remote-safe-top", "32px");
+root.style.setProperty("--remote-safe-bottom", "24px"); // also -left and -right
+```
+
+The host then adds no padding, border or toolbar of its own around the frame on
+a phone.
+
 Each snapshot has `version: 1`, `connection`, `screen`, `catalogStatus`,
 `machines`, and an optional `selection`. Machines contain projects; projects
 contain all shared chats, including empty projects and offline copies. Names,
@@ -400,7 +439,12 @@ an access check.
 `catalogStatus` is `unavailable`, `loading`, `ready`, `stale`, or
 `error`. Only `ready` means an empty array is a confirmed empty list.
 `stale` and `loading` may retain the last successful catalog while it is
-refreshed; do not treat it as current. On sign-out, revocation or a stopped
+refreshed, or show the one kept under `cacheScope`; do not treat it as current.
+Its chats open already and connect when the window can be reached. In the kept
+list every project has `online: false`; `wasOnline: true` marks those that were
+online when it was kept: show them where online projects stand, so that the list
+does not move a moment later. Since 2.5.0 an open chat keeps `screen: "chat"`
+while the connection comes back. On sign-out, revocation or a stopped
 connection the catalog is cleared. `screen` is `starting`, `loading`,
 `status`, `link-this-device`, `link-device`, `error`, `empty` or `chat`.
 The frame must remain visible for all screens except `empty`: it owns

@@ -29,6 +29,7 @@ const CHAT = "11111111-1111-4111-8111-111111111111";
 class FakeChats {
 	readonly shared: RemoteChatSummary[] = [{ id: CHAT, title: "Fix the build", state: "idle", updatedAt: 1 }];
 	readonly handled: unknown[] = [];
+	readonly viewers: RemoteChatViewer[] = [];
 	version = "v1";
 	opened = 0;
 	closed = 0;
@@ -38,6 +39,7 @@ class FakeChats {
 	}
 
 	connectRemote(viewer: RemoteChatViewer): RemoteChatConnection {
+		this.viewers.push(viewer);
 		this.opened++;
 		const connection: RemoteChatConnection & { sessionId?: string } = {
 			sessionId: undefined,
@@ -372,7 +374,38 @@ suite("Remote client session", () => {
 		await until(() => chats.handled.length === 1, "command after return");
 	});
 
-	test("the phone's own reconnect reattaches an open chat", async () => {
+	test("after the phone's own reconnect an open chat goes on without loading again and gets what it missed", async () => {
+		const { window, phone } = await pair();
+		const chats = new FakeChats();
+		serve(window, chats);
+		const view = account(phone);
+		await until(() => view.machines[0]?.projects[0]?.online === true, "online project");
+		const chat = view.openChat(view.machines[0].projects[0].ref, CHAT);
+		const seen = watch(chat);
+		const texts: string[] = [];
+		chat.onHost(message => {
+			if (message.type === "textDelta") {
+				texts.push(message.text);
+			}
+		});
+		await until(() => chat.state === "online", "live chat");
+		seen.states.length = 0;
+		phone.connection.stop();
+		assert.deepStrictEqual(seen.states, ["connecting"], "the window is not taken for closed");
+		assert.strictEqual(await chat.command({ type: "stop" }), false);
+		chats.viewers[0].post({ type: "textDelta", messageId: "m", kind: "text", text: "meanwhile" });
+		await new Promise<void>(resolve => setTimeout(resolve, 50));
+		phone.connection.start();
+		await until(() => chat.state === "online", "live after reconnect");
+		await until(() => texts.length === 1, "the missed text");
+		assert.deepStrictEqual([texts, seen.versions, seen.states, chats.opened], [["meanwhile"], ["v1"], ["connecting", "online"], 1]);
+		assert.ok(await chat.command({ type: "stop" }));
+		await until(() => chats.handled.length === 1, "command after reconnect");
+		await until(() => view.connected, "lists after reconnect");
+		assert.strictEqual(chat.state, "online");
+	});
+
+	test("a chat whose channel the window dropped meanwhile is opened anew", async () => {
 		const { window, phone } = await pair();
 		const chats = new FakeChats();
 		serve(window, chats);
@@ -381,11 +414,84 @@ suite("Remote client session", () => {
 		const chat = view.openChat(view.machines[0].projects[0].ref, CHAT);
 		const seen = watch(chat);
 		await until(() => chat.state === "online", "live chat");
-		phone.connection.reconnectNow();
-		await until(() => seen.states.includes("offline") || seen.states.filter(state => state === "connecting").length > 1, "noticed the reconnect");
-		await until(() => chat.state === "online" && seen.versions.length >= 2, "live after reconnect", 15_000);
-		assert.ok(await chat.command({ type: "stop" }));
-		await until(() => chats.handled.length === 1, "command after reconnect");
+		phone.connection.stop();
+		for (const channel of window.endpoint.open) {
+			channel.finish("gone");
+		}
+		chats.version = "v2";
+		phone.connection.start();
+		await until(() => chat.state === "online" && seen.versions.at(-1) === "v2", "opened anew");
+		assert.ok(!seen.states.includes("offline"));
+	});
+
+	test("each connect asks for the lists once, together, and keeps them on the device as ciphertext", async () => {
+		const { window, phone } = await pair();
+		const chats = new FakeChats();
+		const presence = serve(window, chats);
+		await presence.flush();
+		let stored: string | undefined;
+		const cache = { read: async () => stored, write: async (text: string | undefined) => { stored = text; } };
+		const open = (): { view: RemoteAccountView; directory: DeviceDirectory; connection: RemoteConnection; asked: string[] } => {
+			const connection = new RemoteConnection({
+				url: relay!.url, keys: phone.keys, app: "mobile/test", retryDelaysMs: [30],
+				credentials: { credential: async () => "oidc.alice", refresh: async () => undefined },
+			});
+			const directory = new DeviceDirectory(connection, phone.keys);
+			const endpoint = new ChannelEndpoint({ connection, keys: phone.keys, meta: { protocol: 1, app: "mobile/test" }, trusts: identity => directory.trusts(identity) });
+			const asked: string[] = [];
+			const request = connection.request.bind(connection);
+			connection.request = (frame, timeoutMs) => {
+				asked.push(frame.t);
+				return request(frame, timeoutMs);
+			};
+			const view = new RemoteAccountView({ connection, directory, endpoint, keys: phone.keys, cache });
+			cleanups.push(() => {
+				view.dispose();
+				endpoint.dispose();
+				directory.dispose();
+				connection.dispose();
+			});
+			return { view, directory, connection, asked };
+		};
+		phone.connection.stop();
+
+		const first = open();
+		await first.view.restore();
+		assert.deepStrictEqual(first.view.machines, [], "nothing kept yet");
+		first.connection.start();
+		await until(() => first.connection.online, "online");
+		await first.view.settle();
+		assert.strictEqual(first.view.project(`${window.keys.identity.deviceId}/project-1`)?.online, true);
+		await until(() => stored !== undefined, "lists kept");
+		assert.deepStrictEqual(first.asked, ["device.list", "presence.list", "blob.list", "blob.get"]);
+		assert.ok(!stored!.includes("Fix the build") && !stored!.includes("ai-agent-bridge"), "titles and names are not readable");
+		first.connection.stop();
+
+		const second = open();
+		await second.view.restore();
+		const project = second.view.machines[0].projects[0];
+		assert.deepStrictEqual([project.project, project.online, project.wasOnline, project.chats[0].title], ["ai-agent-bridge", false, true, "Fix the build"]);
+		assert.strictEqual(second.directory.current?.selfState, "trusted");
+		assert.ok(!second.directory.trusts(window.keys.identity), "a kept list shows content but lets nobody in");
+		const chat = second.view.openChat(project.ref, CHAT);
+		const seen = watch(chat);
+		assert.strictEqual(chat.state, "connecting", "a chat opens before the connection is up");
+		second.connection.start();
+		await until(() => chat.state === "online", "live chat");
+		assert.deepStrictEqual(seen.states, ["online"]);
+		assert.ok(second.directory.trusts(window.keys.identity));
+		await until(() => second.view.ready, "lists");
+		assert.deepStrictEqual(second.asked, ["device.list", "presence.list", "blob.list"], "an unchanged copy is not loaded again");
+		assert.deepStrictEqual([second.view.project(project.ref)?.online, second.view.project(project.ref)?.wasOnline], [true, undefined], "the relay's answer replaces what was kept");
+
+		// Revoked: nothing of the account stays on the device.
+		await window.directory.revoke(phone.keys.identity.deviceId);
+		await until(() => second.connection.state.kind === "stopped", "revoked");
+		assert.strictEqual(stored, undefined);
+		stored = "{\"v\":1,\"devices\":\"junk\",\"copies\":[]}";
+		const third = open();
+		await third.view.restore();
+		assert.deepStrictEqual(third.view.machines, []);
 	});
 
 	test("an online project lists although the relay refuses directory blobs", async () => {

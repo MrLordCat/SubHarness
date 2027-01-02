@@ -1,5 +1,9 @@
 # SubHarness — агентные инструкции
 
+Разделы между метками `subharness:main` SubHarness не отправляет субагентам: они
+только для основной модели.
+
+<!-- subharness:main -->
 ## Рабочий процесс: оркестратор и исполнитель
 
 Если основная модель чата — Codex GPT‑Sol или Claude Opus, задача решается в паре.
@@ -134,6 +138,15 @@ console.log('version:', ext?.version, 'source:', ext?.metadata?.source);
 ```
 Ожидаемый результат: `version: {текущая} source: vsix`
 
+<!-- /subharness:main -->
+
+## Правила для любой правки
+
+- Сохраняй окончания строк файла (в `src/` — CRLF) и UTF-8.
+- Не добавляй зависимости без явной просьбы.
+- Субагент не трогает версию, `CHANGELOG.md`, VSIX и git: это делает основная модель.
+- После правок должны проходить `compile` и `lint` (тул `run_checks`).
+
 ## Контекст проекта
 
 - **Publisher**: `mrlordcat`
@@ -155,6 +168,7 @@ console.log('version:', ext?.version, 'source:', ext?.metadata?.source);
 | `npm test` | compile + `test:chat-repair` + vscode-test (через `scripts/run-vscode-test.mjs`) |
 | `npm run format` | prettier --write . |
 
+<!-- subharness:main -->
 ## Вспомогательные скрипты
 | Скрипт | Назначение |
 |---|---|
@@ -222,3 +236,4 @@ npm run package
 code --install-extension llama-vscode-chat-2.3.0.vsix
 ```
 Это даёт гарантированно работающую версию — даже если dev-патчи что-то сломали.
+<!-- /subharness:main -->

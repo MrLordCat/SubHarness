@@ -5,6 +5,7 @@ import {
 	importDeviceKeys, newLinkCode, newLinkQr, openIdentity, openLinkMessage, openSealed, parseLinkSecret, revokeDevice, seal,
 	sealedSize, sealLinkMessage, signHello, signText, startHandshake, toB64u, verifyHello, verifySealed, type DeviceKeys,
 } from "../remote/crypto";
+import { deflate, inflate } from "../remote/deflate";
 import type { DeviceIdentity, SignedRecord } from "../remote/protocol";
 
 const META = { protocol: 1, app: "vscode/2.2.0" };
@@ -130,6 +131,29 @@ suite("Remote crypto", () => {
 		bytes[0] ^= 1;
 		await assert.rejects(responder.open(next.seq, toB64u(bytes)));
 		assert.strictEqual(await responder.open(next.seq, next.body), "x");
+	});
+
+	test("frames are compressed only on request, and a frame that unpacks to too much does not open", async () => {
+		const [a, b] = await Promise.all([createDeviceKeys("vscode"), createDeviceKeys("mobile")]);
+		const { initiator, responder } = await handshake(a, b);
+		const text = JSON.stringify({ t: "host", text: "Сборка прошла, тесты тоже. ".repeat(2_000) });
+		const plain = await initiator.seal(text);
+		const packed = await initiator.seal(text, true);
+		assert.ok(packed.body.length * 20 < plain.body.length, `${packed.body.length} of ${plain.body.length}`);
+		assert.strictEqual(await responder.open(plain.seq, plain.body), text);
+		assert.strictEqual(await responder.open(packed.seq, packed.body), text);
+		const short = await initiator.seal("{}", true);
+		assert.strictEqual(short.body.length, toB64u(new Uint8Array(2 + 16)).length, "a short frame stays as it is");
+		assert.strictEqual(await responder.open(short.seq, short.body), "{}");
+		const random = JSON.stringify(toB64u(globalThis.crypto.getRandomValues(new Uint8Array(30_000))));
+		const frame = await initiator.seal(random, true);
+		assert.strictEqual(await responder.open(frame.seq, frame.body), random);
+
+		const zeros = await deflate(new Uint8Array(3_000_000));
+		assert.ok(zeros.length < 10_000);
+		assert.strictEqual((await inflate(zeros, 3_000_000)).length, 3_000_000);
+		await assert.rejects(inflate(zeros, 2_999_999), /too large/);
+		await assert.rejects(inflate(new Uint8Array([1, 2, 3, 4])));
 	});
 
 	test("a handshake fails when a key is swapped on the way or the peer is not trusted", async () => {

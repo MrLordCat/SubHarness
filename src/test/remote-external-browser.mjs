@@ -31,6 +31,7 @@ import "./src/remote-web/remote.css";
 import { render } from "preact";
 import { Shell } from "./src/remote-web/shell";
 import { ExternalListBridge, chatHandle, projectHandle } from "./src/remote-web/external-list";
+import { watchBarColors } from "./src/remote-web/bar-colors";
 import { applyTheme } from "./src/remote-web/theme";
 
 applyTheme("dark");
@@ -105,6 +106,7 @@ const account = {
     if (failNext) { failNext = false; return Promise.reject(new Error("private-error")); }
     return hold ? new Promise(resolve => held.push(resolve)) : Promise.resolve();
   },
+  settle() { return this.refresh(); },
   openChat(ref, id) { return view(ref, id); },
   newChat(ref) { createdCount++; return view(ref, "created"); },
 	async renameChat(ref, id, title) {
@@ -148,6 +150,43 @@ const observer = new MutationObserver(() => {
 });
 observer.observe(document.getElementById("root"), { subtree: true, childList: true });
 render(<Shell client={client} external={bridge} />, document.getElementById("root"));
+const bars = [];
+watchBarColors({ setBarColors: colors => bars.push(colors) });
+
+/** The header and the input reach under the system bars, their contents do not, and the host learns both colours. */
+async function checkSystemBars() {
+  const set = (top, bottom) => {
+    document.documentElement.style.setProperty("--remote-safe-top", top + "px");
+    document.documentElement.style.setProperty("--remote-safe-bottom", bottom + "px");
+  };
+  const header = document.querySelector(".remote-split-chat > .remote-root > .remote-header");
+  const box = document.querySelector(".chat-dock > .composer .composer-box");
+  const before = { header: header.getBoundingClientRect().height, box: box.getBoundingClientRect().bottom };
+  set(32, 24);
+  const now = header.getBoundingClientRect();
+  assert(now.top === 0 && Math.abs(now.height - before.header - 32) < 1, "header does not fill the status bar");
+  assert(header.querySelector(".remote-header-info").getBoundingClientRect().top >= 32, "title is under the status bar");
+  assert(Math.abs(before.box - box.getBoundingClientRect().bottom - 24) < 1, "input does not stay above the navigation bar");
+  if (innerWidth <= 600) {
+    const dock = document.querySelector(".chat-dock").getBoundingClientRect();
+    assert(Math.abs(dock.bottom - innerHeight) < 1, "input sheet does not reach the bottom edge");
+    document.querySelector(".model-picker .picker-trigger").click();
+    await wait(() => document.querySelector(".model-popup"), "model sheet");
+    await new Promise(resolve => setTimeout(resolve, 250));
+    const sheet = document.querySelector(".model-popup");
+    assert(Math.abs(sheet.getBoundingClientRect().bottom - innerHeight) < 1 && parseFloat(getComputedStyle(sheet).paddingBottom) >= 24, "sheet does not fill the navigation bar");
+    document.querySelector(".model-picker .picker-trigger").click();
+    await wait(() => !document.querySelector(".model-popup"), "model sheet closed");
+  }
+  await wait(() => bars.at(-1)?.top === getComputedStyle(header).backgroundColor, "top colour");
+  if (innerWidth <= 600) {
+    await wait(() => bars.at(-1).bottom === getComputedStyle(document.querySelector(".chat-dock")).backgroundColor, "bottom colour");
+  }
+  applyTheme("light");
+  await wait(() => bars.at(-1).top === getComputedStyle(header).backgroundColor && bars.at(-1).top !== bars[0].top, "colours after a theme change");
+  applyTheme("dark");
+  set(0, 0);
+}
 
 async function checkPhoneChatLayout() {
   if (innerWidth > 600) return;
@@ -362,6 +401,7 @@ async function run() {
   await wait(() => screen() === "chat" && document.querySelector(".composer textarea"), "chat");
   await new Promise(resolve => setTimeout(resolve, 30));
   await checkPhoneChatLayout();
+  await checkSystemBars();
   await checkEmbeddedHeader();
   await checkChatActions();
   assert(bridge.openChat(a), "reopen after delete fixture");
@@ -380,8 +420,13 @@ async function run() {
 
   connection.state = { kind: "waiting", retryAt: Date.now() + 1000, reason: "secret", attempt: 1 };
   emit();
-  await wait(() => screen() === "status", "reconnect");
-  assert(visible(".remote-split-list") && !visible(".remote-split-chat"), "reconnect screen hidden");
+  await wait(() => bridge.getSnapshot().connection === "waiting", "reconnect");
+  assert(screen() === "chat" && visible(".remote-split-chat") && !visible(".remote-split-list"), "the open chat was hidden during a reconnect");
+  assert(bridge.openChat(b) && bridge.getSnapshot().selection.chatId === a, "a chat of the last known list does not open");
+  await wait(() => bridge.getSnapshot().selection.chatId === b, "opened while reconnecting");
+  assert(!bridge.createChat(projectHandle(project.ref)), "a new chat started without a connection");
+  assert(bridge.openChat(a), "back to the first");
+  await wait(() => bridge.getSnapshot().selection.chatId === a && document.querySelector(".composer textarea")?.value === "unsent draft", "first again");
   assert(bridge.getSnapshot().selection.chatId === a, "selection lost on reconnect");
   assert(bridge.getSnapshot().catalogStatus === "stale" && bridge.getSnapshot().machines.length === 1, "stale catalog lost");
   assert(document.querySelector(".composer textarea").value === "unsent draft", "draft lost on reconnect");

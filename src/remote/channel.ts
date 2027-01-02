@@ -10,6 +10,7 @@ import {
 	answerHandshake, ChannelSequenceError, confirmHandshake, decodeHandshake, encodeHandshake, finishHandshake, startHandshake,
 	type ChannelPeer, type DeviceKeys, type HandshakeMeta, type InitiatorState, type ResponderState, type SecureChannel, type TrustCheck,
 } from "./crypto";
+import { canDeflate } from "./deflate";
 import { isObject, REMOTE_LIMITS, type DeviceIdentity, type RemoteEnvelope } from "./protocol";
 
 /** Characters of ciphertext per envelope part; with the envelope fields a frame stays under 1 MiB. */
@@ -58,6 +59,8 @@ export class Channel {
 	private resumeAskedFor = -1;
 	private closedWith: ChannelCloseReason | undefined;
 	private closing = false;
+	/** The peer said that it reads compressed frames; builds before 2.5.0 say nothing and get plain ones. */
+	private peerInflates = false;
 	private awayTimer: ReturnType<typeof setTimeout> | undefined;
 	lastActivity: number;
 	/** When the last authentic frame of the peer arrived (or the channel opened). */
@@ -74,6 +77,10 @@ export class Channel {
 	) {
 		this.lastActivity = endpoint.now();
 		this.lastHeard = this.lastActivity;
+		if (canDeflate()) {
+			// The first frame, so the answer to the first request is compressed already.
+			void this.sendControl({ t: "accepts", deflate: true }).catch(() => undefined);
+		}
 	}
 
 	/**
@@ -242,6 +249,8 @@ export class Channel {
 		if (isObject(message) && message.$ === "control") {
 			if (message.t === "resume" && typeof message.after === "number") {
 				await this.onResume(message.after);
+			} else if (message.t === "accepts") {
+				this.peerInflates = message.deflate === true && canDeflate();
 			} else if (message.t === "close") {
 				this.finish(message.reason === "resync" ? "resync" : message.reason === "revoked" ? "revoked" : "peer");
 			}
@@ -264,7 +273,7 @@ export class Channel {
 		if (this.closedWith) {
 			throw new Error("The channel is closed.");
 		}
-		const { seq, body } = await this.secure.seal(text);
+		const { seq, body } = await this.secure.seal(text, this.peerInflates);
 		const parts = Math.max(1, Math.ceil(body.length / CHANNEL_PART_CHARS));
 		if (parts > MAX_PARTS) {
 			throw new Error("The message is too large for a channel.");

@@ -24,6 +24,7 @@ import { createChatContextSettingsSource } from "./context-settings";
 import { readChatImage } from "./chat-images";
 import { createVscodeFileReferenceOpener, openFileReference } from "./file-opener";
 import { KeepAwake } from "../keep-awake";
+import { LiveCommands } from "./live-commands";
 import { createChatMemorySource } from "./memory-context";
 import { chatImageFileName } from "./image-file";
 import { createChatMemoryStore } from "./memory-store";
@@ -62,7 +63,8 @@ function unavailableSubagentModel(profile: SubagentModelProfile): UnavailableSub
 		...(Number.isFinite(until) ? { until } : {}),
 	};
 }
-import { createCoreTools } from "./tools/core-tools";
+import { runAutoChecks } from "./tools/auto-checks";
+import { createCoreTools, findBundledRipgrep } from "./tools/core-tools";
 import { createChangesDiffTool } from "./tools/changes-tools";
 import { createAskQuestionsTool, createTodoTool } from "./tools/interaction-tools";
 import { createCloseSubagentTool, createSubagentTool, createWaitSubagentsTool } from "./tools/subagent-tool";
@@ -252,9 +254,10 @@ export function registerChatWindow(context: vscode.ExtensionContext, deps: ChatW
 	if (!ripgrepConfig) {
 		deps.log?.("chat.terminal.ripgrep_config_failed", {});
 	}
+	const ripgrep = findBundledRipgrep();
 	const terminals = new CocoTerminalManager(vscode.window, undefined, deps.log, "Chat", {
 		// The detected shell, else the default profile's: a new terminal runs that one.
-		prepareCommand: terminal => shellPrepareCommand(terminal.state?.shell ?? vscode.env.shell),
+		prepareCommand: terminal => shellPrepareCommand(terminal.state?.shell ?? vscode.env.shell, process.platform, ripgrep ? path.dirname(ripgrep) : undefined),
 		clearInput: terminal => shellClearInputSequence(terminal.state?.shell ?? vscode.env.shell),
 		...(ripgrepConfig ? { env: { RIPGREP_CONFIG_PATH: ripgrepConfig } } : {}),
 	});
@@ -271,6 +274,8 @@ export function registerChatWindow(context: vscode.ExtensionContext, deps: ChatW
 		offers: () => sharing.remote?.pluginOffers() ?? [],
 	});
 	context.subscriptions.push(terminals.onCommand(plugins.terminals), { dispose: () => { void plugins.dispose(); } });
+	const liveCommands = new LiveCommands();
+	context.subscriptions.push(terminals.onCommand(liveCommands), liveCommands);
 	const resourceLocks = new ResourceLocks({ project: () => vscode.workspace.name ?? "no folder", log: deps.log });
 	const reportInvalidRule = (pattern: string, error: string) => deps.log?.("chat.dangerous_rule_invalid", { pattern, error });
 	const builtins: ChatTool[] = [
@@ -286,6 +291,7 @@ export function registerChatWindow(context: vscode.ExtensionContext, deps: ChatW
 				manager: terminals,
 				rules: () => configuredDangerousCommandRules(reportInvalidRule),
 				locks: resourceLocks,
+				shell: () => vscode.env.shell,
 				lockRules: () => compileCommandLockRules(vscode.workspace.getConfiguration(CONFIG_SECTION).get("chat.commandLocks"),
 					(pattern, error) => deps.log?.("chat.command_lock_invalid", { pattern, error })),
 			}),
@@ -366,6 +372,15 @@ export function registerChatWindow(context: vscode.ExtensionContext, deps: ChatW
 		log,
 		changes,
 		terminals,
+		liveCommands,
+		autoChecks: (files, token, onStart) => vscode.workspace.getConfiguration(CONFIG_SECTION).get<boolean>("chat.subagentChecks", true) === false
+			? Promise.resolve(undefined)
+			: runAutoChecks(files, {
+				roots: () => folders().map(folder => folder.fsPath),
+				rules: () => configuredDangerousCommandRules(reportInvalidRule),
+				isTrusted: () => vscode.workspace.isTrusted,
+				log,
+			}, token, onStart),
 		openChange: registerChangeDiff(context, changes),
 		openImage: async (image, key) => {
 			const folder = vscode.Uri.joinPath(context.globalStorageUri, "chat-images");

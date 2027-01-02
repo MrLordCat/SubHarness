@@ -16,6 +16,7 @@ export const SUBAGENT_INSTRUCTIONS = `<subagent>
 You are a subagent that another AI agent started for one subtask. That agent sees only your final message, not your tool calls or intermediate text.
 - Do the task with the tools and stay within its scope. Do not ask questions: when something is unclear, choose the most reasonable option and say which.
 - You cannot turn on more tools: if one you need is missing, do what you can and name it in the report.
+- After your last edit the host runs the project's quick checks and may send you their errors.
 - Finish with a concise report: what you did or found, the files you changed, and anything left open. Include the exact paths, names and short code excerpts the other agent needs.
 </subagent>`;
 
@@ -29,6 +30,8 @@ export const SUBAGENT_RUN_BUDGET_RATIO = 0.5;
  */
 export const SUBAGENT_SUMMARY_RATIO = 0.75;
 const SUBAGENT_TRANSIENT_RETRIES = 3;
+/** How often failed checks go back to a subagent; after that the main agent decides. */
+export const SUBAGENT_CHECK_ROUNDS = 2;
 
 const MAX_STEPS = 200;
 /** A safety net against a looping subagent; a long review or refactoring needs a few hundred rounds. */
@@ -81,6 +84,11 @@ export interface SubagentRunOptions {
 	compaction?: SubagentCompaction;
 	/** Test seam: delays before repeated requests; the agent loop's defaults apply when absent. */
 	retryDelays?: readonly number[];
+	/**
+	 * Checks the work once the subagent is done. `feedback` goes back to it as a message, at most SUBAGENT_CHECK_ROUNDS
+	 * times; `summary` ends its report.
+	 */
+	verify?(attempt: number, onStart: (text: string) => void): Promise<{ summary: string; feedback?: string } | undefined>;
 	/** Drains messages the parent agent sent while this run is going; the subagent reads them after its current step. */
 	inbox?: () => string[];
 	/** Live state, at most every UPDATE_INTERVAL_MS. */
@@ -183,6 +191,11 @@ export async function runChatSubagent(options: SubagentRunOptions): Promise<Suba
 	};
 	const toolSteps = new Map<string, Extract<ChatSubagentStep, { kind: "tool" }>>();
 	const notices: string[] = [];
+	/** What the host's checks said, and the report from before they failed: the last one may only name the repair. */
+	let checkSummary = "";
+	let reportBeforeChecks = "";
+	const checksLine = (): string => checkSummary
+		? `Checks run by the host after its last edit: ${checkSummary}.${checkSummary.includes("FAILED") ? " It was shown the errors and did not repair them." : ""}` : "";
 	// Text after the last tool call is the report; earlier text was narration between tool rounds.
 	let report = "";
 	let timer: ReturnType<typeof setTimeout> | undefined;
@@ -375,6 +388,7 @@ export async function runChatSubagent(options: SubagentRunOptions): Promise<Suba
 		const runBudget = shareOfWindow(SUBAGENT_RUN_BUDGET_RATIO);
 		let scale: number | undefined;
 		let stopReason: "done" | "maxRounds" = "done";
+		let checkRounds = 0;
 		for (let segment = 0; ; segment++) {
 			let sent = { parts: answer.parts.length, usage: answer.usage };
 			let cleaningRetryAt: number | undefined;
@@ -457,14 +471,36 @@ export async function runChatSubagent(options: SubagentRunOptions): Promise<Suba
 			});
 			if (result.stopReason === "maxRounds") {
 				stopReason = "maxRounds";
+				// It may have edited since the checks ran.
+				checkSummary = "";
 				break;
 			}
 			if (result.stopReason === "done") {
 				// A message that arrived while the last request ran still gets its own segment.
 				pullParentMessages();
 			}
+			let feedback: string | undefined;
 			if (pendingParentMessages.length === 0) {
-				break;
+				const checked = await options.verify?.(checkRounds, text => {
+					addStep({ kind: "notice", level: "info", text });
+					publish();
+				});
+				if (token.isCancellationRequested) {
+					throw new vscode.CancellationError();
+				}
+				if (checked) {
+					checkSummary = checked.summary;
+					addStep({ kind: "notice", level: checked.feedback ? "warning" : "info", text: `Checks: ${checked.summary}.` });
+				}
+				// Checks take a while; a message that came meanwhile goes on with the run.
+				pullParentMessages();
+				if (checked?.feedback && checkRounds < SUBAGENT_CHECK_ROUNDS) {
+					checkRounds++;
+					feedback = checked.feedback;
+					reportBeforeChecks ||= report.trim();
+				} else if (pendingParentMessages.length === 0) {
+					break;
+				}
 			}
 			const messages = pendingParentMessages.splice(0);
 			const parentText = messages.join("\n\n");
@@ -472,14 +508,16 @@ export async function runChatSubagent(options: SubagentRunOptions): Promise<Suba
 			turn = nextTurn;
 			const firstLine = parentText.split(/\r?\n/, 1)[0].trim();
 			const summary = firstLine.length > MAX_SUMMARY_CHARS ? `${firstLine.slice(0, MAX_SUMMARY_CHARS - 1)}…` : firstLine;
-			addStep({ kind: "notice", level: "info", text: `Message from the parent agent: ${summary}` });
+			if (parentText) {
+				addStep({ kind: "notice", level: "info", text: `Message from the parent agent: ${summary}` });
+			}
 			publish();
 			const fromParent: ChatMessage = {
 				id: `subagent-parent-${options.callId}-${nextTurn}`,
 				role: "user",
 				turn: nextTurn,
 				createdAt: Date.now(),
-				parts: [{ kind: "text", text: `Message from the agent that started you:\n\n${parentText}` }],
+				parts: [{ kind: "text", text: [...(feedback ? [feedback] : []), ...(parentText ? [`Message from the agent that started you:\n\n${parentText}`] : [])].join("\n\n") }],
 			};
 			inputHistory = [...inputHistory, answer, fromParent];
 			report = "";
@@ -487,20 +525,31 @@ export async function runChatSubagent(options: SubagentRunOptions): Promise<Suba
 			answer = { id: `subagent-answer-${options.callId}-${nextTurn}`, role: "assistant", turn: nextTurn, createdAt: Date.now(), modelId: model.id, parts: [] };
 			history = [...inputHistory, answer];
 		}
-		const text = report.trim();
+		const last = report.trim();
+		const text = [
+			last,
+			...(reportBeforeChecks && last.length < reportBeforeChecks.length ? [`Its report before the checks:\n${reportBeforeChecks}`] : []),
+			...(last || reportBeforeChecks ? [checksLine()] : []),
+		].filter(Boolean).join("\n\n");
 		if (!text && notices.length > 0) {
 			throw new Error(`The subagent did not finish: ${notices.join(" ")}`);
 		}
 		run.status = "done";
 		if (!text) {
-			return { report: "The subagent finished without a report.", history };
+			return { report: ["The subagent finished without a report.", checksLine()].filter(Boolean).join("\n\n"), history };
 		}
 		return { report: stopReason === "maxRounds" ? `${text}\n\n[The subagent hit the tool round limit before it finished.]` : text, history };
 	} catch (error) {
 		const stopped = error instanceof vscode.CancellationError || token.isCancellationRequested;
 		run.status = stopped ? "stopped" : "failed";
 		if (!stopped) {
-			addStep({ kind: "notice", level: "error", text: error instanceof Error ? error.message : String(error) });
+			const message = error instanceof Error ? error.message : String(error);
+			addStep({ kind: "notice", level: "error", text: message });
+			if (reportBeforeChecks) {
+				// Its work was done and reported; only the repair of what the checks found broke off.
+				run.status = "done";
+				return { report: `${reportBeforeChecks}\n\nChecks run by the host after its last edit: ${checkSummary || "not finished"}. Its repair broke off: ${message.split(/\r?\n/, 1)[0]}`, history };
+			}
 		}
 		throw error;
 	} finally {

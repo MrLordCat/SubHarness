@@ -1,71 +1,80 @@
-# SubHarness 2.4.5
+# SubHarness 2.5.0
 
-Release 2.4.5 takes plugins further: phones and browsers show them, and your
-linked computers can install the ones you share.
+Release 2.5.0 is the stable release of the 2.4 work: plugins that agents write
+and install themselves, a faster Remote that fills the phone's screen, tool
+details made for reading, and a better environment for subagents and smaller
+models.
 
-Earlier notes: [2.4.4](https://github.com/MrLordCat/SubHarness/blob/667b07b/docs/RELEASE_NOTES.md)
+Earlier notes: [2.4.5](https://github.com/MrLordCat/SubHarness/blob/1b3f513/docs/RELEASE_NOTES.md)
 and, listed there, every release before it. Every change is in the
 [changelog](https://github.com/MrLordCat/SubHarness/blob/main/CHANGELOG.md).
 
 ## Upgrade notes
 
-- **Reload every VS Code window after the update.** Plugins need no reload of
-  their own afterwards.
+- **Reload every VS Code window after the update.**
+- **Update every computer you open chats from.** Long chats open faster on a
+  phone only when the window with the chat also runs 2.5.0. Older windows keep
+  working.
+- **Phones and browsers need the 2.5.0 web client.** nodividin.ee shows the new
+  Remote once it serves the `subharness-remote-web-2.5.0.zip` of this release.
+- **Android's navigation bar can take a day or more to change.** Its colour comes
+  from the installed app, which Chrome updates in its own time.
+- **Checks run after a subagent's edits.** SubHarness runs the compile, type
+  check and lint commands of the project the subagent changed.
+  `llamacpp.chat.subagentChecks` turns this off.
 - **Plugins run with your rights.** The agent installs them without asking, and
-  their code runs as a normal process on your computer, like a command the agent
-  runs. A plugin that only came with a repository never runs by itself.
-- **Phones and browsers need the 2.4.5 web client.** nodividin.ee shows plugins
-  once it serves the `subharness-remote-web-2.4.5.zip` of this release. Plugins
-  written later need no further update there.
-- **Sharing needs 2.4.5 on both computers**, with Remote on and linked.
+  their code runs as a normal process on your computer. A plugin that only came
+  with a repository never runs by itself.
 - **Windows x64 only.** GitHub releases carry no macOS and Linux packages.
-- 2.0.5 and later offer 2.4.5 at their next update check; Quick Access →
+- 2.0.5 and later offer 2.5.0 at their next update check; Quick Access →
   **Updates** → **Install Update** installs it right away. Versions before
   2.0.5 need one manual install from
   https://github.com/MrLordCat/SubHarness/releases/latest
-  (`llama-vscode-chat-v2.4.5-win32-x64.vsix`), then **Developer: Reload
+  (`llama-vscode-chat-v2.5.0-win32-x64.vsix`), then **Developer: Reload
   Window**.
 
-## New in 2.4.5
+## Remote on the phone
 
-- A phone or browser shows the views, colours, buttons and list of plugins in the
-  chat it has open. New values arrive once a second. The log opens only in VS
-  Code, and **Fix with the agent** there sends the error into the open chat.
-- **Share** in the plugin list offers a plugin to your other linked VS Code
-  windows while this computer is online. They install and update it from their
-  own list; its files go over the encrypted channel. Nothing is shared by itself,
-  and installed copies stay when you stop sharing.
+- **Faster start.** The page asks for the ticket, the devices and the lists at
+  once. On a simulated connection with 100 ms delay the chat list was ready after
+  0.9 instead of 3.4 seconds, and a long chat opened in 1.5 instead of 4.6.
+- **The last list shows at once.** The browser keeps it encrypted on the device.
+  Its chats open already and connect when the window can be reached.
+- **Back where you were.** After the phone slept or changed networks an open chat
+  stays on the screen and goes on without loading again.
+- **Edge to edge.** The header and the input reach under the system bars, and the
+  bars take the colours of the theme.
 
-## Plugins
+## Reading what the agent does
+
+- A command stands on one line per statement, with its output, exit code and
+  time; an edit shows its changed lines; a search links to files and lines.
+  **Raw input** keeps the JSON.
+- A running command shows its newest output with a **Stop** button, also on the
+  phone.
+- After a restart a notice offers to **Continue** answers that were cut off.
+  Nothing runs without your click.
+
+## Subagents and smaller models
+
+- When a subagent has finished its edits, SubHarness runs the project's quick
+  checks and sends errors back to it, at most twice. The report ends with the
+  result.
+- `run_checks` also finds the checks of Python, CMake, Cargo and Go projects.
+- Subagents start with short instructions and with the files the main agent
+  names, so they search less.
+- A PowerShell command with an open quote is refused at once instead of blocking
+  the terminal, and failures caused by the shell say what to write instead.
+
+## Plugins (since 2.4.4)
 
 Ask the agent, for example: "show the metrics of my llama.cpp server in the
-chat". It reads the [plugin guide](https://github.com/MrLordCat/SubHarness/blob/main/docs/PLUGINS.md)
-with the new `plugins` tool, writes the files, tests them and installs the
-plugin. A plugin can:
+chat". It reads the [plugin guide](https://github.com/MrLordCat/SubHarness/blob/main/docs/PLUGINS.md),
+writes the files, tests them and installs the plugin without a reload. A plugin
+can show live views, change or repair tool calls, give the agent tools and set
+the chat's colours. Phones and browsers show plugins too, and **Share** offers
+one to your other linked computers.
 
-- show a live view with its own layout, charts and buttons: in the newest
-  answer, under the row of its command, or above the input;
-- change, answer or stop a tool call before it runs, and change its result, for
-  example to repair a command that keeps failing on your computer;
-- give the agent tools and instructions;
-- set the chat's colours for dark and light themes.
-
-The plug button at the top of the chat, or `/plugins`, lists active and inactive
-plugins and what each one does, with a switch, the log, updates, the version
-before and removal. A plugin is installed for one project or for all projects on
-this computer.
-
-## When a plugin fails
-
-- An error, a hang, a crash or too much memory turns the plugin off at once in
-  every window. Its views, tools and colours go, a call it was asked about runs
-  as without it, and a warning says why. **Fix with the agent** hands the error
-  to the agent.
-- Three calls in a row that fail after a plugin changed them turn it off too.
-- An update that does not start is not installed; the version before stays
-  active.
-- A changed command still goes through your rules for dangerous commands, so the
-  approval card shows what will really run. The result names the plugin that
-  changed it.
-- The layout of a plugin has no script and loads nothing, so it cannot reach the
-  chat or an approval.
+The plug button at the top of the chat, or `/plugins`, lists them with a switch,
+the log, the version before and removal. A plugin that fails or hangs is turned
+off at once, and the chat goes on without it.

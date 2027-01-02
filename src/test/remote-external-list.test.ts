@@ -90,7 +90,12 @@ suite("Remote external list bridge", () => {
 		assert.strictEqual(snapshot({ machines: [] }).screen, "empty");
 		const selection = { target: { ref: "a/b", create: true as const, title: "New chat" } };
 		const waiting = snapshot({ connection: { kind: "waiting", reason: "private-reason", retryAt: 10, attempt: 1 }, catalogStatus: "stale", selection });
-		assert.strictEqual(waiting.screen, "status");
+		assert.strictEqual(waiting.screen, "chat", "an open chat stays visible while the connection comes back");
+		assert.strictEqual(snapshot({ connection: { kind: "connecting", attempt: 1 }, catalogStatus: "stale" }).screen, "loading");
+		assert.strictEqual(snapshot({ connection: { kind: "connecting", attempt: 1 }, catalogStatus: "stale" }).machines.length, 1, "the last known list shows before the connection");
+		assert.strictEqual(snapshot({ catalogStatus: "loading", selection }).screen, "chat");
+		assert.strictEqual(snapshot({ catalogStatus: "error", selection }).screen, "error");
+		assert.strictEqual(snapshot({ linking: true, selection }).screen, "link-device");
 		assert.strictEqual(waiting.catalogStatus, "stale");
 		assert.deepStrictEqual(waiting.selection, { projectId: projectHandle("a/b"), creating: true });
 		assert.ok(!JSON.stringify(waiting).includes("private-reason"));
@@ -105,6 +110,20 @@ suite("Remote external list bridge", () => {
 			assert.ok(denied.selection, "selection remains available for recovery");
 		}
 		assert.deepStrictEqual(snapshot({ selfState: "revoked" }).machines, []);
+	});
+
+	test("a kept list stands in the order of the live one and claims nothing to be online", () => {
+		const machine = (deviceId: string, projects: RemoteProject[]): RemoteMachine => ({ deviceId, name: deviceId, online: projects.some(item => item.online), projects });
+		const live = [machine("a", [project("a/closed", { online: false })]), machine("b", [project("b/closed", { online: false }), project("b/open")])];
+		const kept = live.map(item => ({ ...item, online: false, projects: item.projects.map(({ online: was, ...rest }) => ({ ...rest, online: false, ...(was ? { wasOnline: true as const } : {}) })) }));
+		const shown = snapshot({ machines: kept, connection: { kind: "connecting", attempt: 1 }, catalogStatus: "stale" }).machines;
+		const order = (machines: typeof shown): string[][] => machines.map(item => item.projects.map(entry => entry.name));
+		assert.deepStrictEqual(order(shown), [["b/open", "b/closed"], ["a/closed"]]);
+		assert.deepStrictEqual(order(shown), order(snapshot({ machines: live }).machines));
+		assert.deepStrictEqual(shown.map(item => [item.online, item.projects.map(entry => [entry.online, entry.wasOnline, entry.canManageChats])]), [
+			[false, [[false, true, false], [false, undefined, false]]], [false, [[false, undefined, false]]],
+		]);
+		assert.ok(!snapshot({ machines: live }).machines.some(item => item.projects.some(entry => "wasOnline" in entry)));
 	});
 
 	test("publishes startup immediately, isolates listeners and snapshots, and unsubscribes", async () => {

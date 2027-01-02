@@ -86,6 +86,8 @@ export interface DeviceDirectorySnapshot {
 }
 
 type Listener<T> = (value: T) => void;
+/** The relay's device list; every record in it is signed or sealed, so this device checks a stored copy again. */
+export type DeviceListFrame = Extract<RelayFrame, { t: "devices" }>;
 
 export interface DeviceDirectoryOptions {
 	log?: (event: string, data: Record<string, unknown>) => void;
@@ -108,6 +110,10 @@ export class DeviceDirectory {
 	private again = false;
 	private readonly subscription: { dispose(): void };
 	private ownProfile: { name: string; sealed: SealedBlob } | undefined;
+	/** The list the snapshot was built from, for a copy on this device. */
+	private listed: DeviceListFrame | undefined;
+	/** The relay listed the devices since the start; until then the snapshot is a stored copy or missing. */
+	private confirmed = false;
 
 	constructor(private readonly connection: RemoteConnection, private readonly keys: DeviceKeys, private readonly options: DeviceDirectoryOptions = {}) {
 		this.subscription = connection.onEvent(event => {
@@ -125,6 +131,25 @@ export class DeviceDirectory {
 		return this.keys.identity;
 	}
 
+	get lastList(): DeviceListFrame | undefined {
+		return this.listed;
+	}
+
+	/**
+	 * Shows the devices of a stored list until the relay sends the current one: enough to read stored content, but
+	 * `trusts()` stays false, as a device may have been revoked since. False when it does not name this device as
+	 * trusted, or the relay was faster.
+	 */
+	async restore(list: DeviceListFrame): Promise<boolean> {
+		const snapshot = await this.build(list);
+		if (this.snapshot || snapshot.selfState !== "trusted") {
+			return false;
+		}
+		this.snapshot = snapshot;
+		this.listed = list;
+		return true;
+	}
+
 	onDidChange(listener: Listener<DeviceDirectorySnapshot>): { dispose(): void } {
 		this.listeners.add(listener);
 		return { dispose: () => { this.listeners.delete(listener); } };
@@ -135,9 +160,9 @@ export class DeviceDirectory {
 		return [...(this.snapshot?.trust.trusted.values() ?? [this.keys.identity])];
 	}
 
-	/** True when this device trusts exactly this identity (same id and keys). */
+	/** True when this device trusts exactly this identity (same id and keys), by a list the relay sent since the start. */
 	trusts(identity: DeviceIdentity): boolean {
-		const known = this.snapshot?.trust.trusted.get(identity.deviceId);
+		const known = this.confirmed ? this.snapshot?.trust.trusted.get(identity.deviceId) : undefined;
 		return known !== undefined && known.signPub === identity.signPub && known.dhPub === identity.dhPub;
 	}
 
@@ -213,6 +238,8 @@ export class DeviceDirectory {
 	/** Forgets the account's devices and the trust computed from them, e.g. after the account was reset on the relay. */
 	forget(): void {
 		this.snapshot = undefined;
+		this.listed = undefined;
+		this.confirmed = false;
 		this.ownProfile = undefined;
 	}
 
@@ -228,6 +255,8 @@ export class DeviceDirectory {
 		}
 		const snapshot = await this.build(frame);
 		this.snapshot = snapshot;
+		this.listed = frame;
+		this.confirmed = true;
 		for (const listener of [...this.listeners]) {
 			try {
 				listener(snapshot);

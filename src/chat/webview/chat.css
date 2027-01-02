@@ -642,7 +642,7 @@ button.chat-image:focus-visible,
 	height: 100dvh;
 	max-height: none;
 	margin: 0;
-	padding: env(safe-area-inset-top) 0 env(safe-area-inset-bottom);
+	padding: max(env(safe-area-inset-top, 0px), var(--remote-safe-top, 0px)) 0 max(env(safe-area-inset-bottom, 0px), var(--remote-safe-bottom, 0px));
 	border: 0;
 	background: color-mix(in srgb, var(--vscode-editor-background) 94%, transparent);
 	color: var(--vscode-foreground);
@@ -996,6 +996,213 @@ button.chat-image:focus-visible,
 	white-space: pre-wrap;
 	overflow-wrap: anywhere;
 	font-size: 11px;
+}
+
+.tool-block {
+	min-width: 0;
+	margin: 4px 0;
+	overflow: hidden;
+	border: 1px solid var(--aab-line);
+	border-radius: var(--aab-radius-m);
+	background: var(--vscode-editor-background);
+}
+
+.tool-block-head,
+.tool-block-foot {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	min-width: 0;
+	padding: 2px 8px;
+	color: var(--vscode-descriptionForeground);
+	font-size: 11px;
+}
+
+.tool-block-title {
+	flex: 1 1 auto;
+	min-width: 0;
+	overflow: hidden;
+	white-space: nowrap;
+	text-overflow: ellipsis;
+}
+
+.tool-action,
+.tool-file {
+	margin: 0;
+	padding: 0;
+	border: none;
+	background: transparent;
+	color: inherit;
+	font: inherit;
+	cursor: pointer;
+}
+
+.tool-action {
+	display: inline-flex;
+	flex: 0 0 auto;
+	align-items: center;
+	gap: 4px;
+	padding: 2px 4px;
+	border-radius: var(--aab-radius-s);
+	white-space: nowrap;
+}
+
+.tool-action:hover:not(:disabled) {
+	background: var(--vscode-list-hoverBackground, rgba(128, 128, 128, 0.1));
+	color: var(--vscode-foreground);
+}
+
+.tool-action:disabled {
+	cursor: default;
+	opacity: 0.7;
+}
+
+.tool-action:focus-visible,
+.tool-file:focus-visible {
+	outline: 1px solid var(--vscode-focusBorder);
+}
+
+.tool-file {
+	color: var(--vscode-textLink-foreground);
+	text-align: left;
+	overflow-wrap: anywhere;
+	user-select: text;
+}
+
+.tool-file:hover {
+	text-decoration: underline;
+}
+
+.tool-block-head > .tool-file {
+	flex: 1 1 auto;
+	min-width: 0;
+}
+
+.tool-code,
+.tool-diff,
+.tool-block > .tool-output {
+	margin: 0;
+	padding: 4px 8px;
+	overflow: auto;
+	border-radius: 0;
+	background: transparent;
+	font-family: var(--vscode-editor-font-family);
+	font-size: 11px;
+	line-height: 1.45;
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+}
+
+.tool-code {
+	max-height: 240px;
+}
+
+.tool-diff,
+.tool-block > .tool-output {
+	max-height: none;
+}
+
+.tool-block > .tool-output-all {
+	max-height: 480px;
+}
+
+/* Columns stay aligned and scroll sideways. */
+.tool-block > .tool-output-columns {
+	white-space: pre;
+	overflow-wrap: normal;
+}
+
+.tool-output-error,
+.tool-line-error,
+.tool-exit-failed {
+	color: var(--aab-error-text);
+}
+
+.cmd-string {
+	color: var(--vscode-debugTokenExpression-string, var(--vscode-charts-orange));
+}
+
+.cmd-variable {
+	color: var(--vscode-symbolIcon-variableForeground, var(--vscode-charts-blue));
+}
+
+.cmd-option {
+	color: var(--vscode-debugTokenExpression-name, var(--vscode-charts-purple));
+}
+
+.cmd-operator,
+.cmd-comment {
+	color: var(--vscode-descriptionForeground);
+}
+
+.tool-diff {
+	padding: 4px 0;
+}
+
+.diff-line {
+	display: block;
+	padding: 0 8px;
+}
+
+.diff-added {
+	background: var(--vscode-diffEditor-insertedTextBackground, rgba(80, 160, 80, 0.18));
+}
+
+.diff-removed {
+	background: var(--vscode-diffEditor-removedTextBackground, rgba(200, 80, 80, 0.18));
+}
+
+.tool-diff-count {
+	flex: 0 0 auto;
+}
+
+.diff-count-added {
+	color: var(--vscode-gitDecoration-addedResourceForeground, var(--vscode-charts-green));
+}
+
+.diff-count-removed {
+	color: var(--vscode-gitDecoration-deletedResourceForeground, var(--vscode-charts-red));
+}
+
+.tool-fields {
+	display: grid;
+	grid-template-columns: fit-content(40%) minmax(0, 1fr);
+	gap: 2px 10px;
+	margin: 4px 0;
+	font-size: 11px;
+}
+
+.tool-fields dt {
+	color: var(--vscode-descriptionForeground);
+}
+
+.tool-fields dd {
+	min-width: 0;
+	margin: 0;
+	overflow-wrap: anywhere;
+}
+
+.tool-fields .tool-field-block {
+	max-height: 200px;
+	overflow: auto;
+	white-space: pre-wrap;
+}
+
+.tool-note {
+	margin: 4px 0;
+	color: var(--aab-warning-text);
+	font-size: 11px;
+	overflow-wrap: anywhere;
+}
+
+.tool-raw > summary {
+	display: flex;
+	align-items: center;
+	gap: 4px;
+	color: var(--vscode-descriptionForeground);
+	font-size: 11px;
+	cursor: pointer;
+	user-select: none;
 }
 
 .tool-spinner {

@@ -31,6 +31,7 @@ if (widths?.some(width => !Number.isInteger(width) || width <= 0)) {
  * A shot without an action list is taken right after the page settles.
  * clip: a selector; the shot shows only the elements it matches. scale: device pixels per CSS pixel.
  * phone: the Remote page (remote.html) with a touch screen.
+ * safe: [top, bottom] px under the phone's system bars; the shot marks both with a translucent stripe.
  * inView: keeps the page size while shooting; without it the message list is laid out again and closes opened cards,
  * with it Edge may repeat parts of a wide clip.
  */
@@ -73,6 +74,10 @@ const SCENARIOS = [
 	{ name: "images", width: 420, height: 900, params: { count: "8", images: "1" } },
 	{ name: "image-viewer", width: 420, height: 700, params: { count: "8", images: "1" }, actions: [{ click: "button.chat-image" }, { wait: 300 }] },
 	{ name: "chain-closed", width: 420, height: 800, params: { count: "5" }, actions: [{ hover: ".tool-chain-head" }, { wait: 300 }] },
+	{ name: "tool-details-dark", width: 560, height: 1000, params: { details: "1" }, actions: [{ click: ".tool-row-toggle[aria-expanded=false]" }, { wait: 200 }, { click: ".tool-row-toggle[aria-expanded=false]" }, { wait: 200 }, { click: ".tool-row-toggle[aria-expanded=false]" }, { wait: 300 }, { scrollTop: 0 }] },
+	{ name: "tool-live", width: 420, height: 700, params: { details: "1" }, actions: [{ scrollTop: 100000 }, { wait: 300 }] },
+	{ name: "tool-details-light", width: 560, height: 1000, params: { details: "1", theme: "light" }, actions: [{ click: ".tool-row-toggle[aria-expanded=false]" }, { wait: 200 }, { click: ".tool-row-toggle[aria-expanded=false]" }, { wait: 200 }, { click: ".tool-row-toggle[aria-expanded=false]" }, { wait: 300 }, { scrollTop: 0 }] },
+	{ name: "phone-tool-details", phone: true, width: 320, height: 1100, params: { details: "1" }, actions: [{ click: ".tool-row-toggle[aria-expanded=false]" }, { wait: 200 }, { click: ".tool-row-toggle[aria-expanded=false]" }, { wait: 200 }, { click: ".tool-row-toggle[aria-expanded=false]" }, { wait: 300 }, { scrollTop: 0 }] },
 	{ name: "chain-open", width: 420, height: 800, params: { count: "5" }, actions: [{ click: ".tool-chain-head" }, { wait: 300 }] },
 	{ name: "attachments", width: 320, height: 700, params: { count: "4" }, actions: [{ click: ".attach-button" }, { wait: 400 }, { scrollTo: ".message-attachments" }, { wait: 300 }] },
 	{ name: "menu-commands", width: 320, height: 700, params: { count: "4" }, actions: [{ focus: ".composer textarea" }, { type: "/" }, { wait: 300 }] },
@@ -85,6 +90,8 @@ const SCENARIOS = [
 	{ name: "thinking-popup", width: 320, height: 700, params: { count: "2" }, actions: [{ click: ".thinking-picker .picker-trigger" }, { wait: 300 }] },
 	// The chat as Remote shows it on a phone.
 	{ name: "phone", phone: true, width: 390, height: 780, params: { demo: "done" } },
+	{ name: "phone-bars", phone: true, width: 390, height: 780, safe: [32, 24], params: { demo: "running" } },
+	{ name: "phone-bars-models", phone: true, width: 390, height: 780, safe: [32, 24], params: { demo: "done", theme: "light" }, actions: [{ click: ".model-picker .picker-trigger" }, { wait: 300 }] },
 	{ name: "phone-dock", phone: true, width: 390, height: 780, params: { demo: "running" } },
 	{ name: "phone-dock-light", phone: true, width: 390, height: 780, params: { demo: "running", theme: "light" } },
 	{ name: "phone-dock-320", phone: true, width: 320, height: 640, params: { demo: "running", theme: "light" } },
@@ -364,6 +371,17 @@ try {
 			}
 			await page.send("Page.navigate", { url: url.href });
 			await sleep(1200);
+			if (scenario.safe) {
+				const [top, bottom] = scenario.safe.map(Number);
+				await page.evaluate(`{
+					document.documentElement.style.cssText += ";--remote-safe-top:${top}px;--remote-safe-bottom:${bottom}px";
+					for (const edge of ["top:0;height:${top}px", "bottom:0;height:${bottom}px"]) {
+						const bar = document.createElement("div");
+						bar.style.cssText = "position:fixed;left:0;right:0;z-index:99;pointer-events:none;background:rgba(255,0,120,.25);" + edge;
+						document.body.append(bar);
+					}
+				}`);
+			}
 			for (const action of scenario.actions ?? []) {
 				await page.run(action);
 			}

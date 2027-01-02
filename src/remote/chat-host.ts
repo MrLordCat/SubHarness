@@ -43,35 +43,39 @@ export interface ChatChannelHostOptions {
 }
 
 type TextDelta = Extract<HostMessage, { type: "textDelta" }>;
-type PluginData = Extract<HostMessage, { type: "pluginData" }>;
+type LiveData = Extract<HostMessage, { type: "pluginData" | "liveCommand" }>;
 
-/** Live values of plugins cross the relay at most this often; the chat in the window gets them several times a second. */
-const PLUGIN_DATA_MS = 1_000;
+/** Live values of plugins and commands cross the relay at most this often; the chat in the window gets them several times a second. */
+const LIVE_DATA_MS = 1_000;
 
 /** One viewer's outgoing stream: in order, with the pending text delta merged until the timer or the next message. */
 class Outbox {
 	private delta: TextDelta | undefined;
 	private timer: ReturnType<typeof setTimeout> | undefined;
-	/** The newest values of each plugin view, not sent yet. */
-	private readonly pluginData = new Map<string, PluginData>();
-	private pluginTimer: ReturnType<typeof setTimeout> | undefined;
+	/** The newest values of each plugin view and running command, not sent yet. */
+	private readonly liveData = new Map<string, LiveData>();
+	private liveTimer: ReturnType<typeof setTimeout> | undefined;
 
 	constructor(private readonly channel: Channel, private readonly mergeMs: number, private readonly log: (event: string, data: Record<string, unknown>) => void) {}
 
 	post(message: HostMessage): void {
-		if (message.type === "pluginData") {
-			this.pluginData.set(message.key, message);
-			this.pluginTimer ??= setTimeout(() => {
-				this.pluginTimer = undefined;
-				const waiting = [...this.pluginData.values()];
-				this.pluginData.clear();
+		if (message.type === "pluginData" || message.type === "liveCommand") {
+			this.liveData.set(message.type === "pluginData" ? `plugin:${message.key}` : `command:${message.command.callId}`, message);
+			this.liveTimer ??= setTimeout(() => {
+				this.liveTimer = undefined;
+				const waiting = [...this.liveData.values()];
+				this.liveData.clear();
 				waiting.forEach(data => this.send({ t: "host", message: data }));
-			}, PLUGIN_DATA_MS);
+			}, LIVE_DATA_MS);
 			return;
 		}
 		if (message.type === "pluginViews" || message.type === "init") {
 			// These carry the values of now; older ones must not follow them.
-			this.pluginData.clear();
+			for (const [key, data] of this.liveData) {
+				if (message.type === "init" || data.type === "pluginData") {
+					this.liveData.delete(key);
+				}
+			}
 		}
 		if (message.type === "textDelta") {
 			if (this.delta && this.delta.messageId === message.messageId && this.delta.kind === message.kind) {
@@ -107,9 +111,9 @@ class Outbox {
 		if (this.timer) {
 			clearTimeout(this.timer);
 		}
-		clearTimeout(this.pluginTimer);
-		this.pluginTimer = undefined;
-		this.pluginData.clear();
+		clearTimeout(this.liveTimer);
+		this.liveTimer = undefined;
+		this.liveData.clear();
 		this.timer = undefined;
 		this.delta = undefined;
 	}
